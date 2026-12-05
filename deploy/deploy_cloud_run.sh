@@ -48,12 +48,20 @@ gcloud services enable \
 PROJECT_NUMBER="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')"
 RUNTIME_SA="${RUNTIME_SA:-${PROJECT_NUMBER}-compute@developer.gserviceaccount.com}"
 
-echo "==> [3/7] Ensuring Artifact Registry repository '${REPO_NAME}' & IAM roles..."
+echo "==> [3/7] Ensuring Artifact Registry repository '${REPO_NAME}', cleanup policy & IAM roles..."
 if ! gcloud artifacts repositories describe "${REPO_NAME}" --location="${REGION}" >/dev/null 2>&1; then
   gcloud artifacts repositories create "${REPO_NAME}" \
     --repository-format=docker \
     --location="${REGION}" \
     --description="Orange Group Global Intelligence Hub container images"
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "${SCRIPT_DIR}/ar_cleanup_policy.json" ]]; then
+  gcloud artifacts repositories set-cleanup-policies "${REPO_NAME}" \
+    --location="${REGION}" \
+    --policy="${SCRIPT_DIR}/ar_cleanup_policy.json" \
+    --no-dry-run >/dev/null
 fi
 
 # Grant runtime SA Secret Manager access & Cloud Run Job invocation permission (for Cloud Scheduler)
@@ -69,10 +77,10 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
 
 IMAGE_URI="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/${IMAGE_NAME}:latest"
 
-echo "==> [4/7] Building container image in Cloud Build (${IMAGE_URI})..."
+echo "==> [4/7] Building & testing container image in Cloud Build (${IMAGE_URI})..."
 gcloud builds submit \
   --config=cloudbuild.yaml \
-  --substitutions="_REGION=${REGION},_REPO=${REPO_NAME},_IMAGE=${IMAGE_NAME},_TAG=latest"
+  --substitutions="_REGION=${REGION},_REPO=${REPO_NAME},_IMAGE=${IMAGE_NAME},_TAG=latest,_DEPLOY=false"
 
 COMMON_ENV_VARS="STORAGE_BACKEND=gdrive,GDRIVE_TRANSPORT=sdk,GDRIVE_ROOT_FOLDER_NAME=${GDRIVE_ROOT_FOLDER_NAME},GDRIVE_ROOT_FOLDER_ID=${GDRIVE_ROOT_FOLDER_ID},EMBEDDING_PROVIDER=gemini,GEMINI_MODEL_FAST=${GEMINI_MODEL_FAST},GEMINI_MODEL_DEEP=${GEMINI_MODEL_DEEP},AUTO_ARCHIVE_DAYS=7,WATCHLIST_EXPIRE_DAYS=7,ACTIVE_WINDOW_DAYS=30"
 COMMON_SECRETS="GEMINI_API_KEY=GEMINI_API_KEY:latest,TAVILY_API_KEY=TAVILY_API_KEY:latest,BRAVE_SEARCH_API_KEY=BRAVE_SEARCH_API_KEY:latest,GDRIVE_OAUTH_TOKEN_JSON=GDRIVE_OAUTH_TOKEN_JSON:latest"

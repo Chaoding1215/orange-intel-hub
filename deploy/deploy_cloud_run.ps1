@@ -86,12 +86,17 @@ if ($LASTEXITCODE -ne 0) {
     gcloud artifacts repositories create $RepoName --repository-format=docker --location=$Region --description="Orange Intel Hub"
 }
 
+$cleanupPolicyPath = Join-Path $PSScriptRoot "ar_cleanup_policy.json"
+if (Test-Path $cleanupPolicyPath) {
+    gcloud artifacts repositories set-cleanup-policies $RepoName --location=$Region --policy=$cleanupPolicyPath --no-dry-run | Out-Null
+}
+
 gcloud projects add-iam-policy-binding $ProjectId --member="serviceAccount:$runtimeSa" --role="roles/secretmanager.secretAccessor" --condition=None | Out-Null
 gcloud projects add-iam-policy-binding $ProjectId --member="serviceAccount:$runtimeSa" --role="roles/run.invoker" --condition=None | Out-Null
 
 $imageUri = "$Region-docker.pkg.dev/$ProjectId/$RepoName/${ImageName}:latest"
-Write-Host "==> Building container image via Cloud Build: $imageUri"
-gcloud builds submit --config=cloudbuild.yaml --substitutions="_REGION=$Region,_REPO=$RepoName,_IMAGE=$ImageName,_TAG=latest"
+Write-Host "==> Building & testing container image via Cloud Build: $imageUri"
+gcloud builds submit --config=cloudbuild.yaml --substitutions="_REGION=$Region,_REPO=$RepoName,_IMAGE=$ImageName,_TAG=latest,_DEPLOY=false"
 
 $commonEnv = "STORAGE_BACKEND=gdrive,GDRIVE_TRANSPORT=sdk,GDRIVE_ROOT_FOLDER_NAME=$GDriveRootFolderName,GDRIVE_ROOT_FOLDER_ID=$GDriveRootFolderId,EMBEDDING_PROVIDER=gemini,GEMINI_MODEL_FAST=$GeminiModelFast,GEMINI_MODEL_DEEP=$GeminiModelDeep,AUTO_ARCHIVE_DAYS=7,WATCHLIST_EXPIRE_DAYS=7,ACTIVE_WINDOW_DAYS=30"
 $commonSecrets = "GEMINI_API_KEY=GEMINI_API_KEY:latest,TAVILY_API_KEY=TAVILY_API_KEY:latest,BRAVE_SEARCH_API_KEY=BRAVE_SEARCH_API_KEY:latest,GDRIVE_OAUTH_TOKEN_JSON=GDRIVE_OAUTH_TOKEN_JSON:latest"

@@ -92,4 +92,37 @@ gcloud auth login
 | 手动触发月度聚类 Job | `gcloud run jobs execute orange-intel-monthly-cluster-job --region=asia-east1 --wait` |
 | 查看每日采集 Job 实时日志 | `gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="orange-intel-daily-job"' --limit=50 --format='value(textPayload)'` |
 
+---
+
+## 自动 CI/CD 管道（Cloud Build Trigger + 镜像自动清理）
+
+后续代码合并至 `main` 后，可全自动完成：**拉取 `:latest` 层缓存构建（默认免费额度机型） → 运行 `pytest` 测试门禁 → 推送 `:$SHORT_SHA` 不可变镜像 → 滚动更新 Cloud Run Service → 同步更新 2 个 Jobs → `/healthz` 健康验收**，同时 Artifact Registry 自动仅保留最近 **2 个镜像** 控制存储费用。
+
+### 一次性配置（在 Google Cloud Shell 执行，约 2 分钟）
+
+1. **配置 Cloud Build 权限与 Artifact Registry 保留最近 2 个镜像策略**：
+   ```bash
+   export PROJECT_ID="你的GCP项目ID"
+   export REGION="asia-east1"
+   cd ~/orange-intel-hub
+   git pull origin main
+   chmod +x deploy/setup_cicd.sh
+   ./deploy/setup_cicd.sh
+   ```
+2. **在 GCP 控制台绑定 GitHub 触发器（点几下即可）**：
+   - 打开脚本输出的 Cloud Build Triggers 链接（或进入 **Cloud Build → Triggers → Create Trigger**）。
+   - **Event**：选择 `Push to a branch`。
+   - **Source**：连接 GitHub 仓库 `Chaoding1215/orange-intel-hub`。
+   - **Branch**：填 `^main$`。
+   - **Configuration**：选 `Cloud Build configuration file (yaml or json)`，路径保持默认 `cloudbuild.yaml`。
+   - **Service account**：保持默认即可（`setup_cicd.sh` 已同时为 Cloud Build 传统 SA 与默认 Compute SA 授予部署权限）。
+   - 点击 **Create** 完成。
+
+### 快速回滚
+每次自动发布均生成不可变 Revision，若新版本异常，可在 Cloud Run 控制台「Revisions」页或用命令秒级切回上一版本：
+```bash
+gcloud run revisions list --service=orange-intel-hub --region=asia-east1
+gcloud run services update-traffic orange-intel-hub --region=asia-east1 --to-revisions=<上一个REVISION名称>=100
+```
+
 > **OAuth Refresh Token 长效提醒**：请确认生成该 OAuth2 客户端的 GCP 项目在「OAuth 同意屏幕 (OAuth consent screen)」处于 **In production（已发布）** 状态（若停留在 Testing 状态，Google 会令 Refresh Token 在 7 天后失效）。

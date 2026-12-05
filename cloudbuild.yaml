@@ -1,22 +1,141 @@
-# Google Cloud Build configuration: builds & pushes unified image to Artifact Registry
-# Usage: gcloud builds submit --config cloudbuild.yaml --substitutions=_REGION=asia-east1,_REPO=orange-intel,_IMAGE=orange-intel-hub
+# Google Cloud Build CI/CD pipeline for Orange Group Global Intelligence Hub
+#
+# Modes:
+#   1) GitHub Cloud Build Trigger (push to ^main$, default _DEPLOY=true):
+#        Build (with :latest layer cache) -> Run pytest CI gate -> Push :$SHORT_SHA & :latest
+#        -> Update Cloud Run Service -> Sync Cloud Run Jobs -> Verify /healthz
+#   2) Manual bootstrap build (from deploy_cloud_run.sh with _DEPLOY=false):
+#        Build -> Run pytest CI gate -> Push :latest (skips deploy steps)
+#
+# Cost optimizations:
+#   - Uses Cloud Build default machine type (e2-medium, eligible for 120 free build-min/day)
+#   - Reuses :latest Docker layer cache so backend/frontend-only edits skip pip reinstall
+#   - Paired with deploy/ar_cleanup_policy.json to auto-retain only the latest 2 images
+
 substitutions:
   _REGION: asia-east1
   _REPO: orange-intel
   _IMAGE: orange-intel-hub
   _TAG: latest
+  _SERVICE: orange-intel-hub
+  _DAILY_JOB: orange-intel-daily-job
+  _CLUSTER_JOB: orange-intel-monthly-cluster-job
+  _DEPLOY: "true"
+
+timeout: 1200s
 
 steps:
-  - name: "gcr.io/cloud-builders/docker"
+  # 1. Build unified container image (pull :latest best-effort for layer cache)
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
     args:
-      - "build"
-      - "-t"
-      - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:${_TAG}"
-      - "."
+      - -c
+      - |
+        set -euo pipefail
+        BASE_URI="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}"
+        docker pull "$${BASE_URI}:latest" || true
+        TAG_ARGS=("-t" "$${BASE_URI}:${_TAG}")
+        if [[ -n "${SHORT_SHA}" ]]; then
+          TAG_ARGS+=("-t" "$${BASE_URI}:${SHORT_SHA}")
+        fi
+        docker build --cache-from "$${BASE_URI}:latest" "$${TAG_ARGS[@]}" .
 
-images:
-  - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:${_TAG}"
+  # 2. CI gate: execute full backend & API test suite inside the freshly built image
+  #    (Cloud Build mounts repo root with tests/ at /workspace; zero writes to live Google Drive)
+  - id: test
+    name: "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:${_TAG}"
+    entrypoint: python
+    env:
+      - PYTHONPATH=/workspace
+    args:
+      - -m
+      - pytest
+      - -q
+      - -o
+      - cache_dir=/tmp/pytest_cache
+      - tests/test_backend_core.py
+
+  # 3. Push verified image tag(s) to Artifact Registry
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        BASE_URI="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}"
+        docker push "$${BASE_URI}:${_TAG}"
+        if [[ -n "${SHORT_SHA}" && "${SHORT_SHA}" != "${_TAG}" ]]; then
+          docker push "$${BASE_URI}:${SHORT_SHA}"
+        fi
+
+  # 4. Roll out new revision to Cloud Run Service (preserves existing env vars, secrets & auth)
+  - id: deploy-service
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        if [[ "${_DEPLOY}" != "true" ]]; then
+          echo "Skipping Cloud Run deploy (_DEPLOY=${_DEPLOY})"
+          exit 0
+        fi
+        DEPLOY_TAG="${SHORT_SHA}"
+        if [[ -z "$${DEPLOY_TAG}" ]]; then
+          DEPLOY_TAG="${_TAG}"
+        fi
+        IMG="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:$${DEPLOY_TAG}"
+        echo "==> Updating Cloud Run Service '${_SERVICE}' to $${IMG}"
+        gcloud run services update "${_SERVICE}" \
+          --region="${_REGION}" \
+          --image="$${IMG}"
+
+  # 5. Keep Cloud Run Jobs in lockstep with the exact same image revision
+  - id: update-jobs
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        if [[ "${_DEPLOY}" != "true" ]]; then
+          echo "Skipping Cloud Run Jobs update (_DEPLOY=${_DEPLOY})"
+          exit 0
+        fi
+        DEPLOY_TAG="${SHORT_SHA}"
+        if [[ -z "$${DEPLOY_TAG}" ]]; then
+          DEPLOY_TAG="${_TAG}"
+        fi
+        IMG="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:$${DEPLOY_TAG}"
+        for JOB in "${_DAILY_JOB}" "${_CLUSTER_JOB}"; do
+          if gcloud run jobs describe "$${JOB}" --region="${_REGION}" >/dev/null 2>&1; then
+            echo "==> Updating Cloud Run Job '$${JOB}' to $${IMG}"
+            gcloud run jobs update "$${JOB}" \
+              --region="${_REGION}" \
+              --image="$${IMG}"
+          else
+            echo "==> Cloud Run Job '$${JOB}' not found yet; skipping"
+          fi
+        done
+
+  # 6. Post-deploy health probe (/healthz is exempt from Basic Auth)
+  - id: verify-healthz
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        if [[ "${_DEPLOY}" != "true" ]]; then
+          echo "Skipping post-deploy health check (_DEPLOY=${_DEPLOY})"
+          exit 0
+        fi
+        URL=$$(gcloud run services describe "${_SERVICE}" --region="${_REGION}" --format='value(status.url)')
+        echo "==> Probing $${URL}/healthz"
+        curl -fsS --retry 4 --retry-delay 3 "$${URL}/healthz"
+        echo ""
 
 options:
   logging: CLOUD_LOGGING_ONLY
-  machineType: "E2_HIGHCPU_8"
