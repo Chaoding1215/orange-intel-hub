@@ -57,6 +57,7 @@ class Settings:
     active_window_days: int
     watchlist_expire_days: int
     dedup_similarity_threshold: float
+    auto_archive_days: int = 7
     storage_backend: str = "local"
     gdrive_root_folder_id: str = ""
     gdrive_root_folder_name: str = "orange-intel-hub-data"
@@ -117,6 +118,7 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
         active_window_days=int(os.getenv("ACTIVE_WINDOW_DAYS", "30")),
         watchlist_expire_days=int(os.getenv("WATCHLIST_EXPIRE_DAYS", "7")),
         dedup_similarity_threshold=float(os.getenv("DEDUP_SIMILARITY_THRESHOLD", "0.88")),
+        auto_archive_days=int(os.getenv("AUTO_ARCHIVE_DAYS", "7")),
         storage_backend=(os.getenv("STORAGE_BACKEND", "local").strip() or "local").lower(),
         gdrive_root_folder_id=os.getenv("GDRIVE_ROOT_FOLDER_ID", "").strip(),
         gdrive_root_folder_name=os.getenv("GDRIVE_ROOT_FOLDER_NAME", "orange-intel-hub-data").strip() or "orange-intel-hub-data",

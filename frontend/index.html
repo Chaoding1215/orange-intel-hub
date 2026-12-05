@@ -1892,7 +1892,7 @@
           <div class="watchlist-header-left">
             <h2>🎯 持续关注热点专区</h2>
             <span class="badge badge-active" id="wl-front-count-badge">首屏监控: 0 项</span>
-            <span style="font-size:11.5px;color:var(--text-muted)">默认观察期 7 天 · 到期沉底绝不自动归档</span>
+            <span style="font-size:11.5px;color:var(--text-muted)">观察期 7 天 · 点击「保持关注」可顺延并保护关联情报免于 7 天自动归档</span>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <button class="front-jump-badge" id="btn-scroll-front" onclick="scrollWatchlistTo('front')" style="display:none">← 返回首屏监控区</button>
@@ -1926,8 +1926,12 @@
             <span class="badge badge-dim" id="src-summary-total">总信源: 0</span>
             <span class="badge badge-private" id="src-summary-multi">多卡共引: 0</span>
             <span class="badge" id="src-summary-pdf" style="background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA">PDF 报告: 0</span>
+            <span class="badge badge-active" id="auto-archive-protected-badge" title="已被热点区点击「保持关注」保护，免受 7 天自动归档">🛡️ 保持关注保护: 0</span>
           </div>
-          <button class="collapse-toggle-btn" id="btn-toggle-analytics" onclick="toggleAnalyticsCollapse()">▴ 收起态势条</button>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-xs btn-outline" id="btn-auto-archive-sweep" onclick="runAutoArchiveSweep()" title="按时间批量归档超过 7 天且未在热点区点击「保持关注」的信源，并同步刷新热点与关联信息">🧹 7天自动归档</button>
+            <button class="collapse-toggle-btn" id="btn-toggle-analytics" onclick="toggleAnalyticsCollapse()">▴ 收起态势条</button>
+          </div>
         </div>
         <div class="analytics-strip-body">
           <div class="analytics-pane">
@@ -2175,7 +2179,7 @@
       <!-- Archived Watchlist Recovery Panel -->
       <div class="archived-wl-box">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
-          <h3 style="font-size:14px;font-weight:800">📦 已手动归档的历史热点（支持一键重新激活）</h3>
+          <h3 style="font-size:14px;font-weight:800">📦 已取消关注 / 已归档的历史热点（支持一键重新激活）</h3>
           <span class="badge badge-dim" id="archived-wl-count">0 项</span>
         </div>
         <div id="archived-wl-list"></div>
@@ -2437,21 +2441,28 @@
     </div>
   </div>
 
-  <!-- ======================== MODAL 4: ARCHIVE CONFIRMATION ======================== -->
-  <div class="modal-backdrop" id="modal-confirm-archive" onclick="if(event.target===this) closeModal('modal-confirm-archive')">
-    <div class="modal-dialog modal-sm">
+  <!-- ======================== MODAL 4: MANUAL ARCHIVE ACTIVE EVENT CONFIRMATION ======================== -->
+  <div class="modal-backdrop" id="modal-confirm-event-archive" onclick="if(event.target===this) closeModal('modal-confirm-event-archive')">
+    <div class="modal-dialog modal-sm" style="width:min(540px,95vw)">
       <div class="modal-head">
-        <h3>✅ 二次确认：手动归档关注热点</h3>
-        <button class="modal-close" onclick="closeModal('modal-confirm-archive')">×</button>
+        <h3>📦 手动归档活跃情报</h3>
+        <button class="modal-close" onclick="closeModal('modal-confirm-event-archive')">×</button>
       </div>
       <div class="modal-body">
-        <p style="font-size:13.5px;margin-bottom:10px">确定将以下热点移出实时监控并归档？</p>
-        <div id="confirm-archive-title" style="font-weight:800;padding:10px 12px;background:var(--orange-soft);border:1px solid var(--orange-border);border-radius:6px;margin-bottom:10px"></div>
-        <p style="font-size:12px;color:var(--text-muted)">归档后系统将停止每日定向检索该热点；你仍可随时在「历史归档回调」视图底部的已归档热点列表中一键重新激活。</p>
+        <p style="font-size:13px;margin-bottom:8px;color:var(--text-secondary)">确认将以下活跃区情报移出活跃看板并归入历史归档？</p>
+        <div id="confirm-event-archive-title" style="font-weight:800;padding:10px 12px;background:#F8FAFC;border:1px solid var(--border);border-radius:6px;margin-bottom:10px;line-height:1.4"></div>
+        <div id="confirm-event-wl-warning" style="display:none;padding:11px 12px;background:#FEF2F2;border:1px solid #FCA5A5;border-left:4px solid var(--crimson);border-radius:6px;margin-bottom:10px">
+          <div style="font-weight:800;color:#991B1B;font-size:12.5px;margin-bottom:5px" id="confirm-event-wl-warning-head">⚠️ 该活跃情报已被热点卡片关联</div>
+          <div id="confirm-event-wl-list" style="display:flex;flex-direction:column;gap:5px;margin-bottom:7px"></div>
+          <div style="font-size:11.5px;color:#7F1D1D;line-height:1.45">
+            确认手动归档后，该情报将移出活跃区进入历史库，<strong>上述所有被关联的热点卡片也将同步从热点区移除</strong>（后续可在「历史归档回调」中检索或恢复）。
+          </div>
+        </div>
+        <p id="confirm-event-plain-hint" style="font-size:12px;color:var(--text-muted)">归档后该情报将不再占用实时活跃区，完整正文、快照与向量记录仍保留在 Google Drive 历史归档中供 DuckDB 随时检索。</p>
       </div>
       <div class="modal-foot">
-        <button class="btn btn-outline" onclick="closeModal('modal-confirm-archive')">取消</button>
-        <button class="btn btn-danger" id="btn-confirm-archive-exec" onclick="executeArchiveWatchlist()">确认手动归档</button>
+        <button class="btn btn-outline" onclick="closeModal('modal-confirm-event-archive')">取消</button>
+        <button class="btn btn-danger" id="btn-confirm-event-archive-exec" onclick="executeManualArchiveEvent()">确认手动归档</button>
       </div>
     </div>
   </div>
@@ -2522,6 +2533,7 @@
       hideClusterNoise: Boolean(INITIAL_PREFS.hideClusterNoise),
       umapZoom: 1,
       pendingArchiveWlId: null,
+      pendingArchiveEventId: null,
       wlPreviewData: null,
       wlPreviewSelectedIds: new Set(),
       lastDimAnalysis: null,
@@ -2943,6 +2955,7 @@
         : `距到期 ${item.days_until_due} 天 (${esc(item.observation_due_date)})`;
 
       const isSelected = APP.selectedWatchlistId === item.id;
+      const isProtected = Number(item.extended_count || 0) > 0 && !item.is_expired_sink;
       const linkedCount = Number(item.active_linked_count ?? (item.linked_event_ids || []).length);
       const linkedSrcCount = Number(item.linked_sources_count ?? 0);
       const countText = linkedCount > 0
@@ -2959,13 +2972,14 @@
               <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
                 <span class="badge badge-bu-${esc(item.primary_bu)}">${esc(item.primary_bu)}</span>
                 ${statusBadge}
+                ${isProtected ? `<span class="badge badge-active" title="已点击保持关注，关联情报免受 7 天自动归档">🛡️ 保护中</span>` : ""}
               </div>
               <span style="font-size:11px;color:var(--text-muted)">静默 ${item.silent_days} 天</span>
             </div>
             <div class="wl-title" style="margin-top:6px">${esc(item.title)}</div>
             <div class="wl-meta" style="margin-top:5px">
               <span>${dueText}</span>
-              ${item.extended_count > 0 ? `<span>· 已延期 ${item.extended_count} 次</span>` : ""}
+              ${item.extended_count > 0 ? `<span>· 已保持 ${item.extended_count} 次</span>` : ""}
               <span class="wl-filter-hint-pill">${isSelected ? "✓ 筛选中 · 点击取消" : countText}</span>
             </div>
             <div class="wl-keywords" style="margin-top:6px">
@@ -2973,8 +2987,8 @@
             </div>
           </div>
           <div class="wl-actions" onclick="event.stopPropagation()">
-            <button class="btn btn-xs btn-emerald" onclick="event.stopPropagation(); extendWatchlist(${jsArg(item.id)})">🔄 继续保持关注 (+7天)</button>
-            <button class="btn btn-xs btn-outline" onclick="event.stopPropagation(); openArchiveConfirm(${jsArg(item.id)}, ${jsArg(item.title)})">✅ 手动确认归档</button>
+            <button class="btn btn-xs btn-emerald" onclick="event.stopPropagation(); extendWatchlist(${jsArg(item.id)})" title="顺延观察期 +7 天，并保护关联情报免于 7 天自动归档">保持关注</button>
+            <button class="btn btn-xs btn-outline" onclick="event.stopPropagation(); unfollowWatchlist(${jsArg(item.id)}, ${jsArg(item.title)})" title="取消关注并将该热点卡片从热点区移除">取消关注</button>
           </div>
         </div>
       `;
@@ -3003,35 +3017,145 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ days: 7 }),
         });
-        showToast(`热点「${res.item.title}」已延期 +7 天至 ${res.item.observation_due_date}，已召回首屏监控区`, "success");
+        showToast(`已保持关注「${res.item.title}」（观察期顺延至 ${res.item.observation_due_date}，关联情报已受自动归档保护）`, "success");
         await loadDashboard();
         scrollWatchlistTo("front");
         renderWatchlistPanel(id);
       } catch (err) {
-        showToast(`延期失败: ${err.message}`, "error");
+        showToast(`保持关注失败: ${err.message}`, "error");
       }
     }
 
-    function openArchiveConfirm(id, title) {
-      APP.pendingArchiveWlId = id;
-      document.getElementById("confirm-archive-title").textContent = title;
-      openModal("modal-confirm-archive");
-    }
-
-    async function executeArchiveWatchlist() {
-      if (!APP.pendingArchiveWlId) return;
+    async function unfollowWatchlist(id, title) {
       try {
-        const res = await apiFetch(`/api/watchlist/${encodeURIComponent(APP.pendingArchiveWlId)}/archive`, {
+        await apiFetch(`/api/watchlist/${encodeURIComponent(id)}/unfollow`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ confirmed: true }),
         });
-        closeModal("modal-confirm-archive");
-        APP.pendingArchiveWlId = null;
-        showToast(`热点「${res.item.title}」已手动归档（可在历史归档页随时恢复）`, "success");
+        if (APP.selectedWatchlistId === id) {
+          APP.selectedWatchlistId = null;
+          document.getElementById("active-wl-filter-banner").style.display = "none";
+        }
+        showToast(`已取消关注热点「${title}」并移出热点区`, "success");
         await loadDashboard();
       } catch (err) {
-        showToast(`归档失败: ${err.message}`, "error");
+        showToast(`取消关注失败: ${err.message}`, "error");
+      }
+    }
+
+    function findLinkedActiveWatchlistsForEvent(eventId) {
+      const groups = (APP.dashboard && APP.dashboard.watchlist_groups) || { front_screen: [], expired_sink: [] };
+      const activeWls = [...(groups.front_screen || []), ...(groups.expired_sink || [])];
+      const events = (APP.dashboard && APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+      const ev = events.find(e => e.event_id === eventId) || {};
+      const evWlIds = new Set(ev.watchlist_ids || []);
+      if (ev.watchlist_id) evWlIds.add(ev.watchlist_id);
+
+      return activeWls.filter(w =>
+        (Array.isArray(w.linked_event_ids) && w.linked_event_ids.includes(eventId)) || evWlIds.has(w.id)
+      );
+    }
+
+    function openManualArchiveEventModal(eventId) {
+      const events = (APP.dashboard && APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+      const ev = events.find(e => e.event_id === eventId);
+      if (!ev) return;
+
+      APP.pendingArchiveEventId = eventId;
+      document.getElementById("confirm-event-archive-title").innerHTML =
+        `<span class="badge badge-bu-${esc(ev.primary_bu)}" style="margin-right:6px">${esc(ev.primary_bu)}</span>${esc(ev.title)}`;
+
+      const linkedWls = findLinkedActiveWatchlistsForEvent(eventId);
+      const warnBox = document.getElementById("confirm-event-wl-warning");
+      const plainHint = document.getElementById("confirm-event-plain-hint");
+      const execBtn = document.getElementById("btn-confirm-event-archive-exec");
+
+      if (linkedWls.length > 0) {
+        warnBox.style.display = "block";
+        plainHint.style.display = "none";
+        document.getElementById("confirm-event-wl-warning-head").textContent =
+          `⚠️ 该活跃情报已被 ${linkedWls.length} 张热点卡片关联`;
+        document.getElementById("confirm-event-wl-list").innerHTML = linkedWls.map(w => `
+          <div style="padding:6px 8px;background:#FFFFFF;border:1px solid #FECACA;border-radius:5px;font-size:12px;display:flex;align-items:center;gap:6px">
+            <span class="badge badge-bu-${esc(w.primary_bu)}">${esc(w.primary_bu)}</span>
+            <strong style="color:#7F1D1D">${esc(w.title)}</strong>
+          </div>
+        `).join("");
+        execBtn.textContent = `确认手动归档并移除 ${linkedWls.length} 张关联热点`;
+      } else {
+        warnBox.style.display = "none";
+        plainHint.style.display = "block";
+        execBtn.textContent = "确认手动归档";
+      }
+
+      openModal("modal-confirm-event-archive");
+    }
+
+    async function executeManualArchiveEvent() {
+      const eventId = APP.pendingArchiveEventId;
+      if (!eventId) return;
+      const btn = document.getElementById("btn-confirm-event-archive-exec");
+      btn.disabled = true;
+      btn.textContent = "⏳ 正在归档并同步云端...";
+      try {
+        const res = await apiFetch(`/api/events/${encodeURIComponent(eventId)}/archive`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirmed: true, remove_linked_watchlists: true }),
+        });
+        closeModal("modal-confirm-event-archive");
+        APP.pendingArchiveEventId = null;
+        APP.liveSelectedIds.delete(eventId);
+
+        const removedIds = new Set((res.removed_watchlists || []).map(w => w.id));
+        if (APP.selectedWatchlistId && removedIds.has(APP.selectedWatchlistId)) {
+          APP.selectedWatchlistId = null;
+          document.getElementById("active-wl-filter-banner").style.display = "none";
+        }
+
+        const rmCnt = Number(res.removed_watchlists_count || 0);
+        showToast(
+          rmCnt > 0
+            ? `已手动归档该情报，并同步从热点区移除 ${rmCnt} 张关联热点卡片`
+            : "已手动归档该情报（移出活跃区，保留在历史归档库）",
+          "success"
+        );
+        await loadDashboard();
+      } catch (err) {
+        showToast(`手动归档失败: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function runAutoArchiveSweep() {
+      const btn = document.getElementById("btn-auto-archive-sweep");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ 正在执行7天自动归档...";
+      }
+      try {
+        const res = await apiFetch("/api/archive/auto-sweep", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        const evCnt = Number(res.archived_events_count || 0);
+        const wlCnt = Number(res.archived_watchlists_count || 0);
+        const protCnt = Number(res.protected_events_count || 0);
+        if (evCnt === 0 && wlCnt === 0) {
+          showToast(`检查完成：暂无超过 ${res.threshold_days} 天且未受「保持关注」保护的待归档信源（当前受保护 ${protCnt} 条）`, "info");
+        } else {
+          showToast(
+            `7天自动归档完成：归档 ${evCnt} 条超期情报${wlCnt ? `、清理 ${wlCnt} 项超期热点` : ""}，受「保持关注」保护 ${protCnt} 条，已同步刷新看板`,
+            "success"
+          );
+        }
+        await loadDashboard();
+      } catch (err) {
+        showToast(`自动归档执行失败: ${err.message}`, "error");
+      } finally {
+        if (btn) btn.disabled = false;
+        renderAnalyticsStrip();
       }
     }
 
@@ -3257,6 +3381,19 @@
         document.getElementById("src-summary-total").textContent = `总信源: ${srcSummary.total_sources || 0}`;
         document.getElementById("src-summary-multi").textContent = `多卡共引: ${srcSummary.multi_cited_sources_count || 0}`;
         document.getElementById("src-summary-pdf").textContent = `PDF 报告: ${srcSummary.pdf_sources_count || 0}`;
+      }
+
+      const autoArc = (APP.dashboard && APP.dashboard.auto_archive_status) || {};
+      const protBadge = document.getElementById("auto-archive-protected-badge");
+      if (protBadge) {
+        protBadge.textContent = `🛡️ 保持关注保护: ${autoArc.protected_count || 0}`;
+      }
+      const sweepBtn = document.getElementById("btn-auto-archive-sweep");
+      if (sweepBtn && !sweepBtn.disabled) {
+        const elig = Number(autoArc.eligible_count || 0);
+        const days = Number(autoArc.threshold_days || 7);
+        sweepBtn.textContent = elig > 0 ? `🧹 ${days}天自动归档 (${elig})` : `🧹 ${days}天自动归档`;
+        sweepBtn.className = elig > 0 ? "btn btn-xs btn-orange" : "btn btn-xs btn-outline";
       }
 
       renderTrendSvg(scopedEvents);
@@ -3857,6 +3994,7 @@
               ${origLink}
               <button class="btn btn-xs btn-outline" onclick="openAuditDrawer(${jsArg(ev.event_id)})">📄 信源审计 / 原文快照</button>
               <button class="btn btn-xs btn-outline" onclick="pinEventToWatchlist(${jsArg(ev.event_id)})">📌 设为持续关注</button>
+              <button class="btn btn-xs btn-outline" onclick="openManualArchiveEventModal(${jsArg(ev.event_id)})" title="将该情报手动归档移出活跃区（若已被热点关联将弹窗提示）">📦 手动归档</button>
             </div>
           </div>
         </article>
@@ -4714,14 +4852,21 @@
         el.innerHTML = `<div style="font-size:12px;color:var(--text-muted)">暂无已手动归档的热点。</div>`;
         return;
       }
+      const reasonLabels = {
+        UNFOLLOWED: "取消关注",
+        EVENT_MANUAL_ARCHIVE: "关联情报手动归档",
+        AUTO_7D_EXPIRED: "7天自动归档",
+        MANUAL: "手动归档",
+      };
       el.innerHTML = archived.map(w => `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px dashed var(--border)">
           <div>
             <span class="badge badge-bu-${esc(w.primary_bu)}">${esc(w.primary_bu)}</span>
+            <span class="badge badge-dim" style="margin-left:4px">${esc(reasonLabels[w.archive_reason] || "已移出")}</span>
             <strong style="margin-left:6px">${esc(w.title)}</strong>
-            <span style="font-size:11px;color:var(--text-muted);margin-left:8px">归档于 ${esc(formatTime(w.archived_at))}</span>
+            <span style="font-size:11px;color:var(--text-muted);margin-left:8px">移出于 ${esc(formatTime(w.archived_at))}</span>
           </div>
-          <button class="btn btn-xs btn-emerald" onclick="reactivateWatchlist('${esc(w.id)}')">♻️ 重新激活 (+7天)</button>
+          <button class="btn btn-xs btn-emerald" onclick="reactivateWatchlist(${jsArg(w.id)})">♻️ 重新激活 (+7天)</button>
         </div>
       `).join("");
     }

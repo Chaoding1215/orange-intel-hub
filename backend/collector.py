@@ -286,14 +286,20 @@ def extend_watchlist_item(
     return None
 
 
-def archive_watchlist_item(watchlist: list[dict[str, Any]], item_id: str) -> dict[str, Any] | None:
-    """Manual confirmation archive ONLY."""
+def archive_watchlist_item(watchlist: list[dict[str, Any]], item_id: str, *, reason: str = "MANUAL") -> dict[str, Any] | None:
+    """Move a watchlist item out of active hotspot monitoring into ARCHIVED history."""
     for item in watchlist:
         if item.get("id") == item_id:
             item["status"] = "ARCHIVED"
             item["archived_at"] = utc_now_iso()
+            item["archive_reason"] = reason
             return item
     return None
+
+
+def unfollow_watchlist_item(watchlist: list[dict[str, Any]], item_id: str) -> dict[str, Any] | None:
+    """Remove a watchlist item from the hotspot panel via user unfollow (recoverable in history)."""
+    return archive_watchlist_item(watchlist, item_id, reason="UNFOLLOWED")
 
 
 def reactivate_watchlist_item(
@@ -1824,6 +1830,14 @@ class IntelCollector:
                 self.cross_link_and_resynthesize(months=2)
             active_payload = self.archive.rebuild_active_feed(reference_date=ref_date)
 
+            # STEP 3.5: Time-based 7-day auto-archive sweep (protects Watchlist items with '保持关注')
+            latest_wl = load_watchlist(self.settings)
+            auto_arc = self.archive.run_auto_archive(latest_wl, reference_date=ref_date)
+            if auto_arc.get("archived_watchlists_count", 0) > 0:
+                save_watchlist(self.settings, latest_wl)
+            if auto_arc.get("archived_events_count", 0) > 0 or auto_arc.get("archived_watchlists_count", 0) > 0:
+                active_payload, _ = self.archive.load_active_feed()
+
             new_state = {
                 "last_run_at": utc_now_iso(),
                 "last_mode": "daily",
@@ -1836,6 +1850,9 @@ class IntelCollector:
                 "last_bu_breakdown": bu_breakdown,
                 "last_watchlist_hits": watchlist_hits,
                 "last_expired_watchlist_ids": expired_ids,
+                "last_auto_archive_at": utc_now_iso(),
+                "last_auto_archived_events_count": auto_arc.get("archived_events_count", 0),
+                "last_auto_archived_watchlists_count": auto_arc.get("archived_watchlists_count", 0),
                 "total_active_30d": active_payload["total"],
                 "active_14d_count": active_payload["active_count"],
                 "cooling_30d_count": active_payload["cooling_count"],
@@ -1853,6 +1870,7 @@ class IntelCollector:
                 "bu_breakdown": bu_breakdown,
                 "watchlist_hits": watchlist_hits,
                 "expired_watchlist_ids": expired_ids,
+                "auto_archive": auto_arc,
                 "total_active_30d": active_payload["total"],
                 "errors": errors,
                 "state": new_state,

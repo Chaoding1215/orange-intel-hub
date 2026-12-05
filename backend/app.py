@@ -22,6 +22,7 @@ from backend.collector import (
     enrich_watchlist_item,
     extend_watchlist_item,
     reactivate_watchlist_item,
+    unfollow_watchlist_item,
 )
 from backend.config_utils import (
     Settings,
@@ -79,6 +80,15 @@ class ExtendWatchlistRequest(BaseModel):
 
 class ArchiveWatchlistRequest(BaseModel):
     confirmed: bool = True
+
+
+class ManualArchiveEventRequest(BaseModel):
+    confirmed: bool = True
+    remove_linked_watchlists: bool = True
+
+
+class AutoArchiveSweepRequest(BaseModel):
+    auto_archive_days: int | None = None
 
 
 class DimensionAnalyzeRequest(BaseModel):
@@ -635,6 +645,12 @@ def create_app(
         expired_watchlist = [w for w in enriched_watchlist if w["status"] == "EXPIRED_PENDING_ARCHIVE"]
         archived_watchlist = [w for w in enriched_watchlist if w["status"] == "ARCHIVED"]
 
+        auto_arc_plan = archive.compute_auto_archive_candidates(
+            enriched_watchlist,
+            active_events=active_events_list,
+            auto_archive_days=cfg.auto_archive_days,
+        )
+
         search_provider = (
             "tavily+brave"
             if (cfg.tavily_api_key and cfg.brave_search_api_key)
@@ -663,6 +679,15 @@ def create_app(
                 "pdf_sources_count": sources_registry.get("pdf_sources_count", 0),
                 "top_sources": (sources_registry.get("sources") or [])[:15],
             },
+            "auto_archive_status": {
+                "threshold_days": auto_arc_plan["threshold_days"],
+                "eligible_count": auto_arc_plan["eligible_count"],
+                "protected_count": auto_arc_plan["protected_count"],
+                "protected_watchlist_ids": auto_arc_plan["protected_watchlist_ids"],
+                "last_auto_archive_at": state.get("last_auto_archive_at"),
+                "last_auto_archived_events_count": int(state.get("last_auto_archived_events_count", 0)),
+                "last_auto_archived_watchlists_count": int(state.get("last_auto_archived_watchlists_count", 0)),
+            },
             "storage_status": storage_status,
             "config_status": {
                 "has_gemini_key": llm.has_gemini_key,
@@ -670,6 +695,7 @@ def create_app(
                 "search_provider": search_provider,
                 "active_window_days": cfg.active_window_days,
                 "watchlist_expire_days": cfg.watchlist_expire_days,
+                "auto_archive_days": cfg.auto_archive_days,
                 "dedup_similarity_threshold": cfg.dedup_similarity_threshold,
             },
         }
@@ -704,6 +730,69 @@ def create_app(
         if not doc:
             raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
         return doc
+
+    @app.post("/api/events/{event_id}/archive")
+    def manual_archive_event(event_id: str, payload: ManualArchiveEventRequest | None = None) -> dict[str, Any]:
+        req = payload or ManualArchiveEventRequest(confirmed=True, remove_linked_watchlists=True)
+        ev = archive.find_event_by_id(event_id)
+        if not ev:
+            raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
+
+        watchlist = load_watchlist(cfg)
+        ev_wl_ids = set(ev.get("watchlist_ids") or [])
+        if ev.get("watchlist_id"):
+            ev_wl_ids.add(str(ev["watchlist_id"]))
+
+        linked_active_watchlists = [
+            w
+            for w in watchlist
+            if str(w.get("status") or "").upper() != "ARCHIVED"
+            and (event_id in (w.get("linked_event_ids") or []) or w.get("id") in ev_wl_ids)
+        ]
+
+        if linked_active_watchlists and not req.confirmed:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "该活跃情报已被热点卡片关联，需要二次确认后同步移除关联热点。",
+                    "linked_watchlists": [
+                        {"id": w["id"], "title": w["title"], "primary_bu": w.get("primary_bu", "GROUP")}
+                        for w in linked_active_watchlists
+                    ],
+                },
+            )
+
+        removed_watchlists: list[dict[str, Any]] = []
+        removed_wl_ids: list[str] = []
+        if linked_active_watchlists and req.remove_linked_watchlists:
+            for w in linked_active_watchlists:
+                archive_watchlist_item(watchlist, w["id"], reason="EVENT_MANUAL_ARCHIVE")
+                removed_wl_ids.append(w["id"])
+                removed_watchlists.append(
+                    {"id": w["id"], "title": w.get("title", ""), "primary_bu": w.get("primary_bu", "GROUP")}
+                )
+            save_watchlist(cfg, watchlist)
+            archive.unlink_watchlist_from_events(removed_wl_ids)
+
+        arc_res = archive.archive_events([event_id], reason="MANUAL", rebuild_feed=True)
+        return {
+            "status": "ok",
+            "archived_event_id": event_id,
+            "archived_count": arc_res["archived_count"],
+            "removed_watchlists": removed_watchlists,
+            "removed_watchlists_count": len(removed_watchlists),
+            "active_remaining": arc_res["active_remaining"],
+        }
+
+    @app.post("/api/archive/auto-sweep")
+    def trigger_auto_archive_sweep(payload: AutoArchiveSweepRequest | None = None) -> dict[str, Any]:
+        req = payload or AutoArchiveSweepRequest()
+        days = req.auto_archive_days if req.auto_archive_days is not None else cfg.auto_archive_days
+        watchlist = load_watchlist(cfg)
+        result = archive.run_auto_archive(watchlist, auto_archive_days=days)
+        if result.get("archived_watchlists_count", 0) > 0:
+            save_watchlist(cfg, watchlist)
+        return {"status": "ok", **result}
 
     # -----------------------------------------------------------------------
     # 4. Watchlist CRUD & State Machine Endpoints
@@ -804,6 +893,19 @@ def create_app(
         save_watchlist(cfg, watchlist)
         return {
             "item": updated_item,
+            "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
+        }
+
+    @app.post("/api/watchlist/{item_id}/unfollow")
+    def unfollow_watchlist(item_id: str) -> dict[str, Any]:
+        watchlist = load_watchlist(cfg)
+        removed_item = unfollow_watchlist_item(watchlist, item_id)
+        if not removed_item:
+            raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
+        save_watchlist(cfg, watchlist)
+        archive.unlink_watchlist_from_events([item_id])
+        return {
+            "item": enrich_watchlist_item(removed_item, expire_days=cfg.watchlist_expire_days),
             "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
         }
 

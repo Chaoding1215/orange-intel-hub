@@ -936,6 +936,160 @@ def test_watchlist_1_to_n_cluster_preview_and_bidirectional_linking(isolated_set
     assert wl_obj["linked_sources_count"] == 2
 
 
+# ---------------------------------------------------------------------------
+# 12. Watchlist Unfollow, Active Event Manual Archive Cascade & 7-Day Auto-Archive
+# ---------------------------------------------------------------------------
+
+
+def test_unfollow_manual_event_archive_cascade_and_7d_auto_archive(isolated_settings: Settings) -> None:
+    llm = DeterministicStubLLM()
+    app = create_app(settings=isolated_settings, llm_client=llm)
+    archive: ArchiveEngine = app.state.archive
+    today = date.today()
+    d_recent = (today - timedelta(days=2)).isoformat()
+    d_old = (today - timedelta(days=10)).isoformat()
+
+    # 1. Seed 3 events: recent (2d), old unprotected (10d), old protected (10d)
+    r_recent = archive.ingest_event(
+        {
+            "title": "Orange Business 主权云最新客户签约进展",
+            "published_at": f"{d_recent}T09:00:00Z",
+            "published_date": d_recent,
+            "primary_bu": "OB",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["近2天活跃事件"],
+            "source_channel": "OFFICIAL",
+            "source_name": "orange-business.com",
+            "original_url": "https://orange-business.com/recent-sovereign-1",
+        },
+        _unit_vec(1),
+        skip_semantic_dedup=True,
+        reference_date=today,
+    )
+    r_old_unprot = archive.ingest_event(
+        {
+            "title": "Orange 欧洲十天前常规资费调整公告",
+            "published_at": f"{d_old}T09:00:00Z",
+            "published_date": d_old,
+            "primary_bu": "EUROPE",
+            "dimensions": ["MARKET_FINANCIAL"],
+            "importance": 3,
+            "summary_points": ["超过7天且未被保持关注保护"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "telecoms.com",
+            "original_url": "https://telecoms.com/old-unprotected-2",
+        },
+        _unit_vec(4),
+        skip_semantic_dedup=True,
+        reference_date=today,
+    )
+    r_old_prot = archive.ingest_event(
+        {
+            "title": "ARCEP 法国2G退网关键合规节点十天前通告",
+            "published_at": f"{d_old}T10:00:00Z",
+            "published_date": d_old,
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 5,
+            "summary_points": ["超过7天但关联热点点击了保持关注"],
+            "source_channel": "PARTNER",
+            "source_name": "arcep.fr",
+            "original_url": "https://arcep.fr/old-protected-3",
+        },
+        _unit_vec(8),
+        skip_semantic_dedup=True,
+        reference_date=today,
+    )
+    archive.rebuild_active_feed(reference_date=today)
+    eid_recent = r_recent["event"]["event_id"]
+    eid_old_unprot = r_old_unprot["event"]["event_id"]
+    eid_old_prot = r_old_prot["event"]["event_id"]
+
+    client = TestClient(app)
+
+    # 2. Create Watchlist A (linked to eid_old_prot) and click '保持关注' (extend) -> MUST protect eid_old_prot!
+    wl_a_res = client.post(
+        "/api/watchlist",
+        json={
+            "title": "ARCEP 2G 退网保护测试热点",
+            "primary_bu": "FRANCE",
+            "keywords": ["ARCEP", "2G"],
+            "linked_event_ids": [eid_old_prot],
+            "auto_cluster": False,
+        },
+    )
+    assert wl_a_res.status_code == 200
+    wl_a_id = wl_a_res.json()["item"]["id"]
+    ext = client.patch(f"/api/watchlist/{wl_a_id}/extend", json={"days": 7})
+    assert ext.status_code == 200
+    assert ext.json()["item"]["extended_count"] == 1
+
+    # 3. Create Watchlist B (linked to eid_recent) and test '取消关注' -> removes from hotspot panel without archiving event
+    wl_b_res = client.post(
+        "/api/watchlist",
+        json={
+            "title": "临时测试取消关注热点",
+            "primary_bu": "OB",
+            "keywords": ["Bleu"],
+            "linked_event_ids": [eid_recent],
+            "auto_cluster": False,
+        },
+    )
+    wl_b_id = wl_b_res.json()["item"]["id"]
+    unf = client.post(f"/api/watchlist/{wl_b_id}/unfollow")
+    assert unf.status_code == 200
+    assert unf.json()["item"]["status"] == "ARCHIVED"
+    assert unf.json()["item"]["archive_reason"] == "UNFOLLOWED"
+    feed_after_unf, _ = archive.load_active_feed()
+    assert any(e["event_id"] == eid_recent for e in feed_after_unf["events"])
+    recent_ev = next(e for e in feed_after_unf["events"] if e["event_id"] == eid_recent)
+    assert wl_b_id not in (recent_ev.get("watchlist_ids") or [])
+
+    # 4. Run 7-day auto-archive sweep -> archives eid_old_unprot, KEEPS eid_recent (<=7d) and eid_old_prot ('保持关注' protected)!
+    sweep = client.post("/api/archive/auto-sweep", json={"auto_archive_days": 7})
+    assert sweep.status_code == 200
+    sdata = sweep.json()
+    assert eid_old_unprot in sdata["archived_event_ids"]
+    assert eid_old_prot not in sdata["archived_event_ids"]
+    assert eid_recent not in sdata["archived_event_ids"]
+    assert sdata["protected_events_count"] >= 1
+
+    feed_after_sweep, _ = archive.load_active_feed()
+    active_ids = {e["event_id"] for e in feed_after_sweep["events"]}
+    assert eid_old_unprot not in active_ids
+    assert eid_recent in active_ids
+    assert eid_old_prot in active_ids
+
+    # 5. Manual archive on eid_old_prot (which is linked to Watchlist A):
+    #    - Without confirmation -> 409 Conflict with linked_watchlists details
+    conflict = client.post(f"/api/events/{eid_old_prot}/archive", json={"confirmed": False})
+    assert conflict.status_code == 409
+    assert any(w["id"] == wl_a_id for w in conflict.json()["detail"]["linked_watchlists"])
+
+    #    - With confirmation -> archives eid_old_prot AND synchronously removes Watchlist A from hotspot area!
+    manual = client.post(
+        f"/api/events/{eid_old_prot}/archive",
+        json={"confirmed": True, "remove_linked_watchlists": True},
+    )
+    assert manual.status_code == 200
+    mdata = manual.json()
+    assert mdata["archived_event_id"] == eid_old_prot
+    assert any(w["id"] == wl_a_id for w in mdata["removed_watchlists"])
+
+    dash_final = client.get("/api/dashboard").json()
+    active_final_ids = {e["event_id"] for e in dash_final["active_30d"]["events"]}
+    assert eid_old_prot not in active_final_ids
+    front_wl_ids = {w["id"] for w in dash_final["watchlist_groups"]["front_screen"]}
+    assert wl_a_id not in front_wl_ids
+    # Historical DuckDB query MUST still retain the manually & auto-archived events!
+    q_hist = client.post("/api/archive/query", json={"bu": "ALL", "limit": 50}).json()
+    hist_ids = {e["event_id"] for e in q_hist["events"]}
+    assert eid_old_prot in hist_ids
+    assert eid_old_unprot in hist_ids
+
+
+
 
 
 
