@@ -1164,6 +1164,105 @@ def test_scoped_refresh_estimate_and_guards(isolated_settings: Settings) -> None
     assert ref_bu_confirmed.json()["scope_type"] == "bu"
 
 
+# ---------------------------------------------------------------------------
+# 14. Batch Manual Archive Directly Removes Affected Watchlists
+# ---------------------------------------------------------------------------
+
+
+def test_batch_manual_archive_removes_linked_watchlists_directly(isolated_settings: Settings) -> None:
+    llm = DeterministicStubLLM()
+    app = create_app(settings=isolated_settings, llm_client=llm)
+    archive: ArchiveEngine = app.state.archive
+    today = date.today()
+    d_today = today.isoformat()
+
+    r1 = archive.ingest_event(
+        {
+            "title": "Orange Business 批量归档测试事件 A",
+            "published_at": f"{d_today}T09:00:00Z",
+            "published_date": d_today,
+            "primary_bu": "OB",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["事件A"],
+            "source_channel": "OFFICIAL",
+            "source_name": "orange-business.com",
+            "original_url": "https://orange-business.com/batch-arc-a",
+        },
+        _unit_vec(2),
+        skip_semantic_dedup=True,
+        reference_date=today,
+    )
+    r2 = archive.ingest_event(
+        {
+            "title": "Orange France 批量归档测试事件 B",
+            "published_at": f"{d_today}T10:00:00Z",
+            "published_date": d_today,
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 3,
+            "summary_points": ["事件B"],
+            "source_channel": "PARTNER",
+            "source_name": "arcep.fr",
+            "original_url": "https://arcep.fr/batch-arc-b",
+        },
+        _unit_vec(5),
+        skip_semantic_dedup=True,
+        reference_date=today,
+    )
+    r3 = archive.ingest_event(
+        {
+            "title": "OMEA 保留活跃事件 C",
+            "published_at": f"{d_today}T11:00:00Z",
+            "published_date": d_today,
+            "primary_bu": "OMEA",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 3,
+            "summary_points": ["事件C保留"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/batch-arc-c",
+        },
+        _unit_vec(9),
+        skip_semantic_dedup=True,
+        reference_date=today,
+    )
+    archive.rebuild_active_feed(reference_date=today)
+    e1, e2, e3 = r1["event"]["event_id"], r2["event"]["event_id"], r3["event"]["event_id"]
+
+    client = TestClient(app)
+
+    # Empty list MUST be rejected with 400
+    assert client.post("/api/events/batch-archive", json={"event_ids": []}).status_code == 400
+
+    # Link Watchlist W1 to e1 (will be archived) and W2 to e3 (must survive)
+    w1_id = client.post(
+        "/api/watchlist",
+        json={"title": "将随批量归档移除的热点 W1", "primary_bu": "OB", "keywords": ["Bleu"], "linked_event_ids": [e1], "auto_cluster": False},
+    ).json()["item"]["id"]
+    w2_id = client.post(
+        "/api/watchlist",
+        json={"title": "不受影响的保留热点 W2", "primary_bu": "OMEA", "keywords": ["Solar"], "linked_event_ids": [e3], "auto_cluster": False},
+    ).json()["item"]["id"]
+
+    # Execute batch manual archive on [e1, e2] directly (no confirmation prompt required)
+    res = client.post("/api/events/batch-archive", json={"event_ids": [e1, e2]})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["archived_count"] == 2
+    assert set(body["archived_event_ids"]) == {e1, e2}
+    assert body["removed_watchlists_count"] == 1
+    assert body["removed_watchlists"][0]["id"] == w1_id
+
+    dash = client.get("/api/dashboard").json()
+    active_ids = {e["event_id"] for e in dash["active_30d"]["events"]}
+    assert active_ids == {e3}
+    front_wl_ids = {w["id"] for w in dash["watchlist_groups"]["front_screen"]}
+    assert w1_id not in front_wl_ids
+    assert w2_id in front_wl_ids
+
+
+
 
 
 

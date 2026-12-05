@@ -100,6 +100,10 @@ class ManualArchiveEventRequest(BaseModel):
     remove_linked_watchlists: bool = True
 
 
+class BatchArchiveEventsRequest(BaseModel):
+    event_ids: list[str] = Field(default_factory=list)
+
+
 class AutoArchiveSweepRequest(BaseModel):
     auto_archive_days: int | None = None
 
@@ -851,6 +855,56 @@ def create_app(
         return {
             "status": "ok",
             "archived_event_id": event_id,
+            "archived_count": arc_res["archived_count"],
+            "removed_watchlists": removed_watchlists,
+            "removed_watchlists_count": len(removed_watchlists),
+            "active_remaining": arc_res["active_remaining"],
+        }
+
+    @app.post("/api/events/batch-archive")
+    def batch_manual_archive_events(payload: BatchArchiveEventsRequest) -> dict[str, Any]:
+        target_ids = list(dict.fromkeys(str(eid).strip() for eid in (payload.event_ids or []) if str(eid).strip()))
+        if not target_ids:
+            raise HTTPException(status_code=400, detail="请先勾选至少一条活跃卡片再执行批量手动归档")
+
+        target_set = set(target_ids)
+        feed, _ = archive.load_active_feed()
+        active_by_id = {ev.get("event_id"): ev for ev in (feed.get("events") or []) if ev.get("event_id")}
+
+        # Collect all watchlist_ids referenced by any of the selected events
+        referenced_wl_ids: set[str] = set()
+        for eid in target_ids:
+            ev = active_by_id.get(eid) or archive.find_event_by_id(eid)
+            if not ev:
+                continue
+            for wid in ev.get("watchlist_ids") or []:
+                referenced_wl_ids.add(str(wid))
+            if ev.get("watchlist_id"):
+                referenced_wl_ids.add(str(ev["watchlist_id"]))
+
+        watchlist = load_watchlist(cfg)
+        removed_watchlists: list[dict[str, Any]] = []
+        removed_wl_ids: list[str] = []
+        for w in watchlist:
+            if str(w.get("status") or "").upper() == "ARCHIVED":
+                continue
+            wid = str(w.get("id") or "")
+            linked_set = {str(x) for x in (w.get("linked_event_ids") or [])}
+            if (linked_set & target_set) or (wid in referenced_wl_ids):
+                archive_watchlist_item(watchlist, wid, reason="EVENT_MANUAL_ARCHIVE")
+                removed_wl_ids.append(wid)
+                removed_watchlists.append(
+                    {"id": wid, "title": w.get("title", ""), "primary_bu": w.get("primary_bu", "GROUP")}
+                )
+
+        if removed_wl_ids:
+            save_watchlist(cfg, watchlist)
+            archive.unlink_watchlist_from_events(removed_wl_ids)
+
+        arc_res = archive.archive_events(target_ids, reason="MANUAL", rebuild_feed=True)
+        return {
+            "status": "ok",
+            "archived_event_ids": arc_res["archived_event_ids"],
             "archived_count": arc_res["archived_count"],
             "removed_watchlists": removed_watchlists,
             "removed_watchlists_count": len(removed_watchlists),

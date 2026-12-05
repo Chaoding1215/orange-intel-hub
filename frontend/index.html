@@ -71,35 +71,44 @@
     a:hover { text-decoration: underline; }
 
     /* ======================== TOP COMMAND BAR ======================== */
+    /* Sticky top bar has CONSTANT height (zero reflow/flicker on scroll);
+       KPI cards + alert marquee live in .command-hero-band below and scroll natively out of view. */
     .command-header {
       background: linear-gradient(135deg, #0B0F17 0%, #141B29 60%, #191E2A 100%);
       color: var(--text-inverse);
       border-bottom: 1px solid var(--border-dark);
       position: sticky;
       top: 0;
-      z-index: 40;
-      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.24);
+      z-index: 45;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.20);
       transition: box-shadow 0.2s ease;
     }
 
-    .command-header.scrolled-compact .command-top-row {
-      padding: 8px 24px;
+    .command-header.scrolled-compact {
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.32);
     }
-    .command-header.scrolled-compact .brand-meta {
-      display: none;
+
+    .command-hero-band {
+      background: linear-gradient(135deg, #0B0F17 0%, #141B29 60%, #191E2A 100%);
+      color: var(--text-inverse);
+      border-bottom: 1px solid var(--border-dark);
+      padding-top: 8px;
     }
-    .command-header.scrolled-compact .command-subbar,
-    .command-header.scrolled-compact .marquee-strip {
-      display: none;
-    }
+
     .compact-kpi-inline {
-      display: none;
+      display: inline-flex;
       align-items: center;
       gap: 6px;
       margin-left: 8px;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.18s ease, visibility 0.18s ease;
     }
     .command-header.scrolled-compact .compact-kpi-inline {
-      display: inline-flex;
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
     }
     .compact-kpi-pill {
       display: inline-flex;
@@ -126,7 +135,9 @@
       color: #FECACA;
     }
     .header-collapse-btn {
-      display: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
       padding: 4px 9px;
       font-size: 11px;
       border-radius: 999px;
@@ -134,13 +145,16 @@
       color: #CBD5E1;
       border: 1px solid rgba(255, 255, 255, 0.18);
       cursor: pointer;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.18s ease, visibility 0.18s ease, background 0.15s ease;
     }
     .header-collapse-btn:hover { background: rgba(255, 255, 255, 0.18); color: #FFFFFF; }
-    .command-header.scrolled-compact .header-collapse-btn,
-    .command-header.manual-expanded .header-collapse-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
+    .command-header.scrolled-compact .header-collapse-btn {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
     }
 
     .command-top-row {
@@ -1804,14 +1818,17 @@
       </div>
 
       <div class="command-actions">
-        <button id="btn-header-toggle" class="header-collapse-btn" onclick="toggleHeaderManualExpand()" title="展开或收起顶部 KPI 与预警条">▾ 展开顶栏</button>
+        <button id="btn-header-toggle" class="header-collapse-btn" onclick="scrollBackToKpiTop()" title="返回顶部查看完整 KPI 与高优预警">↑ 回顶栏</button>
         <button id="btn-refresh" class="btn btn-orange" onclick="triggerRefresh()" disabled title="未选定范围时不可点击：请先选择业务板块、点击热点卡片、设置筛选条件或勾选情报子集">🔄 请先选定刷新范围</button>
         <button id="btn-open-watchlist" class="btn btn-dark-ghost" onclick="openWatchlistModal()">+ 设置关注热点</button>
         <button id="btn-open-dimension" class="btn btn-dark-ghost" onclick="openDimensionModal()">+ 自定义维度</button>
         <button id="btn-open-private" class="btn btn-dark-ghost" onclick="openPrivateModal()">📤 上传私有信源</button>
       </div>
     </div>
+  </header>
 
+  <!-- Naturally Scrolling KPI Cards + High-Priority Marquee Band (Zero Scroll Layout Shift) -->
+  <section class="command-hero-band" id="command-hero-band">
     <!-- 4 Clickable KPI Quick-Filter Cards -->
     <div class="command-subbar">
       <div class="kpi-card active-kpi" id="kpi-all" onclick="applyKpiFilter('all')">
@@ -1857,7 +1874,7 @@
         </div>
       </div>
     </div>
-  </header>
+  </section>
 
   <!-- Main View Switcher -->
   <nav class="main-nav-bar">
@@ -1929,7 +1946,7 @@
             <span class="badge badge-active" id="auto-archive-protected-badge" title="已被热点区点击「保持关注」保护，免受 7 天自动归档">🛡️ 保持关注保护: 0</span>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-xs btn-outline" id="btn-auto-archive-sweep" onclick="runAutoArchiveSweep()" title="按时间批量归档超过 7 天且未在热点区点击「保持关注」的信源，并同步刷新热点与关联信息">🧹 7天自动归档</button>
+            <button class="btn btn-xs btn-outline" id="btn-batch-archive-selected" onclick="executeBatchManualArchive()" disabled title="未选中活跃卡片时不可点击：请先勾选需要归档的活跃区卡片（批量归档将直接同步移除受影响的关联热点卡片）">📦 批量手动归档</button>
             <button class="collapse-toggle-btn" id="btn-toggle-analytics" onclick="toggleAnalyticsCollapse()">▴ 收起态势条</button>
           </div>
         </div>
@@ -2655,7 +2672,7 @@
     }
 
     // =========================================================================
-    // Header Auto-Collapse, Panel Folding & Refresh Scope Sync
+    // Constant-Height Sticky Header (Zero-Flicker IntersectionObserver) & Folding
     // =========================================================================
     function syncStickySidebarTop() {
       const hdr = document.getElementById("command-header");
@@ -2664,45 +2681,34 @@
       document.documentElement.style.setProperty("--sticky-sidebar-top", `${topVal}px`);
     }
 
-    function updateHeaderCollapseState() {
-      const hdr = document.getElementById("command-header");
-      const btn = document.getElementById("btn-header-toggle");
-      if (!hdr) return;
-      const y = window.scrollY || document.documentElement.scrollTop || 0;
-      const isCompact = hdr.classList.contains("scrolled-compact");
-      if (y < 60) {
-        APP.headerManualExpanded = false;
-        hdr.classList.remove("scrolled-compact", "manual-expanded");
-      } else if (APP.headerManualExpanded) {
-        hdr.classList.remove("scrolled-compact");
-        hdr.classList.add("manual-expanded");
-        if (btn) btn.textContent = "▴ 收起顶栏";
-      } else if (!isCompact && y > 140) {
-        hdr.classList.add("scrolled-compact");
-        hdr.classList.remove("manual-expanded");
-        if (btn) btn.textContent = "▾ 展开顶栏";
-      }
-      syncStickySidebarTop();
+    function scrollBackToKpiTop() {
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
-    function toggleHeaderManualExpand() {
+    function initStickyHeaderObserver() {
       const hdr = document.getElementById("command-header");
-      const btn = document.getElementById("btn-header-toggle");
-      if (hdr.classList.contains("scrolled-compact")) {
-        APP.headerManualExpanded = true;
-        hdr.classList.remove("scrolled-compact");
-        hdr.classList.add("manual-expanded");
-        if (btn) btn.textContent = "▴ 收起顶栏";
+      const hero = document.getElementById("command-hero-band");
+      if (!hdr || !hero) return;
+      if ("IntersectionObserver" in window) {
+        const io = new IntersectionObserver(
+          entries => {
+            const entry = entries[0];
+            if (!entry) return;
+            // Pure visual opacity toggle ONLY (zero height mutation -> zero scroll flicker!)
+            hdr.classList.toggle("scrolled-compact", !entry.isIntersecting);
+          },
+          { root: null, threshold: 0.05 }
+        );
+        io.observe(hero);
       } else {
-        APP.headerManualExpanded = false;
-        hdr.classList.add("scrolled-compact");
-        hdr.classList.remove("manual-expanded");
-        if (btn) btn.textContent = "▾ 展开顶栏";
+        window.addEventListener("scroll", () => {
+          const rect = hero.getBoundingClientRect();
+          hdr.classList.toggle("scrolled-compact", rect.bottom <= hdr.offsetHeight);
+        }, { passive: true });
       }
       syncStickySidebarTop();
     }
 
-    window.addEventListener("scroll", updateHeaderCollapseState, { passive: true });
     window.addEventListener("resize", syncStickySidebarTop, { passive: true });
 
     function toggleWatchlistCollapse(forceCollapsed = null) {
@@ -2849,7 +2855,8 @@
         tblBtn.className = APP.archiveMode === "table" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
       }
       updateRefreshButtonLabel();
-      syncStickySidebarTop();
+      updateBatchArchiveButton();
+      initStickyHeaderObserver();
     }
 
     function showToast(msg, type = "info") {
@@ -3267,35 +3274,57 @@
       }
     }
 
-    async function runAutoArchiveSweep() {
-      const btn = document.getElementById("btn-auto-archive-sweep");
-      if (btn) {
+    function updateBatchArchiveButton() {
+      const btn = document.getElementById("btn-batch-archive-selected");
+      if (!btn || btn.dataset.busy === "1") return;
+      const cnt = APP.liveSelectedIds.size;
+      if (cnt === 0) {
         btn.disabled = true;
-        btn.textContent = "⏳ 正在执行7天自动归档...";
+        btn.className = "btn btn-xs btn-outline";
+        btn.textContent = "📦 批量手动归档";
+        btn.title = "未选中活跃卡片时不可点击：请先勾选需要归档的活跃区卡片";
+      } else {
+        btn.disabled = false;
+        btn.className = "btn btn-xs btn-orange";
+        btn.textContent = `📦 批量手动归档 (${cnt})`;
+        btn.title = `直接批量归档已勾选的 ${cnt} 张活跃卡片，并自动同步移出受影响的关联热点卡片`;
+      }
+    }
+
+    async function executeBatchManualArchive() {
+      const ids = [...APP.liveSelectedIds];
+      if (!ids.length) return;
+      const btn = document.getElementById("btn-batch-archive-selected");
+      if (btn) {
+        btn.dataset.busy = "1";
+        btn.disabled = true;
+        btn.textContent = `⏳ 正在批量归档 (${ids.length})...`;
       }
       try {
-        const res = await apiFetch("/api/archive/auto-sweep", {
+        const res = await apiFetch("/api/events/batch-archive", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
+          body: JSON.stringify({ event_ids: ids }),
         });
-        const evCnt = Number(res.archived_events_count || 0);
-        const wlCnt = Number(res.archived_watchlists_count || 0);
-        const protCnt = Number(res.protected_events_count || 0);
-        if (evCnt === 0 && wlCnt === 0) {
-          showToast(`检查完成：暂无超过 ${res.threshold_days} 天且未受「保持关注」保护的待归档信源（当前受保护 ${protCnt} 条）`, "info");
-        } else {
-          showToast(
-            `7天自动归档完成：归档 ${evCnt} 条超期情报${wlCnt ? `、清理 ${wlCnt} 项超期热点` : ""}，受「保持关注」保护 ${protCnt} 条，已同步刷新看板`,
-            "success"
-          );
+        APP.liveSelectedIds.clear();
+        const removedIds = new Set((res.removed_watchlists || []).map(w => w.id));
+        if (APP.selectedWatchlistId && removedIds.has(APP.selectedWatchlistId)) {
+          APP.selectedWatchlistId = null;
+          document.getElementById("active-wl-filter-banner").style.display = "none";
         }
+        const rmCnt = Number(res.removed_watchlists_count || 0);
+        showToast(
+          rmCnt > 0
+            ? `批量手动归档完成：已归档 ${res.archived_count} 条活跃情报，并直接移出 ${rmCnt} 张受影响的热点卡片`
+            : `批量手动归档完成：已归档 ${res.archived_count} 条活跃情报`,
+          "success"
+        );
         await loadDashboard();
       } catch (err) {
-        showToast(`自动归档执行失败: ${err.message}`, "error");
+        showToast(`批量手动归档失败: ${err.message}`, "error");
       } finally {
-        if (btn) btn.disabled = false;
-        renderAnalyticsStrip();
+        if (btn) btn.dataset.busy = "0";
+        updateBatchArchiveButton();
       }
     }
 
@@ -3528,13 +3557,7 @@
       if (protBadge) {
         protBadge.textContent = `🛡️ 保持关注保护: ${autoArc.protected_count || 0}`;
       }
-      const sweepBtn = document.getElementById("btn-auto-archive-sweep");
-      if (sweepBtn && !sweepBtn.disabled) {
-        const elig = Number(autoArc.eligible_count || 0);
-        const days = Number(autoArc.threshold_days || 7);
-        sweepBtn.textContent = elig > 0 ? `🧹 ${days}天自动归档 (${elig})` : `🧹 ${days}天自动归档`;
-        sweepBtn.className = elig > 0 ? "btn btn-xs btn-orange" : "btn btn-xs btn-outline";
-      }
+      updateBatchArchiveButton();
 
       renderTrendSvg(scopedEvents);
       renderTopSourcesMatrix(scopedEvents, srcSummary, activeWl);
@@ -3711,6 +3734,7 @@
         </button>
       `).join("");
       updateRefreshButtonLabel();
+      updateBatchArchiveButton();
     }
 
     function selectBuTab(bu) {
@@ -3861,6 +3885,7 @@
         allCb.checked = vis.length > 0 && vis.every(ev => APP.liveSelectedIds.has(ev.event_id));
       }
       updateRefreshButtonLabel();
+      updateBatchArchiveButton();
     }
 
     async function exportBriefByIds(ids, customTitle = null, triggerBtn = null) {
