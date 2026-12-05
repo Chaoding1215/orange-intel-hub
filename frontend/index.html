@@ -356,10 +356,10 @@
     .marquee-track {
       display: inline-flex;
       align-items: center;
-      gap: 28px;
+      gap: 36px;
       white-space: nowrap;
       padding-left: 16px;
-      animation: marqueeScroll 38s linear infinite;
+      animation: marqueeScroll 180s linear infinite;
     }
 
     .marquee-track-wrap:hover .marquee-track { animation-play-state: paused; }
@@ -3003,6 +3003,14 @@
       // Duplicate for seamless marquee loop
       track.innerHTML = itemsHtml + itemsHtml;
       track.style.animation = "";
+      // Calibrate duration dynamically by actual pixel width (~42 px/s comfortable human reading speed)
+      requestAnimationFrame(() => {
+        const halfWidth = track.scrollWidth / 2;
+        if (halfWidth > 0) {
+          const durationSec = Math.max(36, Math.round(halfWidth / 42));
+          track.style.animationDuration = `${durationSec}s`;
+        }
+      });
     }
 
     // =========================================================================
