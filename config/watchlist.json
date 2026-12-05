@@ -1,5 +1,30 @@
 [
   {
+    "id": "wl_europe_orange-espanaairan_bc47",
+    "title": "Orange España联合爱立信完成欧洲首个商用AI原生RAN试验",
+    "primary_bu": "EUROPE",
+    "keywords": [
+      "Orange España AI-RAN",
+      "Ericsson AI-RAN",
+      "5G SA",
+      "Ericsson",
+      "Nokia",
+      "Nvidia"
+    ],
+    "created_date": "2026-12-05",
+    "last_updated_date": "2026-12-05",
+    "observation_due_date": "2026-12-12",
+    "extended_count": 0,
+    "status": "ACTIVE",
+    "linked_event_ids": [
+      "evt_20261204_f26826b0",
+      "evt_20261205_d2422ef1",
+      "evt_20261203_950b9812",
+      "evt_20261204_77e991a9"
+    ],
+    "last_checked_at": "2026-12-05T13:06:13Z"
+  },
+  {
     "id": "wl_ob_sovereign_cloud",
     "title": "OB 欧洲主权云与 Live Intelligence 企业落地进展",
     "primary_bu": "OB",
@@ -18,7 +43,7 @@
       "evt_20261204_e2e81324",
       "evt_20261204_d9d9131a"
     ],
-    "last_checked_at": "2026-12-05T08:05:23Z"
+    "last_checked_at": "2026-12-05T13:06:13Z"
   },
   {
     "id": "wl_omea_leo_backhaul",
@@ -36,7 +61,7 @@
     "extended_count": 0,
     "status": "WATCHING",
     "linked_event_ids": [],
-    "last_checked_at": "2026-12-05T08:05:23Z"
+    "last_checked_at": "2026-12-05T13:06:13Z"
   },
   {
     "id": "wl_france_copper_2g",
@@ -60,7 +85,7 @@
       "evt_20261127_83c859f4",
       "evt_20261203_0f5a3957"
     ],
-    "last_checked_at": "2026-12-05T08:05:23Z"
+    "last_checked_at": "2026-12-05T13:06:13Z"
   },
   {
     "id": "wl_spain_consolidation",
@@ -82,6 +107,6 @@
       "evt_20261204_1d5db3f1",
       "evt_20261205_f511a64c"
     ],
-    "last_checked_at": "2026-12-05T08:05:23Z"
+    "last_checked_at": "2026-12-05T13:06:13Z"
   }
 ]
