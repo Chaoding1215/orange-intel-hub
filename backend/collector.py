@@ -1876,6 +1876,552 @@ class IntelCollector:
                 "state": new_state,
             }
 
+    # -----------------------------------------------------------------------
+    # Scoped Refresh Pre-Flight Estimator & Targeted Fast Execution
+    # -----------------------------------------------------------------------
+
+    def _build_scoped_subset_queries(
+        self,
+        *,
+        bu: str = "ALL",
+        keyword: str | None = None,
+        dimensions: list[str] | None = None,
+        source_name: str | None = None,
+        event_ids: list[str] | None = None,
+        active_events: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, str]]:
+        """Derive concise atomic queries for a filtered/selected subset of sources & events."""
+        queries: list[dict[str, str]] = []
+        seen_q: set[str] = set()
+        bu_code = (bu or "ALL").upper()
+        bu_lang = "fr" if bu_code == "FRANCE" else ("es" if bu_code == "EUROPE" else "en")
+
+        def _add_q(q_str: str, lang: str = "en") -> None:
+            cleaned = re.sub(r"\s+", " ", str(q_str or "").strip())
+            if not cleaned:
+                return
+            key = cleaned.lower()
+            if key not in seen_q:
+                seen_q.add(key)
+                queries.append({"q": cleaned, "lang": lang})
+
+        site_prefix = ""
+        if source_name:
+            sn = str(source_name).strip()
+            if "." in sn and " " not in sn:
+                site_prefix = f"site:{sn} "
+            elif sn:
+                site_prefix = f'"{sn}" '
+
+        if keyword and str(keyword).strip():
+            kw_clean = str(keyword).strip()
+            base = kw_clean if "orange" in kw_clean.lower() else f"Orange {kw_clean}"
+            _add_q(f"{site_prefix}{base}", bu_lang)
+
+        # Selected dimensions -> use top dimension keywords
+        dim_list = [str(d).strip() for d in (dimensions or []) if str(d).strip()]
+        if dim_list:
+            all_dims = {d["code"]: d for d in load_dimensions(self.settings)}
+            bu_hint = "" if bu_code in ("ALL", "GROUP") else f"{bu_code} "
+            for dc in dim_list[:3]:
+                dm = all_dims.get(dc)
+                if not dm:
+                    continue
+                dkws = [str(k).strip() for k in (dm.get("keywords") or []) if str(k).strip()]
+                q_body = " ".join(dkws[:2]) if dkws else dm.get("label", dc)
+                _add_q(f"{site_prefix}Orange {bu_hint}{q_body}", bu_lang)
+
+        # Source-only filter (e.g. clicked a top source chip like arcep.fr)
+        if source_name and not queries:
+            bu_hint = "" if bu_code in ("ALL", "GROUP") else f"{bu_code} "
+            _add_q(f"{site_prefix}Orange {bu_hint}telecom", bu_lang)
+
+        # Specific event_ids (checked subset or filtered result subset) -> derive targeted topic queries
+        if event_ids:
+            ev_list = active_events
+            if ev_list is None:
+                feed, _ = self.archive.load_active_feed()
+                ev_list = feed.get("events") or []
+            ev_by_id = {e.get("event_id"): e for e in ev_list if e.get("event_id")}
+            for eid in event_ids[:4]:
+                ev = ev_by_id.get(eid)
+                if not ev or len(queries) >= 5:
+                    break
+                ents = ev.get("entities") or {}
+                key_ents = [
+                    str(x).strip()
+                    for k in ("vendors_partners", "regulators", "executives")
+                    for x in (ents.get(k) or [])
+                    if str(x).strip() and str(x).strip().lower() != "orange"
+                ]
+                orig_t = (ev.get("title_original") or ev.get("title") or "").strip()
+                ev_bu = ev.get("primary_bu", "GROUP")
+                ev_lang = "fr" if ev_bu == "FRANCE" else "en"
+                if key_ents:
+                    _add_q(f"{site_prefix}Orange {' '.join(key_ents[:2])}", ev_lang)
+                elif orig_t:
+                    _add_q(f"{site_prefix}{orig_t[:68]}", ev_lang)
+
+        # Fallback if a filter like only_pdf / channel / date was set without keyword/source/event_ids
+        if not queries:
+            if bu_code != "ALL" and bu_code in (self.taxonomy.get("business_units") or {}):
+                bu_qs = (self.taxonomy["business_units"][bu_code].get("search_queries") or [])[:2]
+                for item in bu_qs:
+                    q_s = item["q"] if isinstance(item, dict) else str(item)
+                    q_l = item.get("lang", bu_lang) if isinstance(item, dict) else bu_lang
+                    _add_q(f"{site_prefix}{q_s}", q_l)
+            else:
+                _add_q(f"{site_prefix}Orange Group telecom strategy 2026", "en")
+
+        return queries[:6]
+
+    def estimate_scoped_refresh(
+        self,
+        *,
+        scope_type: str = "",
+        bu: str = "ALL",
+        watchlist_id: str | None = None,
+        keyword: str | None = None,
+        dimensions: list[str] | None = None,
+        source_name: str | None = None,
+        source_channel: str | None = None,
+        date_filter: str | None = None,
+        only_multi_source: bool = False,
+        only_pdf: bool = False,
+        event_ids: list[str] | None = None,
+        matched_count: int = 0,
+        fast_mode: bool = False,
+        skip_rss: bool = False,
+        skip_search: bool = False,
+    ) -> dict[str, Any]:
+        """Estimate scoped refresh duration (seconds) before execution; flag >120s for user confirmation."""
+        bu_code = (bu or "ALL").upper()
+        dims = [d for d in (dimensions or []) if str(d).strip()]
+        ev_ids = [e for e in (event_ids or []) if str(e).strip()]
+        has_subset_filter = bool(
+            (keyword and keyword.strip())
+            or dims
+            or (source_name and source_name.strip())
+            or (source_channel and source_channel.upper() != "ALL")
+            or (date_filter and date_filter.strip())
+            or only_multi_source
+            or only_pdf
+            or ev_ids
+        )
+
+        resolved_type = (scope_type or "").strip().lower()
+        if not resolved_type:
+            if watchlist_id:
+                resolved_type = "watchlist"
+            elif has_subset_filter:
+                resolved_type = "filtered_subset"
+            elif bu_code != "ALL" and bu_code in (self.taxonomy.get("business_units") or {}):
+                resolved_type = "bu"
+            else:
+                resolved_type = "none"
+
+        if resolved_type == "none":
+            return {
+                "valid_scope": False,
+                "scope_type": "none",
+                "scope_label": "未选定范围",
+                "reason": "禁止全局刷新：请先选定业务板块、热点卡片、筛选条件或勾选情报子集。",
+                "estimated_seconds": 0,
+                "limit_seconds": 120,
+                "exceeds_limit": False,
+            }
+
+        is_gdrive = (self.settings.storage_backend or "local").lower() == "gdrive"
+        storage_sec = 14 if is_gdrive else 3
+        watchlist = load_watchlist(self.settings)
+
+        query_count = 0
+        rss_count = 0
+        wl_count = 0
+        expected_candidates = 0
+        scope_label = ""
+        breakdown: list[dict[str, Any]] = []
+        suggestions: list[str] = []
+
+        if resolved_type == "watchlist":
+            wl_obj = next((w for w in watchlist if w.get("id") == watchlist_id), None)
+            if not wl_obj:
+                return {
+                    "valid_scope": False,
+                    "scope_type": "watchlist",
+                    "scope_label": "热点不存在",
+                    "reason": f"未找到热点卡片 ({watchlist_id})",
+                    "estimated_seconds": 0,
+                    "limit_seconds": 120,
+                    "exceeds_limit": False,
+                }
+            scope_label = f"热点卡片：{wl_obj.get('title', watchlist_id)}"
+            wl_count = 1
+            query_count = 0 if skip_search else 1
+            expected_candidates = 4 if not skip_search else 0
+            search_sec = query_count * 10
+            proc_sec = expected_candidates * 4
+            enrich_sec = 10 if self.llm.has_gemini_key else 3
+            total_sec = search_sec + proc_sec + enrich_sec + storage_sec
+            fast_sec = max(20, total_sec - 8)
+            breakdown = [
+                {"step": "热点定向双引擎检索 (Tavily+Brave)", "seconds": search_sec},
+                {"step": f"正文抓取、向量去重与结构化入库（预计 {expected_candidates} 条）", "seconds": proc_sec},
+                {"step": "增量研判与热点状态刷新", "seconds": enrich_sec},
+                {"step": "Google Drive 云端归档同步" if is_gdrive else "本地归档写入", "seconds": storage_sec},
+            ]
+
+        elif resolved_type == "filtered_subset":
+            queries_plan = self._build_scoped_subset_queries(
+                bu=bu_code,
+                keyword=keyword,
+                dimensions=dims,
+                source_name=source_name,
+                event_ids=ev_ids,
+            )
+            query_count = 0 if skip_search else len(queries_plan)
+            eff_subset_size = max(len(ev_ids), int(matched_count or 0))
+            parts = []
+            if bu_code != "ALL":
+                parts.append(f"板块 {bu_code}")
+            if keyword and keyword.strip():
+                parts.append(f"关键词「{keyword.strip()[:16]}」")
+            if source_name and source_name.strip():
+                parts.append(f"信源「{source_name.strip()}」")
+            if dims:
+                parts.append(f"{len(dims)} 个维度")
+            if only_multi_source:
+                parts.append("仅多源")
+            if only_pdf:
+                parts.append("仅PDF")
+            if ev_ids and not parts:
+                parts.append(f"已选 {len(ev_ids)} 条情报子集")
+            scope_label = f"筛选子集：{' · '.join(parts) if parts else f'{eff_subset_size} 条信源'}"
+
+            expected_candidates = min(14, max(3, query_count * 3 + (2 if eff_subset_size > 12 else 0))) if not skip_search else 0
+            search_sec = query_count * 11
+            proc_sec = expected_candidates * 4
+            followup_sec = 0 if (fast_mode or skip_search or query_count <= 2) else 22
+            enrich_sec = (14 + min(24, query_count * 4)) if self.llm.has_gemini_key else 4
+            total_sec = search_sec + proc_sec + followup_sec + enrich_sec + storage_sec
+            fast_sec = max(25, search_sec + min(proc_sec, 20) + min(enrich_sec, 16) + storage_sec)
+            breakdown = [
+                {"step": f"子集定向检索（{query_count} 组精准查询）", "seconds": search_sec},
+                {"step": f"候选信源清洗与入库（预计 {expected_candidates} 条）", "seconds": proc_sec},
+                {"step": "高优线索二轮深挖" + ("（快速模式已跳过）" if followup_sec == 0 else ""), "seconds": followup_sec},
+                {"step": "中文化研判与多源综合", "seconds": enrich_sec},
+                {"step": "Google Drive 云端同步" if is_gdrive else "本地归档写入", "seconds": storage_sec},
+            ]
+            suggestions = [
+                "在左侧输入更具体的关键词或点击单个权威信源胶囊，将查询收敛至 1–2 组（预计 40–65 秒）",
+                "勾选 2–4 条最关注的情报卡片后再点刷新，精准聚焦少数议题",
+                "或直接使用「快速定向刷新」跳过二轮深挖以显著缩短耗时",
+            ]
+
+        else:  # resolved_type == "bu"
+            bu_cfg = (self.taxonomy.get("business_units") or {}).get(bu_code) or {}
+            atomic_q_cnt = len(bu_cfg.get("search_queries") or []) or min(2, len(bu_cfg.get("keywords") or []))
+            wl_in_bu = [
+                w
+                for w in watchlist
+                if str(w.get("status", "")).upper() != "ARCHIVED" and w.get("primary_bu") == bu_code
+            ]
+            wl_count = len(wl_in_bu)
+            query_count = 0 if skip_search else (atomic_q_cnt + wl_count)
+            rss_count = 0 if (skip_rss or fast_mode) else 4
+            scope_label = f"业务板块：{bu_code}（含 {wl_count} 个板块热点 + {atomic_q_cnt} 组多语种检索）"
+
+            search_sec = query_count * 10
+            rss_sec = rss_count * 4
+            expected_candidates = min(14, max(4, query_count * 3)) if not skip_search else 0
+            proc_sec = expected_candidates * 4
+            followup_sec = 0 if (fast_mode or skip_search) else 24
+            enrich_sec = 26 if self.llm.has_gemini_key else 5
+            total_sec = search_sec + rss_sec + proc_sec + followup_sec + enrich_sec + storage_sec
+            fast_sec = max(
+                35,
+                search_sec + min(proc_sec, 32) + (18 if self.llm.has_gemini_key else 4) + storage_sec,
+            )
+            breakdown = [
+                {"step": f"板块热点与多语种检索（{wl_count} 热点 + {atomic_q_cnt} 原子查询）", "seconds": search_sec},
+                {"step": "板块行业 RSS / Google News 抓取" + ("（已跳过）" if rss_sec == 0 else ""), "seconds": rss_sec},
+                {"step": f"候选正文提取与去重入库（预计 {expected_candidates} 条）", "seconds": proc_sec},
+                {"step": "高优线索二轮深挖" + ("（已跳过）" if followup_sec == 0 else ""), "seconds": followup_sec},
+                {"step": "中文研判与多源重合成", "seconds": enrich_sec},
+                {"step": "Google Drive 云端同步" if is_gdrive else "本地归档写入", "seconds": storage_sec},
+            ]
+            suggestions = [
+                f"点击 {bu_code} 板块下的单张热点卡片定向刷新（预计仅需 ~45 秒）",
+                "叠加左侧内容维度、关键词或顶部权威信源胶囊缩小至精准子集",
+                f"或选择下方「⚡ 快速定向刷新（约 {fast_sec} 秒）」跳过 RSS 与二轮深挖",
+            ]
+
+        limit_sec = 120
+        return {
+            "valid_scope": True,
+            "scope_type": resolved_type,
+            "scope_label": scope_label,
+            "bu": bu_code,
+            "watchlist_id": watchlist_id,
+            "query_count": query_count,
+            "rss_count": rss_count,
+            "watchlist_count": wl_count,
+            "expected_candidates": expected_candidates,
+            "estimated_seconds": int(total_sec),
+            "fast_mode_estimated_seconds": int(fast_sec),
+            "limit_seconds": limit_sec,
+            "exceeds_limit": int(total_sec) > limit_sec,
+            "breakdown": breakdown,
+            "narrowing_suggestions": suggestions,
+        }
+
+    def run_scoped_refresh(
+        self,
+        *,
+        scope_type: str = "",
+        bu: str = "ALL",
+        watchlist_id: str | None = None,
+        keyword: str | None = None,
+        dimensions: list[str] | None = None,
+        source_name: str | None = None,
+        source_channel: str | None = None,
+        date_filter: str | None = None,
+        only_multi_source: bool = False,
+        only_pdf: bool = False,
+        event_ids: list[str] | None = None,
+        matched_count: int = 0,
+        fast_mode: bool = False,
+        skip_rss: bool = False,
+        skip_search: bool = False,
+    ) -> dict[str, Any]:
+        """Execute fast targeted refresh strictly limited to the user's selected scope (NO global sweep)."""
+        est = self.estimate_scoped_refresh(
+            scope_type=scope_type,
+            bu=bu,
+            watchlist_id=watchlist_id,
+            keyword=keyword,
+            dimensions=dimensions,
+            source_name=source_name,
+            source_channel=source_channel,
+            date_filter=date_filter,
+            only_multi_source=only_multi_source,
+            only_pdf=only_pdf,
+            event_ids=event_ids,
+            matched_count=matched_count,
+            fast_mode=fast_mode,
+            skip_rss=skip_rss,
+            skip_search=skip_search,
+        )
+        if not est.get("valid_scope"):
+            raise RuntimeError(est.get("reason") or "未选定有效刷新范围")
+
+        resolved_type = est["scope_type"]
+
+        # Single Business Unit scope -> delegate to run_daily strictly scoped to that single BU
+        if resolved_type == "bu":
+            res = self.run_daily(
+                bu_filter=est["bu"],
+                skip_rss=bool(skip_rss or fast_mode),
+                skip_search=bool(skip_search),
+                enable_followup=not fast_mode,
+                max_candidates_per_bu=6 if fast_mode else 10,
+            )
+            res["scope_type"] = "bu"
+            res["scope_label"] = est["scope_label"]
+            res["estimated_seconds"] = est["estimated_seconds"]
+            return res
+
+        # Watchlist-only OR Filtered-subset targeted fast pipeline (ZERO 5-BU global scan!)
+        with _COLLECTOR_LOCK:
+            now_dt = datetime.now(timezone.utc)
+            ref_date = now_dt.date()
+            state = self.archive.load_state()
+            window_hours = compute_lookback_hours(state, now=now_dt, max_hours=72)
+            lookback_days = max(1, math.ceil(window_hours / 24.0))
+
+            all_dims = load_dimensions(self.settings)
+            watchlist = load_watchlist(self.settings)
+            dedup_index = self.archive.load_url_dedup_index()
+            seen_hashes: set[str] = set(dedup_index.keys())
+
+            all_bus = list((self.taxonomy.get("business_units") or {}).keys())
+            inserted_events: list[dict[str, Any]] = []
+            merged_events: list[dict[str, Any]] = []
+            bu_breakdown: dict[str, int] = {b: 0 for b in all_bus}
+            errors: list[str] = []
+            watchlist_hits: list[dict[str, Any]] = []
+            expired_ids: list[str] = []
+
+            if resolved_type == "watchlist":
+                wl = next((w for w in watchlist if w.get("id") == watchlist_id), None)
+                if not wl:
+                    raise RuntimeError(f"Watchlist item '{watchlist_id}' not found")
+                wid = wl["id"]
+                kws = wl.get("keywords") or [wl.get("title", "")]
+                primary_query = " ".join(kws[:2]) if len(kws) >= 2 else kws[0]
+                if "orange" not in primary_query.lower():
+                    primary_query = f"Orange {primary_query}"
+                wl_lang = "fr" if wl.get("primary_bu") == "FRANCE" else ("es" if "españa" in wl.get("title", "").lower() else "en")
+
+                hits_by_wl: dict[str, list[str]] = {}
+                if not skip_search:
+                    try:
+                        results = self.llm.web_search(
+                            primary_query,
+                            max_results=5,
+                            days=max(7, lookback_days),
+                            language=wl_lang,
+                            ensemble=True,
+                            include_raw_content=True,
+                        )
+                        for sr in results:
+                            try:
+                                res = self._process_candidate(
+                                    title=sr.title,
+                                    url=sr.url,
+                                    snippet=sr.snippet,
+                                    source_name=sr.source_name,
+                                    published_at=sr.published_at,
+                                    hint_bu=wl.get("primary_bu", "GROUP"),
+                                    dimensions=all_dims,
+                                    dedup_seen_hashes=seen_hashes,
+                                    raw_content_hint=sr.raw_content,
+                                    watchlist_item=wl,
+                                )
+                                if not res:
+                                    continue
+                                ev = res["event"]
+                                if res["action"] == "inserted":
+                                    inserted_events.append(ev)
+                                    bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
+                                    hits_by_wl.setdefault(wid, []).append(ev["event_id"])
+                                elif res["action"] == "merged":
+                                    merged_events.append(ev)
+                                    hits_by_wl.setdefault(wid, []).append(ev["event_id"])
+                            except Exception as exc:
+                                errors.append(f"Watchlist {wid} candidate error ({sr.url}): {exc}")
+                    except Exception as exc:
+                        errors.append(f"Watchlist {wid} search failed: {exc}")
+
+                updated_wl, watchlist_hits, expired_ids = update_watchlist_after_check(
+                    watchlist,
+                    hits_by_wl,
+                    checked_ids={wid},
+                    reference_date=ref_date,
+                    expire_days=self.settings.watchlist_expire_days,
+                )
+                save_watchlist(self.settings, updated_wl)
+
+            else:  # filtered_subset
+                queries_plan = self._build_scoped_subset_queries(
+                    bu=est["bu"],
+                    keyword=keyword,
+                    dimensions=dimensions,
+                    source_name=source_name,
+                    event_ids=event_ids,
+                )
+                hint_bu = est["bu"] if est["bu"] in VALID_BUS else "GROUP"
+                candidates: list[SearchResult] = []
+                if not skip_search:
+                    for q_item in queries_plan:
+                        try:
+                            sr_list = self.llm.web_search(
+                                q_item["q"],
+                                max_results=4,
+                                days=max(7, lookback_days),
+                                language=q_item.get("lang", "en"),
+                                ensemble=True,
+                                include_raw_content=True,
+                            )
+                            candidates.extend(sr_list)
+                        except Exception as exc:
+                            errors.append(f"Subset query failed ({q_item['q']}): {exc}")
+
+                # Filter & dedup candidates
+                unique_cands: list[SearchResult] = []
+                local_hashes: set[str] = set()
+                for sr in candidates:
+                    if not sr.url or _is_low_value_page(sr.url, sr.title):
+                        continue
+                    uh = url_hash(sr.url)
+                    if uh in seen_hashes or uh in local_hashes:
+                        continue
+                    local_hashes.add(uh)
+                    unique_cands.append(sr)
+
+                max_proc = 6 if fast_mode else 10
+                for sr in unique_cands[:max_proc]:
+                    try:
+                        res = self._process_candidate(
+                            title=sr.title,
+                            url=sr.url,
+                            snippet=sr.snippet,
+                            source_name=sr.source_name,
+                            published_at=sr.published_at,
+                            hint_bu=hint_bu,
+                            dimensions=all_dims,
+                            dedup_seen_hashes=seen_hashes,
+                            raw_content_hint=sr.raw_content,
+                            watchlist_item=None,
+                        )
+                        if not res:
+                            continue
+                        ev = res["event"]
+                        if res["action"] == "inserted":
+                            inserted_events.append(ev)
+                            bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
+                        elif res["action"] == "merged":
+                            merged_events.append(ev)
+                    except Exception as exc:
+                        errors.append(f"Subset candidate error ({sr.url}): {exc}")
+
+            # Only run post-enrichment when this scoped refresh actually added/merged events (huge speedup!)
+            if inserted_events or merged_events:
+                self.localize_archive_to_chinese(months=1, batch_size=8)
+                if self.llm.has_gemini_key and not fast_mode:
+                    self.audit_and_enrich_archive(months=1, batch_size=6)
+                    self.cross_link_and_resynthesize(months=1)
+                active_payload = self.archive.rebuild_active_feed(reference_date=ref_date)
+            else:
+                active_payload, _ = self.archive.load_active_feed()
+
+            new_state = dict(state)
+            new_state.update(
+                {
+                    "last_run_at": utc_now_iso(),
+                    "last_mode": f"scoped:{resolved_type}",
+                    "last_bu_filter": est["bu"],
+                    "last_scope_label": est["scope_label"],
+                    "last_search_provider": getattr(self.llm, "search_provider_name", "unknown"),
+                    "last_window_hours": window_hours,
+                    "last_new_events_count": len(inserted_events),
+                    "last_merged_events_count": len(merged_events),
+                    "last_bu_breakdown": bu_breakdown,
+                    "last_watchlist_hits": watchlist_hits,
+                    "total_active_30d": active_payload.get("total", len(active_payload.get("events") or [])),
+                    "last_errors": errors[:20],
+                }
+            )
+            self.archive.save_state(new_state)
+
+            return {
+                "status": "ok",
+                "scope_type": resolved_type,
+                "scope_label": est["scope_label"],
+                "estimated_seconds": est["estimated_seconds"],
+                "search_provider": new_state["last_search_provider"],
+                "window_hours": window_hours,
+                "new_events_count": len(inserted_events),
+                "merged_events_count": len(merged_events),
+                "followup_hits_count": 0,
+                "bu_breakdown": bu_breakdown,
+                "watchlist_hits": watchlist_hits,
+                "expired_watchlist_ids": expired_ids,
+                "total_active_30d": new_state["total_active_30d"],
+                "errors": errors,
+                "state": new_state,
+            }
+
 
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")

@@ -52,7 +52,20 @@ logger = logging.getLogger(__name__)
 
 
 class RefreshRequest(BaseModel):
+    scope_type: str = ""  # watchlist | bu | filtered_subset
     bu: str = "ALL"
+    watchlist_id: str | None = None
+    keyword: str | None = None
+    dimensions: list[str] = Field(default_factory=list)
+    source_name: str | None = None
+    source_channel: str | None = None
+    date_filter: str | None = None
+    only_multi_source: bool = False
+    only_pdf: bool = False
+    event_ids: list[str] = Field(default_factory=list)
+    matched_count: int = 0
+    fast_mode: bool = False
+    confirmed_over_limit: bool = False
     skip_rss: bool = False
     skip_search: bool = False
 
@@ -701,15 +714,75 @@ def create_app(
         }
 
     # -----------------------------------------------------------------------
-    # 2. Incremental Refresh
+    # 2. Scoped Incremental Refresh + Pre-Flight Duration Estimation
     # -----------------------------------------------------------------------
+
+    @app.post("/api/refresh/estimate")
+    def estimate_refresh(payload: RefreshRequest | None = None) -> dict[str, Any]:
+        req = payload or RefreshRequest()
+        return collector.estimate_scoped_refresh(
+            scope_type=req.scope_type,
+            bu=req.bu,
+            watchlist_id=req.watchlist_id,
+            keyword=req.keyword,
+            dimensions=req.dimensions,
+            source_name=req.source_name,
+            source_channel=req.source_channel,
+            date_filter=req.date_filter,
+            only_multi_source=req.only_multi_source,
+            only_pdf=req.only_pdf,
+            event_ids=req.event_ids,
+            matched_count=req.matched_count,
+            fast_mode=req.fast_mode,
+            skip_rss=req.skip_rss,
+            skip_search=req.skip_search,
+        )
 
     @app.post("/api/refresh")
     def trigger_refresh(payload: RefreshRequest | None = None) -> dict[str, Any]:
         req = payload or RefreshRequest()
+        est = collector.estimate_scoped_refresh(
+            scope_type=req.scope_type,
+            bu=req.bu,
+            watchlist_id=req.watchlist_id,
+            keyword=req.keyword,
+            dimensions=req.dimensions,
+            source_name=req.source_name,
+            source_channel=req.source_channel,
+            date_filter=req.date_filter,
+            only_multi_source=req.only_multi_source,
+            only_pdf=req.only_pdf,
+            event_ids=req.event_ids,
+            matched_count=req.matched_count,
+            fast_mode=req.fast_mode,
+            skip_rss=req.skip_rss,
+            skip_search=req.skip_search,
+        )
+        if not est.get("valid_scope"):
+            raise HTTPException(status_code=400, detail=est.get("reason") or "未选定有效刷新范围，禁止全局刷新")
+        if est.get("exceeds_limit") and not req.confirmed_over_limit:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": f"预计刷新耗时约 {est['estimated_seconds']} 秒（超过 2 分钟建议阈值），请缩小范围或确认后再执行。",
+                    "estimate": est,
+                },
+            )
         try:
-            result = collector.run_daily(
-                bu_filter=req.bu,
+            result = collector.run_scoped_refresh(
+                scope_type=req.scope_type,
+                bu=req.bu,
+                watchlist_id=req.watchlist_id,
+                keyword=req.keyword,
+                dimensions=req.dimensions,
+                source_name=req.source_name,
+                source_channel=req.source_channel,
+                date_filter=req.date_filter,
+                only_multi_source=req.only_multi_source,
+                only_pdf=req.only_pdf,
+                event_ids=req.event_ids,
+                matched_count=req.matched_count,
+                fast_mode=req.fast_mode,
                 skip_rss=req.skip_rss,
                 skip_search=req.skip_search,
             )

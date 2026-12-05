@@ -1805,7 +1805,7 @@
 
       <div class="command-actions">
         <button id="btn-header-toggle" class="header-collapse-btn" onclick="toggleHeaderManualExpand()" title="展开或收起顶部 KPI 与预警条">▾ 展开顶栏</button>
-        <button id="btn-refresh" class="btn btn-orange" onclick="triggerRefresh()" title="按当前选中板块优先检索热点并增量采集">🔄 刷新全部板块 &amp; 热点</button>
+        <button id="btn-refresh" class="btn btn-orange" onclick="triggerRefresh()" disabled title="未选定范围时不可点击：请先选择业务板块、点击热点卡片、设置筛选条件或勾选情报子集">🔄 请先选定刷新范围</button>
         <button id="btn-open-watchlist" class="btn btn-dark-ghost" onclick="openWatchlistModal()">+ 设置关注热点</button>
         <button id="btn-open-dimension" class="btn btn-dark-ghost" onclick="openDimensionModal()">+ 自定义维度</button>
         <button id="btn-open-private" class="btn btn-dark-ghost" onclick="openPrivateModal()">📤 上传私有信源</button>
@@ -2485,6 +2485,41 @@
     </div>
   </div>
 
+  <!-- ======================== MODAL 6: SCOPED REFRESH DURATION GUARD (>2 MIN) ======================== -->
+  <div class="modal-backdrop" id="modal-refresh-estimate" onclick="if(event.target===this) closeModal('modal-refresh-estimate')">
+    <div class="modal-dialog" style="width:min(620px,95vw)">
+      <div class="modal-head">
+        <h3>⏱️ 定向刷新耗时评估预警（超过 2 分钟）</h3>
+        <button class="modal-close" onclick="closeModal('modal-refresh-estimate')">×</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 13px;background:#FFF7ED;border:1px solid var(--orange-border);border-left:4px solid var(--orange);border-radius:8px;margin-bottom:12px;flex-wrap:wrap">
+          <div>
+            <div style="font-size:11px;font-weight:700;color:#9A3412">当前选定刷新范围</div>
+            <div id="refresh-est-scope" style="font-size:13.5px;font-weight:800;color:var(--text-primary);margin-top:2px">--</div>
+          </div>
+          <div style="text-align:right">
+            <div style="font-size:11px;color:#9A3412">预估总耗时（建议阈值 ≤ 2 分钟）</div>
+            <div id="refresh-est-duration" style="font-size:19px;font-weight:800;color:#C2410C;font-family:var(--font-mono)">--</div>
+          </div>
+        </div>
+
+        <div class="filter-label">预计耗时明细拆解</div>
+        <div id="refresh-est-breakdown" style="background:#F8FAFC;border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:12px;display:flex;flex-direction:column;gap:6px;font-size:12px"></div>
+
+        <div style="padding:10px 12px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;font-size:12px;color:#92400E">
+          <div style="font-weight:800;margin-bottom:5px">💡 建议进一步缩小范围以加快刷新速度：</div>
+          <ul id="refresh-est-suggestions" style="padding-left:18px;margin:0;display:flex;flex-direction:column;gap:3px"></ul>
+        </div>
+      </div>
+      <div class="modal-foot" style="flex-wrap:wrap">
+        <button class="btn btn-outline" onclick="closeModal('modal-refresh-estimate')">取消并缩小范围</button>
+        <button class="btn btn-primary" id="btn-confirm-fast-refresh" onclick="confirmScopedRefresh(true)">⚡ 快速定向刷新</button>
+        <button class="btn btn-orange" id="btn-confirm-full-refresh" onclick="confirmScopedRefresh(false)">仍按当前范围执行</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast-stack" id="toast-stack"></div>
 
   <script>
@@ -2534,6 +2569,9 @@
       umapZoom: 1,
       pendingArchiveWlId: null,
       pendingArchiveEventId: null,
+      refreshInProgress: false,
+      pendingRefreshScope: null,
+      pendingRefreshEstimate: null,
       wlPreviewData: null,
       wlPreviewSelectedIds: new Set(),
       lastDimAnalysis: null,
@@ -2685,15 +2723,114 @@
       savePrefs();
     }
 
+    function formatDurationZh(sec) {
+      const s = Math.max(0, Math.round(Number(sec) || 0));
+      if (s < 60) return `${s} 秒`;
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return r > 0 ? `${m} 分 ${r} 秒` : `${m} 分钟`;
+    }
+
+    function getCurrentRefreshScope() {
+      // Priority 1: Selected Watchlist Card
+      if (APP.selectedWatchlistId) {
+        const wl = getWatchlistById(APP.selectedWatchlistId);
+        return {
+          scope_type: "watchlist",
+          bu: (wl && wl.primary_bu) || "ALL",
+          watchlist_id: APP.selectedWatchlistId,
+          label: "刷新当前热点",
+          tooltip: `仅定向刷新热点「${(wl && wl.title) || APP.selectedWatchlistId}」（不做全局扫描）`,
+        };
+      }
+
+      // Priority 2: User-checked specific cards
+      if (APP.liveSelectedIds.size > 0) {
+        const ids = [...APP.liveSelectedIds];
+        return {
+          scope_type: "filtered_subset",
+          bu: APP.selectedBU,
+          event_ids: ids,
+          matched_count: ids.length,
+          label: `刷新已勾选 (${ids.length}条)`,
+          tooltip: `仅针对已勾选的 ${ids.length} 条情报关联主题与信源执行定向刷新`,
+        };
+      }
+
+      // Priority 3: Any active subset filter
+      const kwEl = document.getElementById("live-keyword");
+      const heatEl = document.getElementById("live-heat");
+      const impEl = document.getElementById("live-importance");
+      const densEl = document.getElementById("live-density");
+      const chanEl = document.getElementById("live-channel");
+      const readEl = document.getElementById("live-read-state");
+
+      const kw = kwEl ? kwEl.value.trim() : "";
+      const heat = heatEl ? heatEl.value : "ALL";
+      const minImp = impEl ? Number(impEl.value || 1) : 1;
+      const minDensity = densEl ? Number(densEl.value || 0) : 0;
+      const chan = chanEl ? chanEl.value : "ALL";
+      const readState = readEl ? readEl.value : "ALL";
+
+      const hasFilter = Boolean(
+        kw ||
+        APP.selectedDims.size > 0 ||
+        APP.selectedSourceKey ||
+        APP.selectedDate ||
+        chan !== "ALL" ||
+        APP.onlyMultiSource ||
+        APP.onlyPdf ||
+        heat !== "ALL" ||
+        minImp > 1 ||
+        minDensity > 0 ||
+        readState !== "ALL"
+      );
+
+      if (hasFilter) {
+        const vis = APP.lastFilteredEvents || [];
+        return {
+          scope_type: "filtered_subset",
+          bu: APP.selectedBU,
+          keyword: kw || null,
+          dimensions: [...APP.selectedDims],
+          source_name: APP.selectedSourceLabel || null,
+          source_channel: chan,
+          date_filter: APP.selectedDate || null,
+          only_multi_source: APP.onlyMultiSource,
+          only_pdf: APP.onlyPdf,
+          event_ids: vis.slice(0, 8).map(e => e.event_id),
+          matched_count: vis.length,
+          label: `刷新筛选子集 (${vis.length}条)`,
+          tooltip: `针对当前综合过滤后的 ${vis.length} 条信源子集执行定向刷新（刷新前评估耗时）`,
+        };
+      }
+
+      // Priority 4: Specific Business Unit selected (excluding ALL)
+      if (APP.selectedBU && APP.selectedBU !== "ALL") {
+        return {
+          scope_type: "bu",
+          bu: APP.selectedBU,
+          label: `刷新 ${APP.selectedBU} 板块`,
+          tooltip: `针对 ${APP.selectedBU} (${BU_LABELS[APP.selectedBU] || APP.selectedBU}) 板块执行定向刷新（不做全局刷新）`,
+        };
+      }
+
+      // Default unselected state -> disabled!
+      return null;
+    }
+
     function updateRefreshButtonLabel() {
       const btn = document.getElementById("btn-refresh");
-      if (!btn || btn.disabled) return;
-      if (APP.selectedBU === "ALL") {
-        btn.textContent = "🔄 刷新全部板块 & 热点";
-        btn.title = "优先检索关注热点，并增量采集全集团 5 大板块";
+      if (!btn || APP.refreshInProgress) return;
+      const scope = getCurrentRefreshScope();
+      if (!scope) {
+        btn.disabled = true;
+        btn.textContent = "🔄 请先选定刷新范围";
+        btn.title = "未选定范围时不可点击：请先选择业务板块、点击热点卡片、设置筛选条件或勾选情报子集（禁止全局刷新）";
       } else {
-        btn.textContent = `🔄 仅刷新 ${APP.selectedBU} & 热点`;
-        btn.title = `当前已选 ${APP.selectedBU} (${BU_LABELS[APP.selectedBU] || APP.selectedBU})，点击将优先检索热点并刷新该板块；切回「全部板块」可全量刷新`;
+        btn.disabled = false;
+        btn.textContent = `🔄 ${scope.label}`;
+        btn.title = scope.tooltip;
       }
     }
 
@@ -2730,7 +2867,10 @@
       let data = {};
       try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
       if (!resp.ok) {
-        throw new Error(data.detail || `HTTP ${resp.status}`);
+        const msg = typeof data.detail === "string"
+          ? data.detail
+          : (data.detail && data.detail.message) || `HTTP ${resp.status}`;
+        throw new Error(msg);
       }
       return data;
     }
@@ -3720,6 +3860,7 @@
         const vis = APP.lastFilteredEvents || [];
         allCb.checked = vis.length > 0 && vis.every(ev => APP.liveSelectedIds.has(ev.event_id));
       }
+      updateRefreshButtonLabel();
     }
 
     async function exportBriefByIds(ids, customTitle = null, triggerBtn = null) {
@@ -4312,33 +4453,128 @@
     function closeAuditDrawer() { document.getElementById("audit-drawer").classList.remove("open"); }
 
     // =========================================================================
-    // Refresh Action (POST /api/refresh)
+    // Scoped Refresh Action (Pre-Flight Duration Estimate + >2 Min Guard Modal)
     // =========================================================================
+    function renderRefreshEstimateModal(est) {
+      document.getElementById("refresh-est-scope").textContent = est.scope_label || "--";
+      document.getElementById("refresh-est-duration").textContent =
+        `约 ${formatDurationZh(est.estimated_seconds)} (${est.estimated_seconds}s)`;
+
+      const bd = est.breakdown || [];
+      document.getElementById("refresh-est-breakdown").innerHTML = bd.map(row => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <span style="color:var(--text-secondary)">• ${esc(row.step)}</span>
+          <span style="font-family:var(--font-mono);font-weight:700;color:var(--text-primary)">${row.seconds > 0 ? `~${row.seconds}s` : "跳过"}</span>
+        </div>
+      `).join("");
+
+      const sugs = est.narrowing_suggestions || [
+        "点击单张热点卡片定向刷新（预计约 45 秒）",
+        "叠加关键词、维度或信源筛选进一步收敛子集",
+      ];
+      document.getElementById("refresh-est-suggestions").innerHTML =
+        sugs.map(s => `<li>${esc(s)}</li>`).join("");
+
+      const fastBtn = document.getElementById("btn-confirm-fast-refresh");
+      const fastSec = Number(est.fast_mode_estimated_seconds || 0);
+      if (fastBtn) {
+        if (fastSec > 0 && fastSec < Number(est.estimated_seconds || 0)) {
+          fastBtn.style.display = "inline-flex";
+          fastBtn.textContent = `⚡ 快速定向刷新（约 ${formatDurationZh(fastSec)}）`;
+        } else {
+          fastBtn.style.display = "none";
+        }
+      }
+    }
+
     async function triggerRefresh() {
+      const scope = getCurrentRefreshScope();
+      if (!scope) {
+        showToast("请先选定业务板块、热点卡片、筛选条件或勾选子集后再刷新", "error");
+        updateRefreshButtonLabel();
+        return;
+      }
+
+      const btn = document.getElementById("btn-refresh");
+      APP.refreshInProgress = true;
+      btn.disabled = true;
+      btn.textContent = "⏳ 评估刷新耗时...";
+
+      try {
+        const est = await apiFetch("/api/refresh/estimate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(scope),
+        });
+        if (!est.valid_scope) {
+          APP.refreshInProgress = false;
+          updateRefreshButtonLabel();
+          showToast(est.reason || "未选定有效刷新范围", "error");
+          return;
+        }
+
+        if (est.exceeds_limit) {
+          APP.refreshInProgress = false;
+          APP.pendingRefreshScope = scope;
+          APP.pendingRefreshEstimate = est;
+          updateRefreshButtonLabel();
+          renderRefreshEstimateModal(est);
+          openModal("modal-refresh-estimate");
+          return;
+        }
+
+        await executeScopedRefresh(scope, est, false, false);
+      } catch (err) {
+        APP.refreshInProgress = false;
+        updateRefreshButtonLabel();
+        showToast(`耗时评估失败: ${err.message}`, "error");
+      }
+    }
+
+    async function confirmScopedRefresh(fastMode = false) {
+      const scope = APP.pendingRefreshScope;
+      const est = APP.pendingRefreshEstimate;
+      closeModal("modal-refresh-estimate");
+      APP.pendingRefreshScope = null;
+      APP.pendingRefreshEstimate = null;
+      if (!scope) return;
+      await executeScopedRefresh(scope, est, fastMode, true);
+    }
+
+    async function executeScopedRefresh(scope, est, fastMode, confirmedOverLimit) {
       const btn = document.getElementById("btn-refresh");
       const prog = document.getElementById("refresh-progress");
       const progText = document.getElementById("refresh-progress-text");
-      const scopeLabel = APP.selectedBU === "ALL" ? "全集团 5 大板块" : `${APP.selectedBU} 板块`;
+      const label = (est && est.scope_label) || scope.label || "选定范围";
+      const estSec = fastMode && est && est.fast_mode_estimated_seconds
+        ? est.fast_mode_estimated_seconds
+        : (est && est.estimated_seconds) || 45;
+
+      APP.refreshInProgress = true;
       btn.disabled = true;
-      btn.textContent = `⏳ 正在刷新 ${scopeLabel}...`;
+      btn.textContent = `⏳ 定向刷新中...`;
       prog.classList.add("visible");
-      progText.textContent = `Step 1/3 热点优先检索 → Step 2/3 ${scopeLabel}采集 → Step 3/3 同步云端滑动窗口...`;
+      progText.textContent = `正在定向刷新「${label}」（${fastMode ? "快速模式 · " : ""}预计约 ${formatDurationZh(estSec)}）...`;
 
       try {
         const res = await apiFetch("/api/refresh", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ bu: APP.selectedBU }),
+          body: JSON.stringify({
+            ...scope,
+            fast_mode: Boolean(fastMode),
+            confirmed_over_limit: Boolean(confirmedOverLimit),
+          }),
         });
         showToast(
-          `刷新完成（${scopeLabel}）：新增 ${res.new_events_count} 条，合并 ${res.merged_events_count} 条，命中热点 ${(res.watchlist_hits || []).length} 项`,
+          `定向刷新完成（${res.scope_label || label}）：新增 ${res.new_events_count} 条，合并 ${res.merged_events_count} 条`,
           "success"
         );
         await loadDashboard();
       } catch (err) {
         showToast(`刷新失败: ${err.message}`, "error");
       } finally {
-        btn.disabled = false;
+        APP.refreshInProgress = false;
         updateRefreshButtonLabel();
         prog.classList.remove("visible");
       }

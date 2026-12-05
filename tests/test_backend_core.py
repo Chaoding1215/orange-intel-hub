@@ -1089,6 +1089,82 @@ def test_unfollow_manual_event_archive_cascade_and_7d_auto_archive(isolated_sett
     assert eid_old_unprot in hist_ids
 
 
+# ---------------------------------------------------------------------------
+# 13. Scoped Refresh Enforcement, Duration Estimation & >2 Min Guard
+# ---------------------------------------------------------------------------
+
+
+def test_scoped_refresh_estimate_and_guards(isolated_settings: Settings) -> None:
+    llm = DeterministicStubLLM()
+    llm.has_gemini_key = True  # simulate realistic enrichment latency in estimator
+    app = create_app(settings=isolated_settings, llm_client=llm)
+    client = TestClient(app)
+
+    # 1. Unselected global refresh MUST be rejected (estimate valid_scope=False, /api/refresh 400)
+    est_none = client.post("/api/refresh/estimate", json={"bu": "ALL"})
+    assert est_none.status_code == 200
+    assert est_none.json()["valid_scope"] is False
+
+    ref_none = client.post("/api/refresh", json={"bu": "ALL"})
+    assert ref_none.status_code == 400
+
+    # 2. Single Watchlist card scope -> fast (<120s) and allowed directly
+    dash = client.get("/api/dashboard").json()
+    wl_id = dash["watchlist_groups"]["front_screen"][0]["id"]
+    est_wl = client.post("/api/refresh/estimate", json={"watchlist_id": wl_id})
+    assert est_wl.status_code == 200
+    ew = est_wl.json()
+    assert ew["valid_scope"] is True
+    assert ew["scope_type"] == "watchlist"
+    assert ew["exceeds_limit"] is False
+    assert ew["estimated_seconds"] <= 120
+
+    ref_wl = client.post("/api/refresh", json={"watchlist_id": wl_id, "skip_search": True})
+    assert ref_wl.status_code == 200
+    assert ref_wl.json()["scope_type"] == "watchlist"
+
+    # 3. Filtered subset scope (keyword + source) -> fast (<120s) and executes strictly as filtered_subset
+    est_sub = client.post(
+        "/api/refresh/estimate",
+        json={"bu": "ALL", "keyword": "Mistral", "source_name": "orange-business.com", "matched_count": 3},
+    )
+    assert est_sub.status_code == 200
+    es = est_sub.json()
+    assert es["valid_scope"] is True
+    assert es["scope_type"] == "filtered_subset"
+    assert es["exceeds_limit"] is False
+
+    ref_sub = client.post(
+        "/api/refresh",
+        json={"bu": "ALL", "keyword": "Mistral", "source_name": "orange-business.com", "skip_search": True},
+    )
+    assert ref_sub.status_code == 200
+    assert ref_sub.json()["scope_type"] == "filtered_subset"
+
+    # 4. Broad BU scope (>120s) -> exceeds_limit=True, returns 409 without confirmed_over_limit, 200 with confirmation
+    est_bu = client.post("/api/refresh/estimate", json={"bu": "EUROPE"})
+    assert est_bu.status_code == 200
+    eb = est_bu.json()
+    assert eb["valid_scope"] is True
+    assert eb["scope_type"] == "bu"
+    assert eb["exceeds_limit"] is True
+    assert eb["estimated_seconds"] > 120
+    assert eb["fast_mode_estimated_seconds"] < eb["estimated_seconds"]
+    assert len(eb["narrowing_suggestions"]) >= 2
+
+    ref_bu_unconfirmed = client.post("/api/refresh", json={"bu": "EUROPE"})
+    assert ref_bu_unconfirmed.status_code == 409
+    assert "estimate" in ref_bu_unconfirmed.json()["detail"]
+
+    ref_bu_confirmed = client.post(
+        "/api/refresh",
+        json={"bu": "EUROPE", "confirmed_over_limit": True, "fast_mode": True, "skip_search": True, "skip_rss": True},
+    )
+    assert ref_bu_confirmed.status_code == 200
+    assert ref_bu_confirmed.json()["scope_type"] == "bu"
+
+
+
 
 
 
