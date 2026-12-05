@@ -9,7 +9,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$ProjectId,
-    [string]$Region = "asia-east1",
+    [string]$Region = "europe-west1",
     [string]$TimeZone = "Asia/Shanghai",
     [string]$RepoName = "orange-intel",
     [string]$ImageName = "orange-intel-hub",

@@ -18,7 +18,7 @@
 
 ```bash
 export PROJECT_ID="你的GCP项目ID"
-export REGION="asia-east1"
+export REGION="europe-west1"
 gcloud config set project "$PROJECT_ID"
 
 git clone https://github.com/Chaoding1215/orange-intel-hub.git
@@ -78,7 +78,7 @@ gcloud run jobs execute orange-intel-daily-job \
 
 ```powershell
 gcloud auth login
-.\deploy\deploy_cloud_run.ps1 -ProjectId "你的GCP项目ID" -Region "asia-east1" -DashboardAuthUser "admin" -UploadSecrets
+.\deploy\deploy_cloud_run.ps1 -ProjectId "你的GCP项目ID" -Region "europe-west1" -DashboardAuthUser "admin" -UploadSecrets
 ```
 
 ---
@@ -87,9 +87,9 @@ gcloud auth login
 
 | 场景 | 命令 |
 |---|---|
-| 手动立即触发一次早报采集 Job | `gcloud run jobs execute orange-intel-daily-job --region=asia-east1 --wait` |
-| 手动触发一次 7 天自动归档 | `gcloud run jobs execute orange-intel-daily-job --region=asia-east1 --args="-m,backend.cloud_job,--task,auto-archive" --wait` |
-| 手动触发月度聚类 Job | `gcloud run jobs execute orange-intel-monthly-cluster-job --region=asia-east1 --wait` |
+| 手动立即触发一次早报采集 Job | `gcloud run jobs execute orange-intel-daily-job --region=europe-west1 --wait` |
+| 手动触发一次 7 天自动归档 | `gcloud run jobs execute orange-intel-daily-job --region=europe-west1 --args="-m,backend.cloud_job,--task,auto-archive" --wait` |
+| 手动触发月度聚类 Job | `gcloud run jobs execute orange-intel-monthly-cluster-job --region=europe-west1 --wait` |
 | 查看每日采集 Job 实时日志 | `gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="orange-intel-daily-job"' --limit=50 --format='value(textPayload)'` |
 
 ---
@@ -103,7 +103,7 @@ gcloud auth login
 1. **配置 Cloud Build 权限与 Artifact Registry 保留最近 2 个镜像策略**：
    ```bash
    export PROJECT_ID="你的GCP项目ID"
-   export REGION="asia-east1"
+   export REGION="europe-west1"
    cd ~/orange-intel-hub
    git pull origin main
    chmod +x deploy/setup_cicd.sh
@@ -121,8 +121,8 @@ gcloud auth login
 ### 快速回滚
 每次自动发布均生成不可变 Revision，若新版本异常，可在 Cloud Run 控制台「Revisions」页或用命令秒级切回上一版本：
 ```bash
-gcloud run revisions list --service=orange-intel-hub --region=asia-east1
-gcloud run services update-traffic orange-intel-hub --region=asia-east1 --to-revisions=<上一个REVISION名称>=100
+gcloud run revisions list --service=orange-intel-hub --region=europe-west1
+gcloud run services update-traffic orange-intel-hub --region=europe-west1 --to-revisions=<上一个REVISION名称>=100
 ```
 
 > **OAuth Refresh Token 长效提醒**：请确认生成该 OAuth2 客户端的 GCP 项目在「OAuth 同意屏幕 (OAuth consent screen)」处于 **In production（已发布）** 状态（若停留在 Testing 状态，Google 会令 Refresh Token 在 7 天后失效）。

@@ -15,7 +15,7 @@
 set -euo pipefail
 
 PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}"
-REGION="${REGION:-asia-east1}"
+REGION="${REGION:-europe-west1}"
 TIMEZONE="${TIMEZONE:-Asia/Shanghai}"
 REPO_NAME="${REPO_NAME:-orange-intel}"
 IMAGE_NAME="${IMAGE_NAME:-orange-intel-hub}"

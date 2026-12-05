@@ -8,13 +8,13 @@
 #
 # Usage in Google Cloud Shell:
 #   export PROJECT_ID="your-gcp-project-id"
-#   export REGION="asia-east1"
+#   export REGION="europe-west1"
 #   chmod +x deploy/setup_cicd.sh && ./deploy/setup_cicd.sh
 
 set -euo pipefail
 
 PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}"
-REGION="${REGION:-asia-east1}"
+REGION="${REGION:-europe-west1}"
 REPO_NAME="${REPO_NAME:-orange-intel}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 POLICY_FILE="${SCRIPT_DIR}/ar_cleanup_policy.json"

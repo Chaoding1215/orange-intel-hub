@@ -13,7 +13,7 @@
 #   - Paired with deploy/ar_cleanup_policy.json to auto-retain only the latest 2 images
 
 substitutions:
-  _REGION: asia-east1
+  _REGION: europe-west1
   _REPO: orange-intel
   _IMAGE: orange-intel-hub
   _TAG: latest
@@ -41,17 +41,23 @@ steps:
         fi
         docker build --cache-from "$${BASE_URI}:latest" "$${TAG_ARGS[@]}" .
 
-  # 2. CI gate: execute full backend & API test suite inside the freshly built image
-  #    (Cloud Build mounts repo root with tests/ at /workspace; zero writes to live Google Drive)
+  # 2. CI gate: execute full backend & API test suite against the freshly built /app image
+  #    (Uses STORAGE_BACKEND=local + PYTHONPATH=/app so appuser has writable /app/data & zero live Drive writes)
   - id: test
     name: "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:${_TAG}"
     entrypoint: python
     env:
-      - PYTHONPATH=/workspace
+      - PYTHONPATH=/app
+      - STORAGE_BACKEND=local
+      - GDRIVE_ROOT_FOLDER_ID=
+      - GDRIVE_TRANSPORT=auto
+      - HOME=/tmp
+      - PYTHONDONTWRITEBYTECODE=1
     args:
       - -m
       - pytest
       - -q
+      - --tb=short
       - -o
       - cache_dir=/tmp/pytest_cache
       - tests/test_backend_core.py
