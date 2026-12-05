@@ -1,4 +1,4 @@
-"""Dual-track file archive engine with 2-level deduplication and 30-day sliding window."""
+"""Dual-track file archive engine with 2-level deduplication, M:N Source Registry, and pluggable Local/Google Drive storage."""
 
 from __future__ import annotations
 
@@ -10,29 +10,22 @@ from typing import Any
 
 import numpy as np
 import pyarrow as pa
-import pyarrow.parquet as pq
 import yaml
 
 from backend.config_utils import (
     Settings,
-    atomic_write_json,
-    atomic_write_jsonl,
-    atomic_write_npy,
-    atomic_write_parquet,
-    atomic_write_text,
     load_settings,
     load_taxonomy,
     normalize_event_terminology,
     normalize_url,
     parse_iso_date,
-    read_json,
-    read_jsonl,
     short_hash,
     slugify,
     today_utc,
     url_hash,
     utc_now_iso,
 )
+from backend.storage_backend import StorageBackend, build_storage_backend
 
 logger = logging.getLogger(__name__)
 
@@ -86,25 +79,42 @@ def _recent_year_months(ref_date: date, num_months: int = 2) -> list[str]:
 
 
 class ArchiveEngine:
-    """Zero-database dual-track storage: JSONL + Parquet + YAML-Frontmatter Markdown + Snapshots."""
+    """Zero-database dual-track storage: JSONL + Parquet + YAML-Frontmatter Markdown + Snapshots (Local or Google Drive)."""
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        storage: StorageBackend | None = None,
+    ) -> None:
         self.settings = settings or load_settings()
+        self.storage = storage or build_storage_backend(self.settings)
         self.taxonomy = load_taxonomy(self.settings)
         self.terminology_map: dict[str, str] = self.taxonomy.get("terminology_map") or {}
-        # Ensure core directories exist
-        for d in (
-            self.settings.archive_dir,
-            self.settings.feed_dir,
-            self.settings.snapshots_dir,
-            self.settings.analytics_dir,
-            self.settings.reports_dir,
-        ):
-            d.mkdir(parents=True, exist_ok=True)
+
+        # Only create local directories when using local storage backend (zero local files in gdrive mode!)
+        if self.storage.backend_name == "local":
+            for d in (
+                self.settings.archive_dir,
+                self.settings.feed_dir,
+                self.settings.snapshots_dir,
+                self.settings.analytics_dir,
+                self.settings.reports_dir,
+            ):
+                d.mkdir(parents=True, exist_ok=True)
 
     # -----------------------------------------------------------------------
-    # Path helpers
+    # Logical relative path helpers (relative to data/) + Local Path compat
     # -----------------------------------------------------------------------
+
+    @staticmethod
+    def events_jsonl_rel(year_month: str) -> str:
+        year = year_month.split("-")[0]
+        return f"archive/{year}/{year_month}/events.jsonl"
+
+    @staticmethod
+    def embeddings_parquet_rel(year_month: str) -> str:
+        year = year_month.split("-")[0]
+        return f"archive/{year}/{year_month}/embeddings.parquet"
 
     def month_dir(self, year_month: str) -> Path:
         year = year_month.split("-")[0]
@@ -132,22 +142,51 @@ class ArchiveEngine:
     def make_source_id(u_hash: str) -> str:
         return f"src_{u_hash[:12]}"
 
-    def _rel_posix(self, path: Path) -> str:
-        try:
-            return path.resolve().relative_to(self.settings.base_dir.resolve()).as_posix()
-        except ValueError:
-            return path.as_posix()
+    # -----------------------------------------------------------------------
+    # Storage-Routed Helpers (State, Events, Snapshots, Dedup Index)
+    # -----------------------------------------------------------------------
 
-    # -----------------------------------------------------------------------
-    # URL Dedup Index
-    # -----------------------------------------------------------------------
+    def read_month_events(self, year_month: str) -> list[dict[str, Any]]:
+        return self.storage.read_jsonl(self.events_jsonl_rel(year_month))
+
+    def write_month_events(self, year_month: str, records: list[dict[str, Any]]) -> str:
+        return self.storage.write_jsonl(self.events_jsonl_rel(year_month), records)
+
+    def read_snapshot_text(self, snapshot_rel: str) -> str:
+        if not snapshot_rel:
+            return ""
+        return self.storage.read_text(snapshot_rel) or ""
+
+    def delete_stored_file(self, rel_path: str) -> bool:
+        if not rel_path:
+            return False
+        return self.storage.delete(rel_path)
+
+    def load_state(self) -> dict[str, Any]:
+        return self.storage.read_json(
+            "feed/state.json",
+            default={
+                "last_run_at": None,
+                "last_mode": None,
+                "last_window_hours": 0,
+                "last_new_events_count": 0,
+                "last_merged_events_count": 0,
+                "last_bu_breakdown": {},
+                "last_watchlist_hits": [],
+                "last_expired_watchlist_ids": [],
+                "total_active_30d": 0,
+            },
+        )
+
+    def save_state(self, state: dict[str, Any]) -> None:
+        self.storage.write_json("feed/state.json", state)
 
     def load_url_dedup_index(self) -> dict[str, dict[str, Any]]:
-        data = read_json(self.url_dedup_index_path(), default={})
+        data = self.storage.read_json("feed/url_dedup_index.json", default={})
         return data if isinstance(data, dict) else {}
 
     def save_url_dedup_index(self, index: dict[str, dict[str, Any]]) -> None:
-        atomic_write_json(self.url_dedup_index_path(), index)
+        self.storage.write_json("feed/url_dedup_index.json", index)
 
     # -----------------------------------------------------------------------
     # Snapshot & Markdown Card Writers
@@ -162,12 +201,12 @@ class ArchiveEngine:
         published_date: str,
         title: str = "",
     ) -> str:
-        """Clean webpage/raw text and save to data/snapshots/YYYY-MM/<hash>_<source>.md."""
+        """Clean webpage/raw text and save to snapshots/YYYY-MM/<hash>_<source>.md."""
         pub_d = parse_iso_date(published_date)
         ym = pub_d.strftime("%Y-%m")
         u_hash = url_hash(original_url) if original_url else short_hash(f"{title}:{raw_text[:200]}", 16)
         source_slug = slugify(source_name or "source", max_length=24)
-        snap_path = self.settings.snapshots_dir / ym / f"{u_hash[:12]}_{source_slug}.md"
+        rel_path = f"snapshots/{ym}/{u_hash[:12]}_{source_slug}.md"
 
         cleaned_body = _clean_snapshot_markdown(raw_text)
         header = (
@@ -178,8 +217,7 @@ class ArchiveEngine:
             f"- **Captured At**: {utc_now_iso()}\n\n"
             "---\n\n"
         )
-        atomic_write_text(snap_path, header + cleaned_body + "\n")
-        return self._rel_posix(snap_path)
+        return self.storage.write_text(rel_path, header + cleaned_body + "\n")
 
     def render_event_markdown(self, event: dict[str, Any]) -> str:
         """Render an event dict as a Markdown card with complete YAML Frontmatter."""
@@ -259,18 +297,18 @@ class ArchiveEngine:
         )
 
     def write_event_markdown(self, event: dict[str, Any]) -> str:
-        """Write YAML-Frontmatter Markdown card to data/archive/YYYY/YYYY-MM/<BU>/<YYYY-MM-DD>_<slug>.md."""
+        """Write YAML-Frontmatter Markdown card to archive/YYYY/YYYY-MM/<BU>/<YYYY-MM-DD>_<slug>.md."""
         ym = event["archive_month"]
+        year = ym.split("-")[0]
         bu = event["primary_bu"] if event["primary_bu"] in VALID_BUS else "GROUP"
         if event.get("markdown_path"):
-            md_path = self.settings.base_dir / event["markdown_path"]
+            rel_path = event["markdown_path"]
         else:
             pub_date = event["published_date"]
             slug = slugify(event.get("title_original") or event["title"], max_length=52)
             id_suffix = event["event_id"].split("_")[-1][:6]
-            md_path = self.month_dir(ym) / bu / f"{pub_date}_{slug}-{id_suffix}.md"
-        atomic_write_text(md_path, self.render_event_markdown(event))
-        return self._rel_posix(md_path)
+            rel_path = f"archive/{year}/{ym}/{bu}/{pub_date}_{slug}-{id_suffix}.md"
+        return self.storage.write_text(rel_path, self.render_event_markdown(event))
 
     # -----------------------------------------------------------------------
     # Parquet Embeddings Storage
@@ -288,17 +326,16 @@ class ArchiveEngine:
         )
 
     def read_month_embeddings(self, year_month: str) -> dict[str, np.ndarray]:
-        p_path = self.embeddings_parquet_path(year_month)
-        if not p_path.exists():
+        table = self.storage.read_parquet(self.embeddings_parquet_rel(year_month))
+        if table is None:
             return {}
-        table = pq.read_table(p_path)
         ids = table["event_id"].to_pylist()
         vecs = table["embedding"].to_pylist()
         return {eid: np.asarray(vec, dtype=np.float32) for eid, vec in zip(ids, vecs)}
 
     def append_month_embedding(self, event: dict[str, Any], embedding: np.ndarray) -> None:
         ym = event["archive_month"]
-        p_path = self.embeddings_parquet_path(ym)
+        rel = self.embeddings_parquet_rel(ym)
         vec = _l2_normalize_vec(embedding).tolist()
 
         new_row = pa.table(
@@ -311,9 +348,8 @@ class ArchiveEngine:
             },
             schema=self._parquet_schema(),
         )
-        if p_path.exists():
-            existing = pq.read_table(p_path)
-            # Replace if same event_id already present, otherwise concat
+        existing = self.storage.read_parquet(rel)
+        if existing is not None:
             existing_ids = existing["event_id"].to_pylist()
             if event["event_id"] in existing_ids:
                 mask = pa.array([eid != event["event_id"] for eid in existing_ids])
@@ -322,7 +358,18 @@ class ArchiveEngine:
         else:
             combined = new_row
 
-        atomic_write_parquet(p_path, combined)
+        self.storage.write_parquet(rel, combined)
+
+    def prune_month_embeddings(self, year_month: str, pruned_ids: set[str]) -> None:
+        if not pruned_ids:
+            return
+        rel = self.embeddings_parquet_rel(year_month)
+        tbl = self.storage.read_parquet(rel)
+        if tbl is None:
+            return
+        eids = tbl["event_id"].to_pylist()
+        mask = pa.array([eid not in pruned_ids for eid in eids])
+        self.storage.write_parquet(rel, tbl.filter(mask))
 
     # -----------------------------------------------------------------------
     # Two-Level Deduplication & Dual-Track Ingest
@@ -470,20 +517,18 @@ class ArchiveEngine:
     def _load_recent_vectors_for_dedup(self, ref_date: date | None = None) -> tuple[list[dict[str, Any]], np.ndarray]:
         """Load 30-day active feed + vectors (or fall back to scanning last 2 months)."""
         ref = ref_date or today_utc()
-        feed_data = read_json(self.active_feed_path(), default=None)
-        npy_path = self.active_embeddings_path()
-        if feed_data and npy_path.exists():
+        feed_data = self.storage.read_json("feed/active_30d.json", default=None)
+        arr = self.storage.read_npy("feed/embeddings_30d.npy")
+        if feed_data and arr is not None:
             events = feed_data.get("events") or []
-            arr = np.load(npy_path, allow_pickle=False)
             if len(events) == arr.shape[0] and arr.ndim == 2:
                 return events, arr
 
-        # Fallback: scan last 2 months directly so dedup works even before first rebuild_active_feed()
         cutoff = ref - timedelta(days=self.settings.active_window_days)
         events_out: list[dict[str, Any]] = []
         vecs_out: list[np.ndarray] = []
         for ym in _recent_year_months(ref, 2):
-            month_events = read_jsonl(self.events_jsonl_path(ym))
+            month_events = self.read_month_events(ym)
             month_embs = self.read_month_embeddings(ym)
             for ev in month_events:
                 if parse_iso_date(ev.get("published_date")) >= cutoff and ev["event_id"] in month_embs:
@@ -499,8 +544,7 @@ class ArchiveEngine:
         existing_month: str,
         incoming: dict[str, Any],
     ) -> dict[str, Any] | None:
-        jsonl_path = self.events_jsonl_path(existing_month)
-        records = read_jsonl(jsonl_path)
+        records = self.read_month_events(existing_month)
         target_idx = next((i for i, r in enumerate(records) if r.get("event_id") == existing_event_id), None)
         if target_idx is None:
             return None
@@ -529,7 +573,6 @@ class ArchiveEngine:
             if added_new_source:
                 target["needs_multisource_resynthesis"] = True
 
-        # Merge metadata without losing original fields
         target["related_bus"] = list(dict.fromkeys((target.get("related_bus") or []) + (incoming.get("related_bus") or [])))
         target["dimensions"] = list(dict.fromkeys((target.get("dimensions") or []) + (incoming.get("dimensions") or [])))
         target["importance"] = max(int(target.get("importance", 3)), int(incoming.get("importance", 3)))
@@ -540,17 +583,13 @@ class ArchiveEngine:
             if not target.get("watchlist_id"):
                 target["watchlist_id"] = wl_ids[0]
 
-        # Merge entities
         t_ent = target.setdefault("entities", {})
         for key in ("executives", "vendors_partners", "regulators", "competitors"):
             t_ent[key] = list(dict.fromkeys((t_ent.get(key) or []) + (incoming.get("entities", {}).get(key) or [])))
 
-        records[target_idx] = target
-        atomic_write_jsonl(jsonl_path, records)
         target["markdown_path"] = self.write_event_markdown(target)
-        # Persist markdown_path if it changed
         records[target_idx] = target
-        atomic_write_jsonl(jsonl_path, records)
+        self.write_month_events(existing_month, records)
         return target
 
     def ingest_event(
@@ -569,7 +608,6 @@ class ArchiveEngine:
         u_hash = event["url_hash"]
         orig_url = event["original_url"]
 
-        # Level 1: Exact normalized URL hash dedup (bypassed only when a multi-topic PDF/report intentionally spawns multiple cards)
         dedup_index = self.load_url_dedup_index()
         if orig_url and u_hash in dedup_index and not allow_multi_card_source:
             existing_meta = dedup_index[u_hash]
@@ -580,7 +618,6 @@ class ArchiveEngine:
                 "event": event,
             }
 
-        # Level 2: 30-day semantic cosine similarity dedup -> merge sources into original event
         if not skip_semantic_dedup and norm_vec.size > 0:
             recent_events, recent_mat = self._load_recent_vectors_for_dedup(ref_date=reference_date)
             if len(recent_events) > 0 and recent_mat.size > 0:
@@ -617,14 +654,13 @@ class ArchiveEngine:
                                 "event": merged,
                             }
 
-        # New Event: Dual-Track Write
+        # New Event: Dual-Track Write via StorageBackend
         event["markdown_path"] = self.write_event_markdown(event)
 
         ym = event["archive_month"]
-        jsonl_path = self.events_jsonl_path(ym)
-        records = read_jsonl(jsonl_path)
+        records = self.read_month_events(ym)
         records.append(event)
-        atomic_write_jsonl(jsonl_path, records)
+        self.write_month_events(ym, records)
 
         if norm_vec.size > 0:
             self.append_month_embedding(event, norm_vec)
@@ -663,8 +699,7 @@ class ArchiveEngine:
     ) -> dict[str, Any] | None:
         """Attach an existing high-density source onto another event card (enabling Card <-> Source M:N)."""
         for ym in self.list_archive_months():
-            jsonl_path = self.events_jsonl_path(ym)
-            records = read_jsonl(jsonl_path)
+            records = self.read_month_events(ym)
             target_idx = next((i for i, r in enumerate(records) if r.get("event_id") == event_id), None)
             if target_idx is None:
                 continue
@@ -683,23 +718,21 @@ class ArchiveEngine:
             }
             if s_id not in existing_ids:
                 target.setdefault("sources", []).append(s_copy)
-                target["source_ids"] = list(
-                    dict.fromkeys((target.get("source_ids") or []) + [s_id])
-                )
+                target["source_ids"] = list(dict.fromkeys((target.get("source_ids") or []) + [s_id]))
                 if len(target["sources"]) >= 2:
                     target["synthesis_mode"] = "MULTI_SOURCE"
                     target["needs_multisource_resynthesis"] = True
                 target["markdown_path"] = self.write_event_markdown(target)
                 records[target_idx] = target
-                atomic_write_jsonl(jsonl_path, records)
+                self.write_month_events(ym, records)
             return target
         return None
 
     def rebuild_sources_registry(self) -> dict[str, Any]:
-        """Build authoritative M:N Source Registry (data/feed/sources_registry.json) across all archived events."""
+        """Build authoritative M:N Source Registry (feed/sources_registry.json) across all archived events."""
         registry: dict[str, dict[str, Any]] = {}
         for ym in self.list_archive_months():
-            for ev in read_jsonl(self.events_jsonl_path(ym)):
+            for ev in self.read_month_events(ym):
                 ev_ref = {
                     "event_id": ev["event_id"],
                     "title": ev.get("title", ""),
@@ -753,12 +786,12 @@ class ArchiveEngine:
             "by_id": registry,
             "sources": sources_list,
         }
-        atomic_write_json(self.sources_registry_path(), payload)
+        self.storage.write_json("feed/sources_registry.json", payload)
         return payload
 
     def load_sources_registry(self) -> dict[str, Any]:
-        return read_json(
-            self.sources_registry_path(),
+        return self.storage.read_json(
+            "feed/sources_registry.json",
             default={
                 "generated_at": None,
                 "total_sources": 0,
@@ -774,19 +807,18 @@ class ArchiveEngine:
     # -----------------------------------------------------------------------
 
     def rebuild_active_feed(self, reference_date: date | None = None) -> dict[str, Any]:
-        """Scan last 2 months' events.jsonl, filter <=30d, tag ACTIVE (0-14d) / COOLING (15-30d), write atomically."""
+        """Scan last 2 months' events.jsonl, filter <=30d, tag ACTIVE (0-14d) / COOLING (15-30d), write via storage."""
         ref = reference_date or today_utc()
         window_days = self.settings.active_window_days
         cutoff = ref - timedelta(days=window_days)
 
-        # Scan at least last 2 months (or enough months to cover window_days)
         months_to_scan = _recent_year_months(ref, max(2, (window_days // 28) + 1))
 
         filtered_events: list[dict[str, Any]] = []
         embedding_map: dict[str, np.ndarray] = {}
 
         for ym in months_to_scan:
-            m_events = read_jsonl(self.events_jsonl_path(ym))
+            m_events = self.read_month_events(ym)
             if not m_events:
                 continue
             m_embs = self.read_month_embeddings(ym)
@@ -803,7 +835,6 @@ class ArchiveEngine:
                 enriched["heat_status"] = "ACTIVE" if age_days <= 14 else "COOLING"
                 filtered_events.append(enriched)
 
-        # Deduplicate by event_id just in case, keeping latest
         by_id: dict[str, dict[str, Any]] = {}
         for ev in filtered_events:
             by_id[ev["event_id"]] = ev
@@ -813,7 +844,6 @@ class ArchiveEngine:
             reverse=True,
         )
 
-        # Build aligned embeddings matrix (N, D)
         dim = 0
         for ev in events_sorted:
             vec = embedding_map.get(ev["event_id"])
@@ -847,8 +877,8 @@ class ArchiveEngine:
             "events": events_sorted,
         }
 
-        atomic_write_json(self.active_feed_path(), payload)
-        atomic_write_npy(self.active_embeddings_path(), emb_matrix)
+        self.storage.write_json("feed/active_30d.json", payload)
+        self.storage.write_npy("feed/embeddings_30d.npy", emb_matrix)
         self.rebuild_sources_registry()
         return payload
 
@@ -857,8 +887,8 @@ class ArchiveEngine:
     # -----------------------------------------------------------------------
 
     def load_active_feed(self) -> tuple[dict[str, Any], np.ndarray]:
-        feed = read_json(
-            self.active_feed_path(),
+        feed = self.storage.read_json(
+            "feed/active_30d.json",
             default={
                 "generated_at": None,
                 "reference_date": today_utc().isoformat(),
@@ -870,23 +900,13 @@ class ArchiveEngine:
                 "events": [],
             },
         )
-        npy_path = self.active_embeddings_path()
-        if npy_path.exists():
-            embs = np.load(npy_path, allow_pickle=False)
-        else:
+        embs = self.storage.read_npy("feed/embeddings_30d.npy")
+        if embs is None:
             embs = np.zeros((0, 0), dtype=np.float32)
         return feed, embs
 
     def list_archive_months(self) -> list[str]:
-        """Return sorted list of YYYY-MM directories containing events.jsonl (newest first)."""
-        months: list[str] = []
-        if not self.settings.archive_dir.exists():
-            return months
-        for jsonl_file in self.settings.archive_dir.glob("*/*/events.jsonl"):
-            ym = jsonl_file.parent.name
-            if re.match(r"^\d{4}-\d{2}$", ym):
-                months.append(ym)
-        return sorted(set(months), reverse=True)
+        return self.storage.list_archive_months()
 
     def find_event_by_id(self, event_id: str) -> dict[str, Any] | None:
         feed, _ = self.load_active_feed()
@@ -894,7 +914,7 @@ class ArchiveEngine:
             if ev.get("event_id") == event_id:
                 return ev
         for ym in self.list_archive_months():
-            for ev in read_jsonl(self.events_jsonl_path(ym)):
+            for ev in self.read_month_events(ym):
                 if ev.get("event_id") == event_id:
                     return ev
         return None
@@ -905,20 +925,12 @@ class ArchiveEngine:
             return None
 
         md_rel = event.get("markdown_path") or ""
-        md_content = ""
-        if md_rel:
-            md_full = self.settings.base_dir / md_rel
-            if md_full.exists():
-                md_content = md_full.read_text(encoding="utf-8")
+        md_content = (self.storage.read_text(md_rel) or "") if md_rel else ""
         if not md_content:
             md_content = self.render_event_markdown(event)
 
         snap_rel = event.get("snapshot_path") or ""
-        snap_content = ""
-        if snap_rel:
-            snap_full = self.settings.base_dir / snap_rel
-            if snap_full.exists():
-                snap_content = snap_full.read_text(encoding="utf-8")
+        snap_content = self.read_snapshot_text(snap_rel)
 
         registry = self.load_sources_registry().get("by_id") or {}
         enriched_sources = []
@@ -932,9 +944,8 @@ class ArchiveEngine:
             s_copy["source_id"] = s_id
             s_copy["citation_count"] = int(reg_item.get("citation_count", 1))
             s_copy["referenced_events"] = reg_item.get("referenced_events") or []
-            # Load per-source snapshot excerpt if available
             s_snap = s_copy.get("snapshot_path") or ""
-            s_copy["has_snapshot"] = bool(s_snap and (self.settings.base_dir / s_snap).exists())
+            s_copy["has_snapshot"] = bool(s_snap and self.storage.exists(s_snap))
             enriched_sources.append(s_copy)
 
         return {
@@ -954,7 +965,7 @@ class ArchiveEngine:
         top_k: int = 5,
         months: int = 6,
     ) -> list[dict[str, Any]]:
-        """Compute cosine similarity against recent archive months for local dedup / private-source inspection."""
+        """Compute cosine similarity against recent archive months for dedup / private-source inspection."""
         q = _l2_normalize_vec(query_embedding)
         if q.size == 0:
             return []
@@ -962,7 +973,7 @@ class ArchiveEngine:
         scored: list[tuple[float, dict[str, Any]]] = []
         target_months = self.list_archive_months()[:months]
         for ym in target_months:
-            events = read_jsonl(self.events_jsonl_path(ym))
+            events = self.read_month_events(ym)
             embs = self.read_month_embeddings(ym)
             ev_list = []
             vec_list = []

@@ -312,13 +312,14 @@ def create_app(
         active_feed, _ = archive.load_active_feed()
         dimensions = load_dimensions(cfg)
         taxonomy = load_taxonomy(cfg)
-        state = load_state(cfg)
+        state = archive.load_state()
         raw_watchlist = load_watchlist(cfg)
         enriched_watchlist = [
             enrich_watchlist_item(item, expire_days=cfg.watchlist_expire_days) for item in raw_watchlist
         ]
         clusters_summary = cluster_engine.load_latest_clusters()
         sources_registry = archive.load_sources_registry()
+        storage_status = archive.storage.describe()
 
         front_watchlist = [w for w in enriched_watchlist if w["status"] in ("ACTIVE", "WATCHING")]
         expired_watchlist = [w for w in enriched_watchlist if w["status"] == "EXPIRED_PENDING_ARCHIVE"]
@@ -352,6 +353,7 @@ def create_app(
                 "pdf_sources_count": sources_registry.get("pdf_sources_count", 0),
                 "top_sources": (sources_registry.get("sources") or [])[:15],
             },
+            "storage_status": storage_status,
             "config_status": {
                 "has_gemini_key": llm.has_gemini_key,
                 "embedding_provider": cfg.embedding_provider,

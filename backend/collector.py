@@ -895,8 +895,7 @@ class IntelCollector:
         target_months = self.archive.list_archive_months()[: max(1, int(months))]
 
         for ym in target_months:
-            jsonl_path = self.archive.events_jsonl_path(ym)
-            records = read_jsonl(jsonl_path)
+            records = self.archive.read_month_events(ym)
             if not records:
                 continue
 
@@ -975,7 +974,7 @@ class IntelCollector:
                     break
 
             if modified:
-                atomic_write_jsonl(jsonl_path, records)
+                self.archive.write_month_events(ym, records)
 
         if translated_total > 0:
             self.archive.rebuild_active_feed()
@@ -990,8 +989,7 @@ class IntelCollector:
         target_months = self.archive.list_archive_months()[: max(1, int(months))]
 
         for ym in target_months:
-            jsonl_path = self.archive.events_jsonl_path(ym)
-            records = read_jsonl(jsonl_path)
+            records = self.archive.read_month_events(ym)
             if not records:
                 continue
 
@@ -1004,12 +1002,7 @@ class IntelCollector:
                     kept.append(ev)
                     continue
 
-                snap_text = ""
-                snap_rel = ev.get("snapshot_path") or ""
-                if snap_rel:
-                    sp = self.settings.base_dir / snap_rel
-                    if sp.exists():
-                        snap_text = sp.read_text(encoding="utf-8", errors="replace")
+                snap_text = self.archive.read_snapshot_text(ev.get("snapshot_path") or "")
                 combined_body = snap_text or f"{ev.get('summary', '')}\n{ev.get('evidence_quote', '')}"
 
                 q = evaluate_source_quality(
@@ -1027,9 +1020,7 @@ class IntelCollector:
                     pruned_reasons.append(
                         {"event_id": ev["event_id"], "title": ev.get("title", ""), "reason": q["reason"]}
                     )
-                    md_rel = ev.get("markdown_path") or ""
-                    if md_rel:
-                        (self.settings.base_dir / md_rel).unlink(missing_ok=True)
+                    self.archive.delete_stored_file(ev.get("markdown_path") or "")
                 else:
                     kept.append(ev)
 
@@ -1047,11 +1038,7 @@ class IntelCollector:
                     batch_items = []
                     for idx in batch_idxs:
                         ev = kept[idx]
-                        snap_excerpt = ""
-                        if ev.get("snapshot_path"):
-                            sp = self.settings.base_dir / ev["snapshot_path"]
-                            if sp.exists():
-                                snap_excerpt = sp.read_text(encoding="utf-8", errors="replace")[:1600]
+                        snap_excerpt = self.archive.read_snapshot_text(ev.get("snapshot_path") or "")[:1600]
                         batch_items.append(
                             {
                                 "event_id": ev["event_id"],
@@ -1103,9 +1090,7 @@ class IntelCollector:
                                         "reason": f"llm_low_signal: {item.get('drop_reason', 'thin_content')}",
                                     }
                                 )
-                                md_rel = ev.get("markdown_path") or ""
-                                if md_rel:
-                                    (self.settings.base_dir / md_rel).unlink(missing_ok=True)
+                                self.archive.delete_stored_file(ev.get("markdown_path") or "")
                                 continue
 
                             if item.get("title_zh"):
@@ -1141,15 +1126,10 @@ class IntelCollector:
                 if llm_drop_indices:
                     kept = [ev for i, ev in enumerate(kept) if i not in llm_drop_indices]
 
-            # Persist cleaned events.jsonl + embeddings.parquet atomically
-            atomic_write_jsonl(jsonl_path, kept)
+            # Persist cleaned events.jsonl + embeddings.parquet via StorageBackend
+            self.archive.write_month_events(ym, kept)
             if month_pruned_ids:
-                p_path = self.archive.embeddings_parquet_path(ym)
-                if p_path.exists():
-                    tbl = pq.read_table(p_path)
-                    eids = tbl["event_id"].to_pylist()
-                    mask = pa.array([eid not in month_pruned_ids for eid in eids])
-                    atomic_write_parquet(p_path, tbl.filter(mask))
+                self.archive.prune_month_embeddings(ym, month_pruned_ids)
 
         # Clean pruned IDs from watchlist linked_event_ids
         if pruned_ids:
@@ -1190,7 +1170,7 @@ class IntelCollector:
         all_refs: list[tuple[str, int, dict[str, Any]]] = []
 
         for ym in target_months:
-            recs = read_jsonl(self.archive.events_jsonl_path(ym))
+            recs = self.archive.read_month_events(ym)
             month_records[ym] = recs
             emb_by_id.update(self.archive.read_month_embeddings(ym))
             for idx, ev in enumerate(recs):
@@ -1281,12 +1261,7 @@ class IntelCollector:
 
                 source_blocks = []
                 for s_i, src in enumerate(sources[:4], start=1):
-                    s_text = ""
-                    s_snap = src.get("snapshot_path") or ""
-                    if s_snap:
-                        sp = self.settings.base_dir / s_snap
-                        if sp.exists():
-                            s_text = sp.read_text(encoding="utf-8", errors="replace")[:1600]
+                    s_text = self.archive.read_snapshot_text(src.get("snapshot_path") or "")[:1600]
                     if not s_text:
                         s_text = src.get("evidence_quote") or ""
                     source_blocks.append(
@@ -1367,11 +1342,11 @@ class IntelCollector:
                     month_records[ym][idx] = ev
                     resynthesized_count += 1
                     modified_months.add(ym)
-                    # Incremental atomic flush so completed deep cards are never lost
-                    atomic_write_jsonl(self.archive.events_jsonl_path(ym), month_records[ym])
+                    # Incremental flush so completed deep cards are never lost
+                    self.archive.write_month_events(ym, month_records[ym])
 
         for ym in modified_months:
-            atomic_write_jsonl(self.archive.events_jsonl_path(ym), month_records[ym])
+            self.archive.write_month_events(ym, month_records[ym])
 
         active_payload = self.archive.rebuild_active_feed()
         registry = self.archive.load_sources_registry()
@@ -1635,7 +1610,7 @@ class IntelCollector:
         with _COLLECTOR_LOCK:
             ref_date = reference_date or today_utc()
             now_dt = utc_now()
-            state = load_state(self.settings)
+            state = self.archive.load_state()
             window_hours = compute_lookback_hours(state, now=now_dt, max_hours=72)
             lookback_days = max(1, math.ceil(window_hours / 24.0))
             cutoff_dt = now_dt - timedelta(hours=window_hours)
@@ -1866,7 +1841,7 @@ class IntelCollector:
                 "cooling_30d_count": active_payload["cooling_count"],
                 "last_errors": errors[:20],
             }
-            save_state(self.settings, new_state)
+            self.archive.save_state(new_state)
 
             return {
                 "status": "ok",

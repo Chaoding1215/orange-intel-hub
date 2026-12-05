@@ -80,10 +80,7 @@ class RetrievalClusterEngine:
         watchlist_id: str | None = None,
         limit: int = 100,
     ) -> dict[str, Any]:
-        """Query data/archive/*/*/events.jsonl directly via DuckDB and optionally re-rank with semantic embeddings."""
-        jsonl_files = sorted(self.settings.archive_dir.glob("*/*/events.jsonl"))
-        glob_pattern = (self.settings.archive_dir / "*" / "*" / "events.jsonl").as_posix()
-
+        """Query archive/*/*/events.jsonl via DuckDB (local disk OR Google Drive in-memory Arrow table) + optional semantic re-rank."""
         where_clauses: list[str] = []
         if bu and bu.upper() != "ALL":
             b_lit = _sql_quote(bu.upper())
@@ -114,38 +111,75 @@ class RetrievalClusterEngine:
             )
 
         where_sql = f"\nWHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-        display_sql = (
-            f"SELECT *\n"
-            f"FROM read_json_auto({_sql_quote(glob_pattern)}, format='newline_delimited', union_by_name=true)"
-            f"{where_sql}\n"
-            f"ORDER BY published_at DESC, importance DESC\n"
-            f"LIMIT {int(limit)};"
-        )
+        fetch_limit = int(limit) if not (semantic_query and semantic_query.strip()) else max(500, int(limit))
 
-        if not jsonl_files:
-            return {
-                "total": 0,
-                "executed_sql": display_sql,
-                "semantic_reranked": False,
-                "events": [],
-            }
-
-        con = duckdb.connect(":memory:")
-        try:
-            # Query actual existing files to avoid DuckDB empty-glob issues on Windows paths
-            file_list_sql = "[" + ", ".join(_sql_quote(p.as_posix()) for p in jsonl_files) + "]"
-            exec_sql = (
-                f"SELECT to_json(t) AS row_json FROM (\n"
-                f"  SELECT * FROM read_json_auto({file_list_sql}, format='newline_delimited', union_by_name=true)"
+        if self.archive.storage.backend_name == "local":
+            jsonl_files = sorted(self.settings.archive_dir.glob("*/*/events.jsonl"))
+            glob_pattern = (self.settings.archive_dir / "*" / "*" / "events.jsonl").as_posix()
+            display_sql = (
+                f"SELECT *\n"
+                f"FROM read_json_auto({_sql_quote(glob_pattern)}, format='newline_delimited', union_by_name=true)"
                 f"{where_sql}\n"
-                f"  ORDER BY published_at DESC, importance DESC\n"
-                f"  LIMIT {int(limit) if not (semantic_query and semantic_query.strip()) else max(500, int(limit))}\n"
-                f") AS t"
+                f"ORDER BY published_at DESC, importance DESC\n"
+                f"LIMIT {int(limit)};"
             )
-            rows = con.execute(exec_sql).fetchall()
-            events = [json.loads(r[0]) for r in rows]
-        finally:
-            con.close()
+            if not jsonl_files:
+                return {"total": 0, "executed_sql": display_sql, "semantic_reranked": False, "events": []}
+
+            con = duckdb.connect(":memory:")
+            try:
+                file_list_sql = "[" + ", ".join(_sql_quote(p.as_posix()) for p in jsonl_files) + "]"
+                exec_sql = (
+                    f"SELECT to_json(t) AS row_json FROM (\n"
+                    f"  SELECT * FROM read_json_auto({file_list_sql}, format='newline_delimited', union_by_name=true)"
+                    f"{where_sql}\n"
+                    f"  ORDER BY published_at DESC, importance DESC\n"
+                    f"  LIMIT {fetch_limit}\n"
+                    f") AS t"
+                )
+                rows = con.execute(exec_sql).fetchall()
+                events = [json.loads(r[0]) for r in rows]
+            finally:
+                con.close()
+        else:
+            # Cloud storage mode (Google Drive): load JSONL into DuckDB in-memory relation (ZERO local workspace files!)
+            display_sql = (
+                f"-- Storage: Google Drive ({self.settings.gdrive_root_folder_name}/archive/*/*/events.jsonl)\n"
+                f"SELECT *\n"
+                f"FROM gdrive_events_archive"
+                f"{where_sql}\n"
+                f"ORDER BY published_at DESC, importance DESC\n"
+                f"LIMIT {int(limit)};"
+            )
+            all_records: list[dict[str, Any]] = []
+            for ym in self.archive.list_archive_months():
+                all_records.extend(self.archive.read_month_events(ym))
+            if not all_records:
+                return {"total": 0, "executed_sql": display_sql, "semantic_reranked": False, "events": []}
+
+            import tempfile as _tf
+
+            con = duckdb.connect(":memory:")
+            try:
+                # Stream JSONL via ephemeral OS temp buffer for exact DuckDB read_json_auto schema parity
+                with _tf.TemporaryDirectory(prefix="orange_duck_") as td:
+                    tmp_jsonl = Path(td) / "events.jsonl"
+                    tmp_jsonl.write_text(
+                        "\n".join(json.dumps(r, ensure_ascii=False) for r in all_records) + "\n",
+                        encoding="utf-8",
+                    )
+                    exec_sql = (
+                        f"SELECT to_json(t) AS row_json FROM (\n"
+                        f"  SELECT * FROM read_json_auto({_sql_quote(tmp_jsonl.as_posix())}, format='newline_delimited', union_by_name=true)"
+                        f"{where_sql}\n"
+                        f"  ORDER BY published_at DESC, importance DESC\n"
+                        f"  LIMIT {fetch_limit}\n"
+                        f") AS t"
+                    )
+                    rows = con.execute(exec_sql).fetchall()
+                    events = [json.loads(r[0]) for r in rows]
+            finally:
+                con.close()
 
         semantic_reranked = False
         if semantic_query and semantic_query.strip() and events:
@@ -416,7 +450,7 @@ class RetrievalClusterEngine:
         embs_by_id: dict[str, np.ndarray] = {}
 
         for ym in available_months:
-            m_events = read_jsonl(self.archive.events_jsonl_path(ym))
+            m_events = self.archive.read_month_events(ym)
             m_embs = self.archive.read_month_embeddings(ym)
             for ev in m_events:
                 eid = ev["event_id"]
@@ -477,9 +511,9 @@ class RetrievalClusterEngine:
                 },
                 "report_path": f"data/analytics/reports/{report_ym}_evolution_report.md",
             }
-            atomic_write_json(self.settings.analytics_dir / "clusters_latest.json", empty_result)
-            atomic_write_text(
-                self.settings.reports_dir / f"{report_ym}_evolution_report.md",
+            self.archive.storage.write_json("analytics/clusters_latest.json", empty_result)
+            self.archive.storage.write_text(
+                f"analytics/reports/{report_ym}_evolution_report.md",
                 f"# Orange Group 月度二次聚类演进报告 ({report_ym})\n\n当前归档窗口内暂无可聚类向量数据。\n",
             )
             return empty_result
@@ -599,9 +633,9 @@ class RetrievalClusterEngine:
             "report_path": report_rel,
         }
 
-        atomic_write_json(self.settings.analytics_dir / "clusters_latest.json", result)
+        self.archive.storage.write_json("analytics/clusters_latest.json", result)
         report_md = self._render_evolution_report(result)
-        atomic_write_text(self.settings.reports_dir / f"{report_ym}_evolution_report.md", report_md)
+        self.archive.storage.write_text(f"analytics/reports/{report_ym}_evolution_report.md", report_md)
         return result
 
     def _render_evolution_report(self, result: dict[str, Any]) -> str:
@@ -653,8 +687,8 @@ class RetrievalClusterEngine:
         return "\n".join(lines)
 
     def load_latest_clusters(self) -> dict[str, Any]:
-        return read_json(
-            self.settings.analytics_dir / "clusters_latest.json",
+        return self.archive.storage.read_json(
+            "analytics/clusters_latest.json",
             default={
                 "generated_at": None,
                 "report_month": today_utc().strftime("%Y-%m"),

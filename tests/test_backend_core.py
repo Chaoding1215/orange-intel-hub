@@ -98,8 +98,10 @@ class DeterministicStubLLM:
 
 
 @pytest.fixture()
-def isolated_settings(tmp_path: Path) -> Settings:
-    """Create an isolated temporary project root with copied config files."""
+def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
+    """Create an isolated temporary project root with copied config files (always local storage for isolated tests)."""
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setenv("GDRIVE_ROOT_FOLDER_ID", "")
     cfg_dst = tmp_path / "config"
     shutil.copytree(DEFAULT_BASE_DIR / "config", cfg_dst)
     (tmp_path / "frontend").mkdir(parents=True, exist_ok=True)
@@ -730,6 +732,87 @@ def test_pdf_extractor_and_mn_source_registry(isolated_settings: Settings) -> No
     top_src = reg["sources"][0]
     assert top_src["citation_count"] == 2
     assert set(top_src["referenced_by_event_ids"]) == {res_a["event_id"], res_b["event_id"]}
+
+
+def test_remote_storage_backend_writes_zero_local_files(isolated_settings: Settings) -> None:
+    """Verify cloud StorageBackend (like GDriveStorageBackend) performs archive, DuckDB query, and clustering with ZERO local data/ writes."""
+    from backend.storage_backend import StorageBackend, normalize_rel_data_path, to_canonical_data_path
+
+    class InMemoryCloudStorage(StorageBackend):
+        backend_name = "gdrive"
+
+        def __init__(self) -> None:
+            self.blobs: dict[str, bytes] = {}
+
+        def exists(self, rel_path: str) -> bool:
+            norm = normalize_rel_data_path(rel_path)
+            if norm in self.blobs:
+                return True
+            prefix = norm + "/"
+            return any(k.startswith(prefix) for k in self.blobs)
+
+        def read_bytes(self, rel_path: str) -> bytes | None:
+            return self.blobs.get(normalize_rel_data_path(rel_path))
+
+        def write_bytes(self, rel_path: str, data: bytes, mime_type: str | None = None) -> str:
+            norm = normalize_rel_data_path(rel_path)
+            self.blobs[norm] = data
+            return to_canonical_data_path(norm)
+
+        def delete(self, rel_path: str) -> bool:
+            return self.blobs.pop(normalize_rel_data_path(rel_path), None) is not None
+
+        def list_dir(self, rel_dir: str = "") -> list[dict[str, Any]]:
+            norm = normalize_rel_data_path(rel_dir)
+            prefix = f"{norm}/" if norm else ""
+            seen: dict[str, bool] = {}
+            for key in self.blobs:
+                if not key.startswith(prefix):
+                    continue
+                rest = key[len(prefix):]
+                if not rest:
+                    continue
+                seg = rest.split("/", 1)[0]
+                is_dir = "/" in rest
+                seen[seg] = seen.get(seg, False) or is_dir
+            return [{"name": k, "is_dir": v, "id": k} for k, v in sorted(seen.items())]
+
+    cloud = InMemoryCloudStorage()
+    engine = ArchiveEngine(isolated_settings, storage=cloud)
+    llm = DeterministicStubLLM()
+    rc = RetrievalClusterEngine(isolated_settings, archive=engine, llm_client=llm)
+
+    ev = {
+        "title": "Orange Business 云端直写测试事件",
+        "published_at": "2026-12-04T09:00:00Z",
+        "published_date": "2026-12-04",
+        "primary_bu": "OB",
+        "dimensions": ["STRATEGY_TECH"],
+        "importance": 4,
+        "summary_points": ["验证云端直写零本地落盘"],
+        "source_channel": "OFFICIAL",
+        "source_name": "Orange Newsroom",
+        "original_url": "https://newsroom.orange.com/cloud-storage-test",
+    }
+    res = engine.ingest_event(ev, llm.embed_text(ev["title"]), raw_content="Cloud snapshot body.")
+    assert res["action"] == "inserted"
+    feed = engine.rebuild_active_feed(reference_date=date(2026, 12, 4))
+    assert feed["total"] == 1
+
+    # DuckDB query over remote storage works without local files
+    q = rc.query_archive(bu="OB")
+    assert q["total"] == 1
+    assert "gdrive_events_archive" in q["executed_sql"]
+
+    # Clustering writes directly to cloud storage
+    cl = rc.run_clustering(months=3, use_llm_insights=False, reference_date=date(2026, 12, 4))
+    assert cl["total_events"] == 1
+    assert "analytics/clusters_latest.json" in cloud.blobs
+
+    # CRITICAL ASSERTION: ZERO files created under local data/ directory!
+    local_data_files = list(isolated_settings.data_dir.rglob("*")) if isolated_settings.data_dir.exists() else []
+    assert local_data_files == []
+
 
 
 

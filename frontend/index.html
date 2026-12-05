@@ -1311,7 +1311,7 @@
             <span class="strategy-tag">Trust the Future 2026–2028</span>
           </h1>
           <div class="brand-meta">
-            <span><span class="status-dot"></span>本地零数据库双轨引擎</span>
+            <span id="hdr-storage-badge"><span class="status-dot"></span>本地零数据库双轨引擎</span>
             <span>最后刷新: <strong id="hdr-last-refresh" style="color:#F8FAFC">--</strong></span>
             <span id="hdr-provider-badge">检索: -- · 向量: --</span>
           </div>
@@ -2004,8 +2004,19 @@
       const feed = d.active_30d || { events: [], total: 0, active_count: 0, cooling_count: 0 };
       const events = feed.events || [];
       const cfg = d.config_status || {};
+      const stor = d.storage_status || {};
       const groups = d.watchlist_groups || { front_screen: [], expired_sink: [], archived: [] };
       const cluster = d.clusters_summary || {};
+
+      const storBadge = document.getElementById("hdr-storage-badge");
+      if (stor.backend === "gdrive") {
+        const folderLink = stor.web_url
+          ? `<a href="${esc(stor.web_url)}" target="_blank" rel="noopener noreferrer" style="color:#34D399;font-weight:700">☁️ Google Drive 直连归档 (${esc(stor.root_folder_name || "orange-intel-hub-data")}) ↗</a>`
+          : `<span style="color:#34D399;font-weight:700">☁️ Google Drive 直连归档</span>`;
+        storBadge.innerHTML = `<span class="status-dot"></span>${folderLink}`;
+      } else {
+        storBadge.innerHTML = `<span class="status-dot"></span>本地零数据库双轨引擎`;
+      }
 
       document.getElementById("hdr-last-refresh").textContent = formatTime(st.last_run_at || feed.generated_at);
       document.getElementById("hdr-provider-badge").textContent =
