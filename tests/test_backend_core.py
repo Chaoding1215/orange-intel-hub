@@ -1616,7 +1616,10 @@ def test_cloud_configs_cloud_run_auth_409_and_job_runner(
     app = create_app(settings=auth_settings, llm_client=DeterministicStubLLM())
     client = TestClient(app)
 
-    # /healthz bypasses Basic Auth for Cloud Run health probes
+    # /health and /healthz bypass Basic Auth for Cloud Run health probes
+    h = client.get("/health")
+    assert h.status_code == 200
+    assert h.json()["status"] == "ok"
     hz = client.get("/healthz")
     assert hz.status_code == 200
     assert hz.json()["status"] == "ok"

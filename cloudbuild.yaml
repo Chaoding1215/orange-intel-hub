@@ -126,8 +126,8 @@ steps:
           fi
         done
 
-  # 6. Post-deploy health probe (/healthz is exempt from Basic Auth; supports both public and IAM-protected Cloud Run)
-  - id: verify-healthz
+  # 6. Post-deploy health probe (uses /health since Google Frontend reserves /healthz; supports public & IAM Cloud Run)
+  - id: verify-health
     name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
     entrypoint: bash
     args:
@@ -139,26 +139,26 @@ steps:
           exit 0
         fi
         URL=$$(gcloud run services describe "${_SERVICE}" --region="${_REGION}" --format='value(status.url)')
-        echo "==> Probing $${URL}/healthz"
+        echo "==> Probing $${URL}/health"
         for i in 1 2 3 4; do
-          CODE=$$(curl -sS -o /tmp/healthz.out -w '%{http_code}' "$${URL}/healthz" || echo "000")
+          CODE=$$(curl -sS -o /tmp/health.out -w '%{http_code}' "$${URL}/health" || echo "000")
           if [[ "$${CODE}" == "401" || "$${CODE}" == "403" ]]; then
             echo "   Got HTTP $${CODE}; retrying with GCP identity token..."
             TOKEN=$$(gcloud auth print-identity-token --audiences="$${URL}" 2>/dev/null || gcloud auth print-identity-token 2>/dev/null || true)
             if [[ -n "$${TOKEN}" ]]; then
-              CODE=$$(curl -sS -H "Authorization: Bearer $${TOKEN}" -o /tmp/healthz.out -w '%{http_code}' "$${URL}/healthz" || echo "000")
+              CODE=$$(curl -sS -H "Authorization: Bearer $${TOKEN}" -o /tmp/health.out -w '%{http_code}' "$${URL}/health" || echo "000")
             fi
           fi
           if [[ "$${CODE}" == "200" ]]; then
-            echo "==> Healthz OK (HTTP 200):"
-            cat /tmp/healthz.out
+            echo "==> Health OK (HTTP 200):"
+            cat /tmp/health.out
             echo ""
             exit 0
           fi
-          echo "   Attempt $${i}: HTTP $${CODE} — $$(head -c 300 /tmp/healthz.out 2>/dev/null || true)"
+          echo "   Attempt $${i}: HTTP $${CODE} — $$(head -c 300 /tmp/health.out 2>/dev/null || true)"
           sleep 4
         done
-        echo "ERROR: /healthz probe failed after retries (last HTTP $${CODE})" >&2
+        echo "ERROR: /health probe failed after retries (last HTTP $${CODE})" >&2
         exit 1
 
 options:

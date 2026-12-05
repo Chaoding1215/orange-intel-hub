@@ -602,7 +602,7 @@ def create_app(
 
         @app.middleware("http")
         async def basic_auth_middleware(request: Request, call_next: Any) -> Response:
-            if request.url.path in ("/healthz", "/readyz"):
+            if request.url.path in ("/health", "/healthz", "/readyz"):
                 return await call_next(request)
             auth_header = request.headers.get("Authorization") or ""
             if auth_header.startswith("Basic "):
@@ -628,6 +628,7 @@ def create_app(
             content={"detail": {"message": str(exc), "holder": exc.holder}},
         )
 
+    @app.get("/health")
     @app.get("/healthz")
     def healthz() -> dict[str, Any]:
         return {

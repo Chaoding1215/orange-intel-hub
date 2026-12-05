@@ -1,7 +1,7 @@
 # Orange Group 全球新闻情报看板 · Google Cloud Run 一体化部署指南
 
 本架构使用**同一份精简 Linux 容器镜像**同时驱动：
-1. **Cloud Run Service (`orange-intel-hub`)**：承载 FastAPI REST API 与单文件前端情报看板（监听 `$PORT`，内置 `/healthz` 健康探针与可选 HTTP Basic Auth 访问保护，无流量时自动缩容至 0 实例省钱）。
+1. **Cloud Run Service (`orange-intel-hub`)**：承载 FastAPI REST API 与单文件前端情报看板（监听 `$PORT`，内置 `/health` 健康探针与可选 HTTP Basic Auth 访问保护，无流量时自动缩容至 0 实例省钱）。
 2. **Cloud Run Job 1 (`orange-intel-daily-job`)**：每日 07:30 由 Cloud Scheduler 触发，执行全量早报采集、中文研判、多源综合与 7 天自动归档。
 3. **Cloud Run Job 2 (`orange-intel-monthly-cluster-job`)**：每月 1 日 09:00 由 Cloud Scheduler 触发，执行近 3 个月归档二次聚类（UMAP + HDBSCAN + 跨板块演进洞察）。
 4. **Google Drive API v3 纯 Python SDK 直连**：通过 GCP Secret Manager 注入 OAuth2 Refresh Token（兼容本地 `token.json` 格式），**零本地磁盘依赖**，归档事件、`watchlist.json` 与 `dimensions.json` 全部持久化于 Google Drive 根目录 `orange-intel-hub-data`（`1-Qf4RhHtfGlIeHD-iw5gAuG2fQWGZ6qF`）。
@@ -63,7 +63,7 @@ chmod +x deploy/deploy_cloud_run.sh
 ```bash
 # 1. 验证前端服务与 Drive API v3 SDK 状态
 SERVICE_URL=$(gcloud run services describe orange-intel-hub --region="$REGION" --format='value(status.url)')
-curl -fsS "${SERVICE_URL}/healthz"
+curl -fsS "${SERVICE_URL}/health"
 
 # 2. 执行一次只读健康检查 Job，确认无头容器可直连 Google Drive 读写配置与归档
 gcloud run jobs execute orange-intel-daily-job \
@@ -96,7 +96,7 @@ gcloud auth login
 
 ## 自动 CI/CD 管道（Cloud Build Trigger + 镜像自动清理）
 
-后续代码合并至 `main` 后，可全自动完成：**拉取 `:latest` 层缓存构建（默认免费额度机型） → 运行 `pytest` 测试门禁 → 推送 `:$SHORT_SHA` 不可变镜像 → 滚动更新 Cloud Run Service → 同步更新 2 个 Jobs → `/healthz` 健康验收**，同时 Artifact Registry 自动仅保留最近 **2 个镜像** 控制存储费用。
+后续代码合并至 `main` 后，可全自动完成：**拉取 `:latest` 层缓存构建（默认免费额度机型） → 运行 `pytest` 测试门禁 → 推送 `:$SHORT_SHA` 不可变镜像 → 滚动更新 Cloud Run Service → 同步更新 2 个 Jobs → `/health` 健康验收**，同时 Artifact Registry 自动仅保留最近 **2 个镜像** 控制存储费用。
 
 ### 一次性配置（在 Google Cloud Shell 执行，约 2 分钟）
 
