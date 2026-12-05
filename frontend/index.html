@@ -51,6 +51,7 @@
 
       --font-sans: "Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
       --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+      --sticky-sidebar-top: 204px;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -78,6 +79,68 @@
       top: 0;
       z-index: 40;
       box-shadow: 0 4px 20px rgba(0, 0, 0, 0.24);
+      transition: box-shadow 0.2s ease;
+    }
+
+    .command-header.scrolled-compact .command-top-row {
+      padding: 8px 24px;
+    }
+    .command-header.scrolled-compact .brand-meta {
+      display: none;
+    }
+    .command-header.scrolled-compact .command-subbar,
+    .command-header.scrolled-compact .marquee-strip {
+      display: none;
+    }
+    .compact-kpi-inline {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      margin-left: 8px;
+    }
+    .command-header.scrolled-compact .compact-kpi-inline {
+      display: inline-flex;
+    }
+    .compact-kpi-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #E2E8F0;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .compact-kpi-pill:hover {
+      background: rgba(255, 121, 0, 0.2);
+      border-color: var(--orange);
+      color: #FFFFFF;
+    }
+    .compact-kpi-pill.warn {
+      background: rgba(220, 38, 38, 0.22);
+      border-color: rgba(248, 113, 113, 0.4);
+      color: #FECACA;
+    }
+    .header-collapse-btn {
+      display: none;
+      padding: 4px 9px;
+      font-size: 11px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.09);
+      color: #CBD5E1;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      cursor: pointer;
+    }
+    .header-collapse-btn:hover { background: rgba(255, 255, 255, 0.18); color: #FFFFFF; }
+    .command-header.scrolled-compact .header-collapse-btn,
+    .command-header.manual-expanded .header-collapse-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
     }
 
     .command-top-row {
@@ -457,6 +520,354 @@
     /* STRICT HORIZONTAL SLIDING VIEWPORT:
        Left Front Zone = min-width: 100% (fills entire initial viewport)
        Right Expired Sink Zone = physically outside initial viewport behind orange dashed divider */
+    .watchlist-panel.collapsed .watchlist-viewport {
+      display: none;
+    }
+    .watchlist-panel.collapsed .watchlist-header {
+      border-bottom: none;
+    }
+    .collapse-toggle-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: #FFFFFF;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .collapse-toggle-btn:hover { background: var(--bg-subtle); color: var(--text-primary); border-color: #94A3B8; }
+
+    /* ======================== ANALYTICS & TOP SOURCES STRIP ======================== */
+    .analytics-strip {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-xs);
+      margin-bottom: 14px;
+      overflow: hidden;
+    }
+    .analytics-strip-head {
+      padding: 9px 16px;
+      border-bottom: 1px solid var(--border);
+      background: linear-gradient(90deg, #FFFFFF 0%, #F8FAFC 100%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .analytics-strip.collapsed .analytics-strip-body { display: none; }
+    .analytics-strip.collapsed .analytics-strip-head { border-bottom: none; }
+    .analytics-strip-body {
+      padding: 12px 16px;
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 16px;
+      align-items: stretch;
+    }
+    .analytics-pane {
+      background: #FAFCFF;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-width: 0;
+    }
+    .analytics-pane-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--text-primary);
+    }
+    .trend-svg-wrap {
+      position: relative;
+      width: 100%;
+      height: 104px;
+    }
+    .trend-bar-group { cursor: pointer; }
+    .trend-bar-group:hover .trend-bar-bg { fill: rgba(255, 121, 0, 0.08); }
+    .trend-bar-group.active-day .trend-bar-bg { fill: rgba(255, 121, 0, 0.16); stroke: var(--orange); stroke-width: 1; }
+    .top-sources-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      max-height: 104px;
+      overflow-y: auto;
+      align-content: flex-start;
+    }
+    .top-source-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: all 0.14s ease;
+      max-width: 240px;
+    }
+    .top-source-chip:hover { border-color: var(--orange); background: var(--orange-soft); color: #9A3412; }
+    .top-source-chip.active { background: var(--bg-dark); color: #FFFFFF; border-color: var(--bg-dark); }
+    .top-source-chip .src-name-trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .top-source-chip .src-cnt {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: #F1F5F9;
+      color: #475569;
+    }
+    .top-source-chip.active .src-cnt { background: var(--orange); color: #FFFFFF; }
+
+    /* ======================== ACTIVE FILTER CHIPS & SEGMENTED CONTROLS ======================== */
+    .active-filter-bar {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding: 8px 12px;
+      margin-bottom: 10px;
+      background: #FFFBF7;
+      border: 1px solid var(--orange-border);
+      border-radius: var(--radius-md);
+      font-size: 11.5px;
+    }
+    .active-filter-bar.visible { display: flex; }
+    .filter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #FFFFFF;
+      border: 1px solid var(--orange-border);
+      color: #9A3412;
+      font-weight: 700;
+      font-size: 11.5px;
+    }
+    .filter-chip button {
+      border: none;
+      background: transparent;
+      color: #C2410C;
+      cursor: pointer;
+      font-weight: 800;
+      font-size: 13px;
+      line-height: 1;
+      padding: 0 1px;
+    }
+    .filter-chip button:hover { color: #7C2D12; }
+
+    .seg-control {
+      display: inline-flex;
+      background: #E2E8F0;
+      padding: 2px;
+      border-radius: 7px;
+      gap: 2px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 4px 10px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .seg-btn:hover { color: var(--text-primary); }
+    .seg-btn.active {
+      background: #FFFFFF;
+      color: var(--text-primary);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+    }
+
+    .quick-toggle-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .quick-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: #FFFFFF;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .quick-pill:hover { border-color: var(--orange); color: var(--text-primary); }
+    .quick-pill.active {
+      background: var(--orange-soft);
+      border-color: var(--orange);
+      color: #C2410C;
+      font-weight: 700;
+    }
+
+    .badge-clickable, .kw-chip.clickable {
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .badge-clickable:hover { outline: 1.5px solid var(--orange); filter: brightness(0.97); }
+    .kw-chip.clickable:hover { background: var(--orange-soft); color: #9A3412; border-color: var(--orange-border); }
+
+    mark.hl-mark {
+      background: #FEF08A;
+      color: #713F12;
+      padding: 0 2px;
+      border-radius: 3px;
+      font-weight: 700;
+    }
+
+    /* Compact Card, Day Group Divider & Personal Marks */
+    .day-group-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 12px;
+      background: linear-gradient(90deg, #E2E8F0 0%, #F1F5F9 100%);
+      border-left: 3.5px solid var(--orange);
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--text-primary);
+      margin-top: 6px;
+    }
+    .day-group-header:first-child { margin-top: 0; }
+    .event-card.is-read-card { background: #FCFDFF; }
+    .event-card.is-read-card .event-title { color: #475569; }
+    .event-card.is-starred-card { box-shadow: 0 0 0 1px #FCD34D, var(--shadow-xs); }
+    .event-card.compact-card { padding: 11px 15px; }
+    .event-card.compact-card .compact-details { display: none; }
+    .event-card.compact-card.expanded .compact-details { display: block; margin-top: 8px; }
+    .compact-lead {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .event-card.compact-card.expanded .compact-lead { display: none; }
+    .event-select-cb {
+      accent-color: var(--orange);
+      width: 15px;
+      height: 15px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .btn-star {
+      border: 1px solid var(--border);
+      background: #FFFFFF;
+      color: #94A3B8;
+      border-radius: 5px;
+      padding: 2px 7px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .btn-star:hover { border-color: #F59E0B; color: #D97706; background: #FFFBEB; }
+    .btn-star.starred { border-color: #F59E0B; background: #FFFBEB; color: #D97706; font-weight: 700; }
+    .btn-read-toggle {
+      border: 1px solid var(--border);
+      background: #FFFFFF;
+      color: var(--text-muted);
+      border-radius: 5px;
+      padding: 2px 7px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-read-toggle:hover { border-color: #94A3B8; color: var(--text-primary); }
+    .btn-read-toggle.is-read { background: #ECFDF5; border-color: #A7F3D0; color: #059669; }
+
+    /* Rich Markdown Reader inside Audit Drawer */
+    .md-reader {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--text-primary);
+      max-height: 58vh;
+      overflow-y: auto;
+    }
+    .md-reader h1 { font-size: 16.5px; font-weight: 800; margin: 0 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+    .md-reader h2 { font-size: 13.5px; font-weight: 800; color: #9A3412; margin: 14px 0 6px; }
+    .md-reader h3 { font-size: 13px; font-weight: 700; margin: 10px 0 4px; }
+    .md-reader p { margin: 6px 0; color: #334155; }
+    .md-reader ul { padding-left: 18px; margin: 6px 0; }
+    .md-reader li { margin: 3px 0; color: #334155; }
+    .md-reader blockquote {
+      margin: 8px 0;
+      padding: 8px 12px;
+      background: #FFFBF7;
+      border-left: 3px solid var(--orange);
+      border-radius: 0 6px 6px 0;
+      color: #475569;
+      font-size: 12.5px;
+    }
+    .md-reader code {
+      background: #F1F5F9;
+      color: #0F172A;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+    .md-reader table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 11.5px; }
+    .md-reader th, .md-reader td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; }
+    .md-reader th { background: #F8FAFC; font-weight: 700; }
+    .md-yaml-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px 12px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      background: #F8FAFC;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 11.5px;
+    }
+    .md-yaml-kv { display: flex; gap: 6px; min-width: 0; }
+    .md-yaml-k { color: var(--text-muted); font-family: var(--font-mono); font-size: 11px; flex-shrink: 0; }
+    .md-yaml-v { color: var(--text-primary); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .entity-bar-row.clickable { cursor: pointer; padding: 3px 5px; border-radius: 5px; transition: background 0.14s ease; }
+    .entity-bar-row.clickable:hover { background: var(--orange-soft); }
+    .kbd-hint {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      background: #F1F5F9;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 5px;
+    }
+
     .watchlist-viewport {
       display: flex;
       flex-direction: row;
@@ -662,8 +1073,11 @@
       border-radius: var(--radius-lg);
       padding: 14px;
       position: sticky;
-      top: 158px;
+      top: var(--sticky-sidebar-top);
+      max-height: calc(100vh - var(--sticky-sidebar-top) - 16px);
+      overflow-y: auto;
       box-shadow: var(--shadow-xs);
+      transition: top 0.18s ease;
     }
 
     .filter-group { margin-bottom: 14px; }
@@ -1292,16 +1706,17 @@
 
     @media (max-width: 1120px) {
       .command-subbar { grid-template-columns: repeat(2, 1fr); }
-      .live-grid, .cluster-main-grid, .cluster-bottom-grid { grid-template-columns: 1fr; }
-      .filter-sidebar { position: static; }
+      .live-grid, .cluster-main-grid, .cluster-bottom-grid, .analytics-strip-body { grid-template-columns: 1fr; }
+      .filter-sidebar { position: static; max-height: none; }
       .archive-filters-grid { grid-template-columns: repeat(2, 1fr); }
       .archive-search-row { grid-template-columns: 1fr; }
+      .compact-kpi-inline { display: none !important; }
     }
   </style>
 </head>
 <body>
   <!-- ======================== TOP COMMAND BAR ======================== -->
-  <header class="command-header">
+  <header class="command-header" id="command-header">
     <div class="command-top-row">
       <div class="brand-cluster">
         <div class="orange-square">orange</div>
@@ -1309,6 +1724,11 @@
           <h1>
             Orange Group 全球新闻情报指挥台
             <span class="strategy-tag">Trust the Future 2026–2028</span>
+            <span class="compact-kpi-inline">
+              <span class="compact-kpi-pill" onclick="applyKpiFilter('all')" title="30日活跃总量">📊 <span id="ckpi-total">0</span></span>
+              <span class="compact-kpi-pill warn" onclick="applyKpiFilter('high')" title="高优战略预警 ★4-5">⚡ <span id="ckpi-high">0</span></span>
+              <span class="compact-kpi-pill" onclick="applyKpiFilter('watchlist')" title="持续关注热点">🎯 <span id="ckpi-wl">0</span></span>
+            </span>
           </h1>
           <div class="brand-meta">
             <span id="hdr-storage-badge"><span class="status-dot"></span>本地零数据库双轨引擎</span>
@@ -1319,7 +1739,8 @@
       </div>
 
       <div class="command-actions">
-        <button id="btn-refresh" class="btn btn-orange" onclick="triggerRefresh()">🔄 刷新看板 &amp; 重点检索</button>
+        <button id="btn-header-toggle" class="header-collapse-btn" onclick="toggleHeaderManualExpand()" title="展开或收起顶部 KPI 与预警条">▾ 展开顶栏</button>
+        <button id="btn-refresh" class="btn btn-orange" onclick="triggerRefresh()" title="按当前选中板块优先检索热点并增量采集">🔄 刷新全部板块 &amp; 热点</button>
         <button id="btn-open-watchlist" class="btn btn-dark-ghost" onclick="openWatchlistModal()">+ 设置关注热点</button>
         <button id="btn-open-dimension" class="btn btn-dark-ghost" onclick="openDimensionModal()">+ 自定义维度</button>
         <button id="btn-open-private" class="btn btn-dark-ghost" onclick="openPrivateModal()">📤 上传私有信源</button>
@@ -1381,9 +1802,15 @@
         <button class="view-tab" data-view="archive" onclick="switchView('archive')">🗄️ 历史归档回调</button>
         <button class="view-tab" data-view="cluster" onclick="switchView('cluster')">🧬 二次聚类分析</button>
       </div>
-      <div class="refresh-progress-bar" id="refresh-progress">
-        <span class="spinner"></span>
-        <span id="refresh-progress-text">正在执行热点优先检索与 5 大板块增量采集...</span>
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font-size:11px;color:var(--text-muted);display:inline-flex;align-items:center;gap:5px" title="键盘快捷键">
+          <span class="kbd-hint">/</span> 快速检索
+          <span class="kbd-hint">Esc</span> 关闭弹窗
+        </span>
+        <div class="refresh-progress-bar" id="refresh-progress">
+          <span class="spinner"></span>
+          <span id="refresh-progress-text">正在执行热点优先检索与 5 大板块增量采集...</span>
+        </div>
       </div>
     </div>
   </nav>
@@ -1407,6 +1834,7 @@
             <button class="sink-jump-badge" id="btn-scroll-sink" onclick="scrollWatchlistTo('sink')">
               末端到期沉底: <span id="wl-sink-count">0</span> 项 →
             </button>
+            <button class="collapse-toggle-btn" id="btn-toggle-watchlist" onclick="toggleWatchlistCollapse()">▴ 收起专区</button>
           </div>
         </div>
 
@@ -1425,6 +1853,41 @@
         </div>
       </div>
 
+      <!-- Collapsible 30-Day Trend & High-Value Sources Strip -->
+      <div class="analytics-strip" id="analytics-strip">
+        <div class="analytics-strip-head">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <strong style="font-size:13px">📈 30日态势节奏 &amp; 高价值信源矩阵</strong>
+            <span class="badge badge-dim" id="src-summary-total">总信源: 0</span>
+            <span class="badge badge-private" id="src-summary-multi">多卡共引: 0</span>
+            <span class="badge" id="src-summary-pdf" style="background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA">PDF 报告: 0</span>
+          </div>
+          <button class="collapse-toggle-btn" id="btn-toggle-analytics" onclick="toggleAnalyticsCollapse()">▴ 收起态势条</button>
+        </div>
+        <div class="analytics-strip-body">
+          <div class="analytics-pane">
+            <div class="analytics-pane-title">
+              <span>近 30 天按日发布趋势 <span style="font-weight:500;color:var(--text-muted)">（点击柱条直筛当天）</span></span>
+              <span style="font-size:10.5px;color:var(--text-muted)">
+                <span style="color:var(--orange)">■</span> ★4–5 高优 &nbsp;
+                <span style="color:#64748B">■</span> 常规
+              </span>
+            </div>
+            <div class="trend-svg-wrap" id="trend-svg-wrap">
+              <svg id="trend-svg" viewBox="0 0 560 104" style="width:100%;height:104px;display:block"></svg>
+              <div class="svg-tooltip" id="trend-tooltip"></div>
+            </div>
+          </div>
+          <div class="analytics-pane">
+            <div class="analytics-pane-title">
+              <span>高价值权威信源 Top 榜 <span style="font-weight:500;color:var(--text-muted)">（点击筛选关联事件）</span></span>
+              <span id="active-source-hint" style="font-size:10.5px;color:var(--orange-dark)"></span>
+            </div>
+            <div class="top-sources-list" id="top-sources-list"></div>
+          </div>
+        </div>
+      </div>
+
       <!-- 6 Business Unit Tabs -->
       <div class="bu-tabs-bar" id="bu-tabs-bar"></div>
 
@@ -1436,7 +1899,28 @@
               <span>快速关键词检索</span>
               <button class="btn btn-xs btn-outline" onclick="resetLiveFilters()">重置</button>
             </div>
-            <input type="text" id="live-keyword" class="input" placeholder="输入标题 / 实体 / 引句..." oninput="renderLiveFeed()" />
+            <input type="text" id="live-keyword" class="input" placeholder="输入标题 / 实体 / 引句...（按 / 聚焦）" oninput="renderLiveFeed()" />
+          </div>
+
+          <div class="filter-group">
+            <div class="filter-label">快捷过滤开关</div>
+            <div class="quick-toggle-row">
+              <button type="button" class="quick-pill" id="toggle-multi-source" onclick="toggleQuickFilter('multi')">🔗 仅多源交叉</button>
+              <button type="button" class="quick-pill" id="toggle-pdf-only" onclick="toggleQuickFilter('pdf')">📄 仅 PDF</button>
+            </div>
+          </div>
+
+          <div class="filter-group">
+            <div class="filter-label">
+              <span>个人阅读标记</span>
+              <button class="btn btn-xs btn-outline" onclick="markAllFilteredRead()" title="将当前列表全部标记为已读">全标已读</button>
+            </div>
+            <select id="live-read-state" class="select" onchange="renderLiveFeed()">
+              <option value="ALL">全部动态</option>
+              <option value="UNREAD">● 仅看未读</option>
+              <option value="STARRED">⭐ 仅看重点收藏</option>
+              <option value="READ">✓ 仅看已读</option>
+            </select>
           </div>
 
           <div class="filter-group">
@@ -1494,12 +1978,27 @@
         </aside>
 
         <div>
+          <div class="active-filter-bar" id="active-filter-bar"></div>
           <div class="feed-toolbar">
-            <div style="font-size:13px;color:var(--text-secondary)">
-              当前匹配 <strong id="live-result-count" style="color:var(--text-primary)">0</strong> 条情报
-              <span id="live-filter-hint" style="margin-left:8px;font-size:11.5px;color:var(--text-muted)"></span>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--text-secondary)">
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:600;font-size:12px">
+                <input type="checkbox" id="live-select-all" class="event-select-cb" onchange="toggleLiveSelectAll(this.checked)" />
+                全选
+              </label>
+              <span>
+                匹配 <strong id="live-result-count" style="color:var(--text-primary)">0</strong> 条
+                <span id="live-unread-hint" style="margin-left:5px;font-size:11.5px;color:var(--text-muted)"></span>
+              </span>
+              <button class="btn btn-xs btn-orange" id="btn-live-export-brief" onclick="exportLiveSelectedBrief()" style="display:none">
+                📑 导出已选简报 (<span id="live-selected-count">0</span>)
+              </button>
             </div>
-            <div style="display:flex;align-items:center;gap:8px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <div class="seg-control" id="card-mode-switch" role="group" aria-label="视图密度切换">
+                <button type="button" class="seg-btn active" data-mode="full" onclick="setCardMode('full')">完整研判</button>
+                <button type="button" class="seg-btn" data-mode="compact" onclick="setCardMode('compact')">紧凑扫读</button>
+                <button type="button" class="seg-btn" data-mode="by_day" onclick="setCardMode('by_day')">按日分组</button>
+              </div>
               <select id="live-sort" class="select" style="width:auto" onchange="renderLiveFeed()">
                 <option value="date_desc">按发布时间降序</option>
                 <option value="imp_desc">按重要度星级降序</option>
@@ -1517,7 +2016,7 @@
       <div class="archive-query-card">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px">
           <h2 style="font-size:15px;font-weight:800">🗄️ DuckDB 历史全量归档 + 语义向量混合回调</h2>
-          <span style="font-size:11.5px;color:var(--text-muted)">直查 <code>data/archive/*/*/events.jsonl</code> 与 <code>embeddings.parquet</code></span>
+          <span id="arch-storage-hint" style="font-size:11.5px;color:var(--text-muted)">直查 <code>data/archive/*/*/events.jsonl</code> 与 <code>embeddings.parquet</code></span>
         </div>
 
         <div class="archive-filters-grid">
@@ -1568,12 +2067,12 @@
 
         <div class="archive-search-row">
           <div>
-            <div class="filter-label">SQL 关键词过滤</div>
-            <input type="text" id="arch-keyword" class="input" placeholder="如：Orange España、铜缆退网、Mistral..." />
+            <div class="filter-label">SQL 关键词过滤（回车直查）</div>
+            <input type="text" id="arch-keyword" class="input" placeholder="如：Orange España、铜缆退网、Mistral..." onkeydown="if(event.key==='Enter') runArchiveQuery()" />
           </div>
           <div>
-            <div class="filter-label">语义向量重排查询（可选，结合 Parquet 余弦相似度）</div>
-            <input type="text" id="arch-semantic" class="input" placeholder="如：欧洲主权云政企合规进展 / 非洲卫星回传合作..." />
+            <div class="filter-label">语义向量重排查询（可选，回车直查）</div>
+            <input type="text" id="arch-semantic" class="input" placeholder="如：欧洲主权云政企合规进展 / 非洲卫星回传合作..." onkeydown="if(event.key==='Enter') runArchiveQuery()" />
           </div>
           <button id="btn-run-archive-query" class="btn btn-primary" onclick="runArchiveQuery()">🔍 执行 DuckDB 混合回调</button>
         </div>
@@ -1641,8 +2140,17 @@
         <div class="panel-card">
           <h3>
             <span>UMAP 2D 语义交互气泡图</span>
-            <span style="font-size:11px;font-weight:500;color:var(--text-muted)">点击专题气泡联动右侧演进时间轴</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:500">
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--text-secondary);cursor:pointer">
+                <input type="checkbox" id="cluster-hide-noise" style="accent-color:var(--orange)" onchange="toggleHideClusterNoise(this.checked)" />
+                隐藏噪点(-1)
+              </label>
+              <button class="btn btn-xs btn-outline" onclick="zoomUmap(1.25)" title="放大">+</button>
+              <button class="btn btn-xs btn-outline" onclick="zoomUmap(0.8)" title="缩小">−</button>
+              <button class="btn btn-xs btn-outline" onclick="resetUmapZoom()" title="重置缩放">重置</button>
+            </div>
           </h3>
+          <div style="font-size:11px;color:var(--text-muted);margin:-4px 0 8px">单击选中专题簇 · 双击气泡（或再次点击已选簇气泡）直开事件审计抽屉</div>
           <div class="umap-svg-wrap" id="umap-svg-wrap">
             <svg id="umap-svg" viewBox="0 0 640 390" style="width:100%;height:390px;display:block"></svg>
             <div class="svg-tooltip" id="umap-tooltip"></div>
@@ -1653,7 +2161,11 @@
         <div class="panel-card" id="cluster-detail-panel">
           <h3>
             <span id="cluster-detail-title">专题簇跨板块演进时间轴</span>
-            <span class="badge badge-dim" id="cluster-detail-size">请选择左侧专题簇</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="badge badge-dim" id="cluster-detail-size">请选择左侧专题簇</span>
+              <button class="btn btn-xs btn-orange" id="btn-cluster-export" onclick="exportCurrentClusterBrief()" style="display:none">📑 导出本专题简报</button>
+              <button class="btn btn-xs btn-outline" id="btn-cluster-track" onclick="trackCurrentCluster()" style="display:none">📌 追踪本专题</button>
+            </div>
           </h3>
           <div id="cluster-detail-body">
             <div class="empty-state" style="padding:28px 16px">点击左侧气泡图或专题标签查看演进洞察与下月跟踪指标。</div>
@@ -1880,25 +2392,76 @@
 
   <script>
     // =========================================================================
-    // Global Application State
+    // Global Application State & Persistent Preferences
     // =========================================================================
+    const PREFS_KEY = "orange_intel_prefs_v1";
+
+    function loadPrefs() {
+      try {
+        const raw = localStorage.getItem(PREFS_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+
+    const INITIAL_PREFS = loadPrefs();
+
     const APP = {
       dashboard: null,
       activeView: "live",
       selectedBU: "ALL",
       selectedWatchlistId: null,
       selectedDims: new Set(),
+      selectedDate: null,
+      selectedSourceKey: null,
+      selectedSourceLabel: "",
+      onlyMultiSource: false,
+      onlyPdf: false,
+      cardMode: INITIAL_PREFS.cardMode || "full", // full | compact | by_day
+      expandedCompactIds: new Set(),
+      liveSelectedIds: new Set(),
+      lastFilteredEvents: [],
+      starredIds: new Set(Array.isArray(INITIAL_PREFS.starredIds) ? INITIAL_PREFS.starredIds : []),
+      readIds: new Set(Array.isArray(INITIAL_PREFS.readIds) ? INITIAL_PREFS.readIds : []),
+      watchlistCollapsed: Boolean(INITIAL_PREFS.watchlistCollapsed),
+      analyticsCollapsed: Boolean(INITIAL_PREFS.analyticsCollapsed),
+      headerManualExpanded: false,
       archiveResults: [],
-      archiveMode: "timeline",
+      archiveMode: INITIAL_PREFS.archiveMode || "timeline",
       archiveSelectedIds: new Set(),
       selectedClusterId: null,
+      hideClusterNoise: Boolean(INITIAL_PREFS.hideClusterNoise),
+      umapZoom: 1,
       pendingArchiveWlId: null,
       lastDimAnalysis: null,
       privateFile: null,
       privateInspectedItems: [],
       drawerCurrentCode: "",
+      drawerActiveTab: "rich",
       currentBrief: { title: "orange-brief", markdown: "" },
     };
+
+    function savePrefs() {
+      try {
+        localStorage.setItem(
+          PREFS_KEY,
+          JSON.stringify({
+            cardMode: APP.cardMode,
+            watchlistCollapsed: APP.watchlistCollapsed,
+            analyticsCollapsed: APP.analyticsCollapsed,
+            archiveMode: APP.archiveMode,
+            hideClusterNoise: APP.hideClusterNoise,
+            starredIds: [...APP.starredIds].slice(-300),
+            readIds: [...APP.readIds].slice(-500),
+          })
+        );
+      } catch {
+        // ignore storage quota / private mode errors
+      }
+    }
 
     const BU_ORDER = ["ALL", "GROUP", "FRANCE", "EUROPE", "OMEA", "OB"];
     const BU_LABELS = {
@@ -1928,6 +2491,128 @@
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#39;");
+    }
+
+    function jsArg(str) {
+      return esc(JSON.stringify(String(str ?? "")));
+    }
+
+    function escapeRegex(s) {
+      return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    function highlightText(raw, kw) {
+      const text = String(raw ?? "");
+      const q = String(kw ?? "").trim();
+      if (!q) return esc(text);
+      const re = new RegExp(`(${escapeRegex(q)})`, "gi");
+      return text
+        .split(re)
+        .map((part, idx) => (idx % 2 === 1 ? `<mark class="hl-mark">${esc(part)}</mark>` : esc(part)))
+        .join("");
+    }
+
+    function isGDriveBackend() {
+      return Boolean(APP.dashboard && APP.dashboard.storage_status && APP.dashboard.storage_status.backend === "gdrive");
+    }
+
+    // =========================================================================
+    // Header Auto-Collapse, Panel Folding & Refresh Scope Sync
+    // =========================================================================
+    function syncStickySidebarTop() {
+      const hdr = document.getElementById("command-header");
+      if (!hdr) return;
+      const topVal = Math.max(60, hdr.offsetHeight + 12);
+      document.documentElement.style.setProperty("--sticky-sidebar-top", `${topVal}px`);
+    }
+
+    function updateHeaderCollapseState() {
+      const hdr = document.getElementById("command-header");
+      const btn = document.getElementById("btn-header-toggle");
+      if (!hdr) return;
+      const y = window.scrollY || document.documentElement.scrollTop || 0;
+      const isCompact = hdr.classList.contains("scrolled-compact");
+      if (y < 60) {
+        APP.headerManualExpanded = false;
+        hdr.classList.remove("scrolled-compact", "manual-expanded");
+      } else if (APP.headerManualExpanded) {
+        hdr.classList.remove("scrolled-compact");
+        hdr.classList.add("manual-expanded");
+        if (btn) btn.textContent = "▴ 收起顶栏";
+      } else if (!isCompact && y > 140) {
+        hdr.classList.add("scrolled-compact");
+        hdr.classList.remove("manual-expanded");
+        if (btn) btn.textContent = "▾ 展开顶栏";
+      }
+      syncStickySidebarTop();
+    }
+
+    function toggleHeaderManualExpand() {
+      const hdr = document.getElementById("command-header");
+      const btn = document.getElementById("btn-header-toggle");
+      if (hdr.classList.contains("scrolled-compact")) {
+        APP.headerManualExpanded = true;
+        hdr.classList.remove("scrolled-compact");
+        hdr.classList.add("manual-expanded");
+        if (btn) btn.textContent = "▴ 收起顶栏";
+      } else {
+        APP.headerManualExpanded = false;
+        hdr.classList.add("scrolled-compact");
+        hdr.classList.remove("manual-expanded");
+        if (btn) btn.textContent = "▾ 展开顶栏";
+      }
+      syncStickySidebarTop();
+    }
+
+    window.addEventListener("scroll", updateHeaderCollapseState, { passive: true });
+    window.addEventListener("resize", syncStickySidebarTop, { passive: true });
+
+    function toggleWatchlistCollapse(forceCollapsed = null) {
+      APP.watchlistCollapsed = forceCollapsed !== null ? Boolean(forceCollapsed) : !APP.watchlistCollapsed;
+      const panel = document.getElementById("watchlist-panel");
+      const btn = document.getElementById("btn-toggle-watchlist");
+      panel.classList.toggle("collapsed", APP.watchlistCollapsed);
+      if (btn) btn.textContent = APP.watchlistCollapsed ? "▾ 展开专区" : "▴ 收起专区";
+      savePrefs();
+    }
+
+    function toggleAnalyticsCollapse(forceCollapsed = null) {
+      APP.analyticsCollapsed = forceCollapsed !== null ? Boolean(forceCollapsed) : !APP.analyticsCollapsed;
+      const panel = document.getElementById("analytics-strip");
+      const btn = document.getElementById("btn-toggle-analytics");
+      panel.classList.toggle("collapsed", APP.analyticsCollapsed);
+      if (btn) btn.textContent = APP.analyticsCollapsed ? "▾ 展开态势条" : "▴ 收起态势条";
+      savePrefs();
+    }
+
+    function updateRefreshButtonLabel() {
+      const btn = document.getElementById("btn-refresh");
+      if (!btn || btn.disabled) return;
+      if (APP.selectedBU === "ALL") {
+        btn.textContent = "🔄 刷新全部板块 & 热点";
+        btn.title = "优先检索关注热点，并增量采集全集团 5 大板块";
+      } else {
+        btn.textContent = `🔄 仅刷新 ${APP.selectedBU} & 热点`;
+        btn.title = `当前已选 ${APP.selectedBU} (${BU_LABELS[APP.selectedBU] || APP.selectedBU})，点击将优先检索热点并刷新该板块；切回「全部板块」可全量刷新`;
+      }
+    }
+
+    function applyPrefsToUI() {
+      toggleWatchlistCollapse(APP.watchlistCollapsed);
+      toggleAnalyticsCollapse(APP.analyticsCollapsed);
+      document.querySelectorAll("#card-mode-switch .seg-btn").forEach(b => {
+        b.classList.toggle("active", b.dataset.mode === APP.cardMode);
+      });
+      const noiseCb = document.getElementById("cluster-hide-noise");
+      if (noiseCb) noiseCb.checked = APP.hideClusterNoise;
+      const tBtn = document.getElementById("btn-arch-mode-timeline");
+      const tblBtn = document.getElementById("btn-arch-mode-table");
+      if (tBtn && tblBtn) {
+        tBtn.className = APP.archiveMode === "timeline" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+        tblBtn.className = APP.archiveMode === "table" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+      }
+      updateRefreshButtonLabel();
+      syncStickySidebarTop();
     }
 
     function showToast(msg, type = "info") {
@@ -1988,11 +2673,13 @@
         renderHeaderAndKpis();
         renderMarquee();
         renderWatchlistPanel();
+        renderAnalyticsStrip();
         renderBuTabs();
         renderDimensionFilters();
         renderLiveFeed();
         renderArchivedWatchlist();
         renderClusterView();
+        syncStickySidebarTop();
       } catch (err) {
         showToast(`加载看板数据失败: ${err.message}`, "error");
       }
@@ -2009,13 +2696,20 @@
       const cluster = d.clusters_summary || {};
 
       const storBadge = document.getElementById("hdr-storage-badge");
+      const archStorHint = document.getElementById("arch-storage-hint");
       if (stor.backend === "gdrive") {
         const folderLink = stor.web_url
           ? `<a href="${esc(stor.web_url)}" target="_blank" rel="noopener noreferrer" style="color:#34D399;font-weight:700">☁️ Google Drive 直连归档 (${esc(stor.root_folder_name || "orange-intel-hub-data")}) ↗</a>`
           : `<span style="color:#34D399;font-weight:700">☁️ Google Drive 直连归档</span>`;
         storBadge.innerHTML = `<span class="status-dot"></span>${folderLink}`;
+        if (archStorHint) {
+          archStorHint.innerHTML = `☁️ 直连 Google Drive 云端 <code>${esc(stor.root_folder_name || "orange-intel-hub-data")}/archive/*/*/events.jsonl</code> 与 <code>embeddings.parquet</code>`;
+        }
       } else {
         storBadge.innerHTML = `<span class="status-dot"></span>本地零数据库双轨引擎`;
+        if (archStorHint) {
+          archStorHint.innerHTML = `直查 <code>data/archive/*/*/events.jsonl</code> 与 <code>embeddings.parquet</code>`;
+        }
       }
 
       document.getElementById("hdr-last-refresh").textContent = formatTime(st.last_run_at || feed.generated_at);
@@ -2024,15 +2718,23 @@
 
       const highCount = events.filter(e => Number(e.importance || 0) >= 4).length;
       const privCount = events.filter(e => e.source_channel === "PRIVATE_LOCAL").length;
+      const wlTotal = (groups.front_screen || []).length + (groups.expired_sink || []).length;
 
       document.getElementById("kpi-total-val").textContent = feed.total || events.length;
       document.getElementById("kpi-total-sub").textContent = `0–14d 活跃 ${feed.active_count || 0} · 15–30d 冷却 ${feed.cooling_count || 0}`;
       document.getElementById("kpi-high-val").textContent = highCount;
-      document.getElementById("kpi-wl-val").textContent = (groups.front_screen || []).length + (groups.expired_sink || []).length;
+      document.getElementById("kpi-wl-val").textContent = wlTotal;
       document.getElementById("kpi-wl-sub").textContent =
         `首屏 ${(groups.front_screen || []).length} · 末端沉底 ${(groups.expired_sink || []).length}`;
       document.getElementById("kpi-priv-val").textContent = privCount;
       document.getElementById("kpi-priv-sub").textContent = `最新专题簇: ${cluster.cluster_count || 0} 个`;
+
+      const ckTotal = document.getElementById("ckpi-total");
+      const ckHigh = document.getElementById("ckpi-high");
+      const ckWl = document.getElementById("ckpi-wl");
+      if (ckTotal) ckTotal.textContent = feed.total || events.length;
+      if (ckHigh) ckHigh.textContent = highCount;
+      if (ckWl) ckWl.textContent = wlTotal;
     }
 
     function renderMarquee() {
@@ -2072,6 +2774,7 @@
         document.getElementById("live-importance").value = "4";
         renderLiveFeed();
       } else if (kind === "watchlist") {
+        if (APP.watchlistCollapsed) toggleWatchlistCollapse(false);
         document.getElementById("watchlist-panel").scrollIntoView({ behavior: "smooth", block: "start" });
       } else if (kind === "private") {
         resetLiveFilters(false);
@@ -2168,6 +2871,7 @@
     }
 
     function scrollWatchlistTo(target) {
+      if (APP.watchlistCollapsed) toggleWatchlistCollapse(false);
       const vp = document.getElementById("watchlist-viewport");
       if (target === "sink") {
         vp.scrollTo({ left: vp.scrollWidth, behavior: "smooth" });
@@ -2282,6 +2986,173 @@
     }
 
     // =========================================================================
+    // 30-Day Trend Bar & High-Value Sources Matrix (from sources_summary)
+    // =========================================================================
+    let TREND_DAYS_CACHE = [];
+
+    function renderAnalyticsStrip() {
+      const feed = (APP.dashboard && APP.dashboard.active_30d) || { events: [] };
+      const events = feed.events || [];
+      const srcSummary = (APP.dashboard && APP.dashboard.sources_summary) || {};
+
+      document.getElementById("src-summary-total").textContent = `总信源: ${srcSummary.total_sources || 0}`;
+      document.getElementById("src-summary-multi").textContent = `多卡共引: ${srcSummary.multi_cited_sources_count || 0}`;
+      document.getElementById("src-summary-pdf").textContent = `PDF 报告: ${srcSummary.pdf_sources_count || 0}`;
+
+      renderTrendSvg(events);
+      renderTopSourcesMatrix(events, srcSummary);
+    }
+
+    function renderTrendSvg(events) {
+      const svg = document.getElementById("trend-svg");
+      if (!svg) return;
+      const dayMap = {};
+      events.forEach(ev => {
+        const d = (ev.published_date || "").slice(0, 10);
+        if (!d) return;
+        if (!dayMap[d]) dayMap[d] = { date: d, total: 0, high: 0 };
+        dayMap[d].total += 1;
+        if (Number(ev.importance || 0) >= 4) dayMap[d].high += 1;
+      });
+      const days = Object.values(dayMap).sort((a, b) => a.date.localeCompare(b.date));
+      TREND_DAYS_CACHE = days;
+
+      if (!days.length) {
+        svg.innerHTML = `<text x="280" y="56" text-anchor="middle" fill="#94A3B8" font-size="12">近 30 天暂无发布趋势数据</text>`;
+        return;
+      }
+
+      const W = 560, H = 104, PAD_L = 10, PAD_R = 10, PAD_T = 10, PAD_B = 20;
+      const plotW = W - PAD_L - PAD_R;
+      const plotH = H - PAD_T - PAD_B;
+      const maxTotal = Math.max(1, ...days.map(d => d.total));
+      const slotW = plotW / days.length;
+      const barW = Math.max(6, Math.min(26, slotW - 5));
+
+      let html = `<line x1="${PAD_L}" y1="${PAD_T + plotH}" x2="${W - PAD_R}" y2="${PAD_T + plotH}" stroke="#E2E8F0" stroke-width="1" />`;
+      const labelStep = days.length > 14 ? Math.ceil(days.length / 7) : (days.length > 8 ? 2 : 1);
+
+      days.forEach((d, idx) => {
+        const xCenter = PAD_L + slotW * idx + slotW / 2;
+        const xBar = xCenter - barW / 2;
+        const totalH = Math.max(4, (d.total / maxTotal) * (plotH - 6));
+        const highH = d.high > 0 ? Math.max(3, (d.high / d.total) * totalH) : 0;
+        const normH = Math.max(0, totalH - highH);
+        const yTop = PAD_T + plotH - totalH;
+        const yHigh = PAD_T + plotH - highH;
+        const isSel = APP.selectedDate === d.date;
+        const showLabel = idx === 0 || idx === days.length - 1 || idx % labelStep === 0 || isSel;
+
+        html += `
+          <g class="trend-bar-group ${isSel ? "active-day" : ""}"
+             onclick="toggleDateFilter(${jsArg(d.date)})"
+             onmouseenter="showTrendTooltip(event, ${idx})"
+             onmouseleave="hideTrendTooltip()">
+            <rect class="trend-bar-bg" x="${xCenter - slotW / 2 + 1}" y="${PAD_T - 2}" width="${Math.max(4, slotW - 2)}" height="${plotH + 2}" rx="3" fill="transparent" />
+            ${normH > 0 ? `<rect x="${xBar}" y="${yTop}" width="${barW}" height="${normH}" rx="2" fill="${isSel ? "#334155" : "#94A3B8"}" />` : ""}
+            ${highH > 0 ? `<rect x="${xBar}" y="${yHigh}" width="${barW}" height="${highH}" rx="2" fill="#FF7900" />` : ""}
+            ${showLabel ? `<text x="${xCenter}" y="${H - 5}" text-anchor="middle" font-size="9.5" font-family="var(--font-mono)" fill="${isSel ? "#C2410C" : "#64748B"}" font-weight="${isSel ? "700" : "500"}">${esc(d.date.slice(5))}</text>` : ""}
+          </g>
+        `;
+      });
+      svg.innerHTML = html;
+    }
+
+    function showTrendTooltip(evt, idx) {
+      const d = TREND_DAYS_CACHE[idx];
+      if (!d) return;
+      const tip = document.getElementById("trend-tooltip");
+      const wrap = document.getElementById("trend-svg-wrap").getBoundingClientRect();
+      tip.innerHTML = `<strong>${esc(d.date)}</strong> · 共 ${d.total} 条（★4–5 高优 ${d.high} 条）<br><span style="color:#FDBA74">点击筛选当天动态</span>`;
+      tip.style.display = "block";
+      tip.style.left = Math.min(wrap.width - 210, Math.max(6, evt.clientX - wrap.left + 10)) + "px";
+      tip.style.top = Math.max(4, evt.clientY - wrap.top - 48) + "px";
+    }
+    function hideTrendTooltip() {
+      const tip = document.getElementById("trend-tooltip");
+      if (tip) tip.style.display = "none";
+    }
+
+    function toggleDateFilter(dateStr) {
+      APP.selectedDate = APP.selectedDate === dateStr ? null : dateStr;
+      renderAnalyticsStrip();
+      renderLiveFeed();
+    }
+
+    function renderTopSourcesMatrix(events, srcSummary) {
+      const container = document.getElementById("top-sources-list");
+      const hint = document.getElementById("active-source-hint");
+      if (!container) return;
+
+      // Combine active-30d outlet frequencies with backend top_sources metadata
+      const outletMap = {};
+      events.forEach(ev => {
+        const srcs = (ev.sources && ev.sources.length) ? ev.sources : [{ source_name: ev.source_name || "Unknown", content_type: ev.content_type }];
+        const seenInEv = new Set();
+        srcs.forEach(s => {
+          const name = (s.source_name || "Unknown").trim();
+          if (!name || seenInEv.has(name)) return;
+          seenInEv.add(name);
+          if (!outletMap[name]) {
+            outletMap[name] = { name, count: 0, hasPdf: false, maxDensity: 0 };
+          }
+          outletMap[name].count += 1;
+          if (s.content_type === "pdf" || ev.content_type === "pdf") outletMap[name].hasPdf = true;
+          outletMap[name].maxDensity = Math.max(outletMap[name].maxDensity, Number(ev.info_density_score || 60));
+        });
+      });
+
+      const topFromBackend = srcSummary.top_sources || [];
+      topFromBackend.forEach(s => {
+        const name = (s.source_name || "").trim();
+        if (name && outletMap[name]) {
+          outletMap[name].maxDensity = Math.max(outletMap[name].maxDensity, Number(s.density_score || 60));
+          if (s.content_type === "pdf") outletMap[name].hasPdf = true;
+        }
+      });
+
+      const ranked = Object.values(outletMap)
+        .sort((a, b) => (b.count - a.count) || (b.maxDensity - a.maxDensity))
+        .slice(0, 14);
+
+      if (hint) {
+        hint.textContent = APP.selectedSourceKey ? `已筛信源: ${APP.selectedSourceLabel}` : "";
+      }
+
+      if (!ranked.length) {
+        container.innerHTML = `<span style="font-size:11.5px;color:var(--text-muted)">暂无信源统计</span>`;
+        return;
+      }
+
+      container.innerHTML = ranked.map(item => {
+        const key = item.name.toLowerCase();
+        const isActive = APP.selectedSourceKey === key;
+        return `
+          <button type="button" class="top-source-chip ${isActive ? "active" : ""}"
+            onclick="toggleSourceFilter(${jsArg(item.name)})"
+            title="${esc(item.name)} · 关联 ${item.count} 条动态 · 最高密度 ${item.maxDensity}">
+            ${item.hasPdf ? `<span>📄</span>` : ""}
+            <span class="src-name-trunc">${esc(item.name)}</span>
+            <span class="src-cnt">${item.count}</span>
+          </button>
+        `;
+      }).join("");
+    }
+
+    function toggleSourceFilter(sourceName) {
+      const key = String(sourceName || "").trim().toLowerCase();
+      if (APP.selectedSourceKey === key) {
+        APP.selectedSourceKey = null;
+        APP.selectedSourceLabel = "";
+      } else {
+        APP.selectedSourceKey = key;
+        APP.selectedSourceLabel = sourceName;
+      }
+      renderAnalyticsStrip();
+      renderLiveFeed();
+    }
+
+    // =========================================================================
     // Live Feed: BU Tabs, Multi-Dimensional Sidebar, High-Density Cards
     // =========================================================================
     function renderBuTabs() {
@@ -2296,6 +3167,7 @@
           <span class="tab-count">${counts[code] || 0}</span>
         </button>
       `).join("");
+      updateRefreshButtonLabel();
     }
 
     function selectBuTab(bu) {
@@ -2313,7 +3185,7 @@
         <div class="check-row">
           <label>
             <input type="checkbox" value="${esc(d.code)}" ${APP.selectedDims.has(d.code) ? "checked" : ""}
-              onchange="toggleDimFilter('${esc(d.code)}', this.checked)" />
+              onchange="toggleDimFilter(${jsArg(d.code)}, this.checked)" />
             <span>${esc(d.label)}</span>
           </label>
           ${d.is_custom ? `<span class="badge badge-custom-dim">自定义</span>` : ""}
@@ -2334,11 +3206,159 @@
       renderLiveFeed();
     }
 
+    function filterByDimension(code) {
+      switchView("live");
+      if (APP.selectedDims.has(code)) {
+        APP.selectedDims.delete(code);
+      } else {
+        APP.selectedDims.add(code);
+      }
+      renderDimensionFilters();
+      renderLiveFeed();
+      document.getElementById("live-feed-list").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    function filterByEntity(entityName) {
+      switchView("live");
+      const inp = document.getElementById("live-keyword");
+      inp.value = entityName || "";
+      renderLiveFeed();
+      showToast(`已按实体「${entityName}」筛选实时情报`, "info");
+      document.getElementById("bu-tabs-bar").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    function toggleQuickFilter(kind) {
+      if (kind === "multi") {
+        APP.onlyMultiSource = !APP.onlyMultiSource;
+        document.getElementById("toggle-multi-source").classList.toggle("active", APP.onlyMultiSource);
+      } else if (kind === "pdf") {
+        APP.onlyPdf = !APP.onlyPdf;
+        document.getElementById("toggle-pdf-only").classList.toggle("active", APP.onlyPdf);
+      }
+      renderLiveFeed();
+    }
+
+    function setCardMode(mode) {
+      APP.cardMode = mode;
+      document.querySelectorAll("#card-mode-switch .seg-btn").forEach(b => {
+        b.classList.toggle("active", b.dataset.mode === mode);
+      });
+      savePrefs();
+      renderLiveFeed();
+    }
+
+    function toggleCompactExpand(eventId) {
+      if (APP.expandedCompactIds.has(eventId)) APP.expandedCompactIds.delete(eventId);
+      else {
+        APP.expandedCompactIds.add(eventId);
+        markEventRead(eventId, false);
+      }
+      renderLiveFeed();
+    }
+
+    function toggleStarEvent(eventId) {
+      if (APP.starredIds.has(eventId)) {
+        APP.starredIds.delete(eventId);
+        showToast("已取消重点收藏", "info");
+      } else {
+        APP.starredIds.add(eventId);
+        showToast("已加入 ⭐ 重点收藏（本地持久保存）", "success");
+      }
+      savePrefs();
+      renderLiveFeed();
+    }
+
+    function toggleReadEvent(eventId) {
+      if (APP.readIds.has(eventId)) APP.readIds.delete(eventId);
+      else APP.readIds.add(eventId);
+      savePrefs();
+      renderLiveFeed();
+    }
+
+    function markEventRead(eventId, rerender = true) {
+      if (!eventId || APP.readIds.has(eventId)) return;
+      APP.readIds.add(eventId);
+      savePrefs();
+      if (rerender && APP.activeView === "live") renderLiveFeed();
+    }
+
+    function markAllFilteredRead() {
+      const list = APP.lastFilteredEvents || [];
+      if (!list.length) return;
+      list.forEach(ev => APP.readIds.add(ev.event_id));
+      savePrefs();
+      renderLiveFeed();
+      showToast(`已将当前 ${list.length} 条情报标记为已读`, "success");
+    }
+
+    function toggleLiveSelect(eventId, checked) {
+      if (checked) APP.liveSelectedIds.add(eventId);
+      else APP.liveSelectedIds.delete(eventId);
+      updateLiveSelectionBar();
+    }
+
+    function toggleLiveSelectAll(checked) {
+      if (checked) {
+        (APP.lastFilteredEvents || []).forEach(ev => APP.liveSelectedIds.add(ev.event_id));
+      } else {
+        (APP.lastFilteredEvents || []).forEach(ev => APP.liveSelectedIds.delete(ev.event_id));
+      }
+      renderLiveFeed();
+    }
+
+    function updateLiveSelectionBar() {
+      const cnt = APP.liveSelectedIds.size;
+      const btn = document.getElementById("btn-live-export-brief");
+      const cntEl = document.getElementById("live-selected-count");
+      const allCb = document.getElementById("live-select-all");
+      if (cntEl) cntEl.textContent = cnt;
+      if (btn) btn.style.display = cnt > 0 ? "inline-flex" : "none";
+      if (allCb) {
+        const vis = APP.lastFilteredEvents || [];
+        allCb.checked = vis.length > 0 && vis.every(ev => APP.liveSelectedIds.has(ev.event_id));
+      }
+    }
+
+    async function exportBriefByIds(ids, customTitle = null, triggerBtn = null) {
+      if (!ids.length) return showToast("请先勾选至少一条情报", "error");
+      const prevText = triggerBtn ? triggerBtn.textContent : "";
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = "⏳ 正在合成简报...";
+      }
+      try {
+        const res = await apiFetch("/api/archive/export-brief", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ event_ids: ids, brief_title: customTitle, use_llm: true }),
+        });
+        APP.currentBrief = res;
+        document.getElementById("brief-modal-title").textContent = `📑 ${res.title}（${res.event_count} 条）`;
+        document.getElementById("brief-modal-code").textContent = res.markdown || "";
+        openModal("modal-brief");
+      } catch (err) {
+        showToast(`导出简报失败: ${err.message}`, "error");
+      } finally {
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.innerHTML = prevText;
+        }
+      }
+    }
+
+    async function exportLiveSelectedBrief() {
+      const ids = [...APP.liveSelectedIds];
+      const btn = document.getElementById("btn-live-export-brief");
+      await exportBriefByIds(ids, `Orange 实时情报简报 (${new Date().toISOString().slice(0, 10)})`, btn);
+      updateLiveSelectionBar();
+    }
+
     function filterByWatchlist(wlId, title) {
       APP.selectedWatchlistId = wlId;
       document.getElementById("active-wl-filter-banner").style.display = "block";
       document.getElementById("active-wl-filter-name").textContent = title;
       renderLiveFeed();
+      document.getElementById("bu-tabs-bar").scrollIntoView({ behavior: "smooth", block: "start" });
     }
 
     function clearWatchlistFilter() {
@@ -2351,26 +3371,213 @@
       APP.selectedBU = "ALL";
       APP.selectedDims.clear();
       APP.selectedWatchlistId = null;
+      APP.selectedDate = null;
+      APP.selectedSourceKey = null;
+      APP.selectedSourceLabel = "";
+      APP.onlyMultiSource = false;
+      APP.onlyPdf = false;
       document.getElementById("active-wl-filter-banner").style.display = "none";
       document.getElementById("live-keyword").value = "";
       document.getElementById("live-heat").value = "ALL";
       document.getElementById("live-importance").value = "1";
       document.getElementById("live-density").value = "0";
       document.getElementById("live-channel").value = "ALL";
+      const readSel = document.getElementById("live-read-state");
+      if (readSel) readSel.value = "ALL";
+      document.getElementById("toggle-multi-source").classList.remove("active");
+      document.getElementById("toggle-pdf-only").classList.remove("active");
       document.querySelectorAll("#live-dimensions-filter input[type='checkbox']").forEach(cb => cb.checked = false);
       renderBuTabs();
+      renderAnalyticsStrip();
       if (rerender) renderLiveFeed();
+    }
+
+    function renderActiveFilterBar(dimMap) {
+      const bar = document.getElementById("active-filter-bar");
+      if (!bar) return;
+      const chips = [];
+      const kw = (document.getElementById("live-keyword").value || "").trim();
+      const heat = document.getElementById("live-heat").value;
+      const minImp = Number(document.getElementById("live-importance").value || 1);
+      const minDensity = Number(document.getElementById("live-density").value || 0);
+      const chan = document.getElementById("live-channel").value;
+      const readState = (document.getElementById("live-read-state") || {}).value || "ALL";
+
+      if (APP.selectedBU !== "ALL") chips.push({ label: `板块: ${APP.selectedBU}`, clear: `selectBuTab('ALL')` });
+      if (kw) chips.push({ label: `关键词/实体: ${kw}`, clear: `document.getElementById('live-keyword').value='';renderLiveFeed()` });
+      if (heat !== "ALL") chips.push({ label: `窗口: ${heat}`, clear: `document.getElementById('live-heat').value='ALL';renderLiveFeed()` });
+      if (minImp > 1) chips.push({ label: `星级: ★${minImp}+`, clear: `document.getElementById('live-importance').value='1';renderLiveFeed()` });
+      if (minDensity > 0) chips.push({ label: `密度: ≥${minDensity}`, clear: `document.getElementById('live-density').value='0';renderLiveFeed()` });
+      if (chan !== "ALL") chips.push({ label: `渠道: ${CHANNEL_LABELS[chan] || chan}`, clear: `document.getElementById('live-channel').value='ALL';renderLiveFeed()` });
+      if (readState !== "ALL") {
+        const rl = { UNREAD: "仅未读", STARRED: "⭐ 重点收藏", READ: "已读" }[readState] || readState;
+        chips.push({ label: `标记: ${rl}`, clear: `document.getElementById('live-read-state').value='ALL';renderLiveFeed()` });
+      }
+      if (APP.onlyMultiSource) chips.push({ label: "🔗 仅多源交叉", clear: `toggleQuickFilter('multi')` });
+      if (APP.onlyPdf) chips.push({ label: "📄 仅 PDF 报告", clear: `toggleQuickFilter('pdf')` });
+      if (APP.selectedDate) chips.push({ label: `📅 日期: ${APP.selectedDate}`, clear: `toggleDateFilter(${jsArg(APP.selectedDate)})` });
+      if (APP.selectedSourceKey) chips.push({ label: `📰 信源: ${APP.selectedSourceLabel}`, clear: `toggleSourceFilter(${jsArg(APP.selectedSourceLabel)})` });
+      if (APP.selectedWatchlistId) chips.push({ label: `🎯 热点筛选`, clear: `clearWatchlistFilter()` });
+      for (const dc of APP.selectedDims) {
+        const lbl = dimMap[dc] ? dimMap[dc].label : dc;
+        chips.push({ label: `维度: ${lbl}`, clear: `filterByDimension(${jsArg(dc)})` });
+      }
+
+      if (!chips.length) {
+        bar.classList.remove("visible");
+        bar.innerHTML = "";
+        return;
+      }
+
+      bar.classList.add("visible");
+      bar.innerHTML = `<span style="font-weight:700;color:#9A3412">当前生效筛选：</span>` +
+        chips.map(c => `<span class="filter-chip">${esc(c.label)} <button type="button" onclick="${c.clear}" title="移除该筛选">×</button></span>`).join("") +
+        `<button type="button" class="btn btn-xs btn-outline" style="margin-left:auto" onclick="resetLiveFilters()">清空全部</button>`;
+    }
+
+    function renderSingleEventCardHtml(ev, dimMap, kw, isCompact) {
+      const isHigh = Number(ev.importance || 0) >= 4;
+      const isPriv = ev.source_channel === "PRIVATE_LOCAL";
+      const srcCount = (ev.sources || []).length;
+      const isStarred = APP.starredIds.has(ev.event_id);
+      const isRead = APP.readIds.has(ev.event_id);
+      const isChecked = APP.liveSelectedIds.has(ev.event_id);
+      const isExpanded = !isCompact || APP.expandedCompactIds.has(ev.event_id);
+
+      const dimBadges = (ev.dimensions || []).map(code => {
+        const dm = dimMap[code];
+        const cls = dm && dm.is_custom ? "badge-custom-dim" : "badge-dim";
+        return `<span class="badge ${cls} badge-clickable" onclick="filterByDimension(${jsArg(code)})" title="点击按「${esc(dm ? dm.label : code)}」维度筛选">${esc(dm ? dm.label : code)}</span>`;
+      }).join("");
+
+      const ents = ev.entities || {};
+      const entChips = [
+        ...(ents.executives || []).slice(0, 2).map(x => `<span class="kw-chip clickable" onclick="filterByEntity(${jsArg(x)})" title="点击筛选与 ${esc(x)} 相关的情报">👤 ${esc(x)}</span>`),
+        ...(ents.vendors_partners || []).slice(0, 2).map(x => `<span class="kw-chip clickable" onclick="filterByEntity(${jsArg(x)})" title="点击筛选与 ${esc(x)} 相关的情报">🤝 ${esc(x)}</span>`),
+        ...(ents.regulators || []).slice(0, 1).map(x => `<span class="kw-chip clickable" onclick="filterByEntity(${jsArg(x)})" title="点击筛选与 ${esc(x)} 相关的情报">⚖️ ${esc(x)}</span>`),
+      ].join("");
+
+      const origLink = ev.original_url && ev.original_url.startsWith("http")
+        ? `<a class="btn btn-xs btn-outline" href="${esc(ev.original_url)}" target="_blank" rel="noopener noreferrer" onclick="markEventRead(${jsArg(ev.event_id)})">↗ 原始信源</a>`
+        : `<span class="badge badge-private">本地私有留档</span>`;
+
+      const displayQuote = (ev.evidence_quote_zh || "").trim() || (ev.evidence_quote || "").trim();
+      const sigText = (ev.strategic_significance || "").trim();
+      const impactText = (ev.future_impact || "").trim();
+      const crossText = (ev.cross_source_synthesis || "").trim();
+      const density = Number(ev.info_density_score ?? 60);
+      const densityCls = density >= 80 ? "badge-density-high" : (density >= 65 ? "badge-density-mid" : "badge-density-low");
+      const points = (ev.summary_points && ev.summary_points.length) ? ev.summary_points : [ev.summary || ""];
+      const hasPdf = ev.content_type === "pdf" || (ev.sources || []).some(s => s.content_type === "pdf");
+      const multiSrcPills = (ev.sources || []).length >= 2 ? `
+        <div class="source-pill-row">
+          <span style="font-size:11px;font-weight:700;color:var(--text-muted)">引用信源 (${(ev.sources || []).length})：</span>
+          ${(ev.sources || []).map(s => {
+            const isPdf = s.content_type === "pdf";
+            const isCross = s.role === "CROSS_REFERENCE";
+            const cls = isPdf ? "pdf-pill" : (isCross ? "cross-pill" : "");
+            const prefix = isPdf ? "📄 PDF · " : (isCross ? "🔀 " : "● ");
+            const label = `${prefix}${esc(s.source_name || "Source")}`;
+            return s.original_url && s.original_url.startsWith("http")
+              ? `<a class="source-pill ${cls}" href="${esc(s.original_url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.role || "PRIMARY")}">${label} ↗</a>`
+              : `<span class="source-pill ${cls}">${label}</span>`;
+          }).join("")}
+        </div>
+      ` : "";
+
+      const cardClasses = [
+        "event-card",
+        isHigh ? "high-importance" : "",
+        isPriv ? "private-card" : "",
+        isCompact ? "compact-card" : "",
+        isCompact && isExpanded ? "expanded" : "",
+        isRead ? "is-read-card" : "",
+        isStarred ? "is-starred-card" : "",
+      ].filter(Boolean).join(" ");
+
+      const leadText = points[0] || ev.summary || "";
+
+      return `
+        <article class="${cardClasses}">
+          <div class="event-card-head">
+            <div class="event-badges">
+              <input type="checkbox" class="event-select-cb" ${isChecked ? "checked" : ""}
+                onchange="toggleLiveSelect(${jsArg(ev.event_id)}, this.checked)" title="勾选以导出简报" />
+              <span class="badge badge-bu-${esc(ev.primary_bu)} badge-clickable" onclick="selectBuTab('${esc(ev.primary_bu)}')" title="点击切至 ${esc(ev.primary_bu)} 板块">${esc(ev.primary_bu)} · ${esc(BU_LABELS[ev.primary_bu] || ev.primary_bu)}</span>
+              <span class="badge ${ev.heat_status === "ACTIVE" ? "badge-active" : "badge-cooling"}">${ev.heat_status === "ACTIVE" ? "🔥 活跃" : "❄️ 冷却"} (${ev.age_days ?? 0}d)</span>
+              ${isPriv ? `<span class="badge badge-private">🔒 PRIVATE_LOCAL</span>` : `<span class="badge badge-official">${esc(CHANNEL_LABELS[ev.source_channel] || ev.source_channel)}</span>`}
+              <span class="badge ${densityCls}" title="信源信息密度评分 (0-100)">📊 密度 ${density}</span>
+              ${hasPdf ? `<span class="badge" style="background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA">📄 PDF 报告</span>` : ""}
+              ${srcCount > 1 ? `<span class="badge badge-private">🔗 ${srcCount} 信源交叉综合</span>` : ""}
+              ${ev.watchlist_id ? `<span class="badge badge-expired">🎯 热点续报</span>` : ""}
+              ${ev.verification_status === "INTERNAL_UNVERIFIED" ? `<span class="badge badge-cooling">⚠ 内部待核实</span>` : ""}
+            </div>
+            <div style="display:flex;align-items:center;gap:7px">
+              <button type="button" class="btn-star ${isStarred ? "starred" : ""}" onclick="toggleStarEvent(${jsArg(ev.event_id)})" title="${isStarred ? "取消重点收藏" : "加入重点收藏"}">${isStarred ? "★" : "☆"}</button>
+              <button type="button" class="btn-read-toggle ${isRead ? "is-read" : ""}" onclick="toggleReadEvent(${jsArg(ev.event_id)})" title="切换已读/未读">${isRead ? "✓ 已读" : "● 未读"}</button>
+              ${starsHtml(ev.importance)}
+              <span style="font-size:11.5px;color:var(--text-muted);font-family:var(--font-mono)">${esc(ev.published_date)}</span>
+            </div>
+          </div>
+
+          <div class="event-title">${highlightText(ev.title, kw)}</div>
+
+          ${isCompact ? `<div class="compact-lead">${highlightText(leadText, kw)}</div>` : ""}
+
+          <div class="compact-details">
+            <ul class="summary-bullets">
+              ${points.map(p => `<li>${highlightText(p, kw)}</li>`).join("")}
+            </ul>
+
+            ${(sigText || impactText) ? `
+              <div class="insight-grid">
+                <div class="insight-box insight-significance">
+                  <div class="insight-title">🎯 核心战略意义</div>
+                  <div>${highlightText(sigText || "—", kw)}</div>
+                </div>
+                <div class="insight-box insight-impact">
+                  <div class="insight-title">🔭 未来影响与研判</div>
+                  <div>${highlightText(impactText || "—", kw)}</div>
+                </div>
+              </div>
+            ` : ""}
+
+            ${crossText ? `
+              <div class="insight-cross">
+                <div class="insight-title">🔀 多源交叉综合视角（${srcCount} 独立信源印证与互补）</div>
+                <div>${highlightText(crossText, kw)}</div>
+              </div>
+            ` : ""}
+
+            ${multiSrcPills}
+
+            ${displayQuote ? `<div class="evidence-box">“${highlightText(displayQuote, kw)}” — <strong>${esc(ev.source_name || "Source")}</strong></div>` : ""}
+          </div>
+
+          <div class="event-card-footer">
+            <div class="event-tags-row">${dimBadges}${entChips}</div>
+            <div class="event-actions-row">
+              ${isCompact ? `<button class="btn btn-xs btn-outline" onclick="toggleCompactExpand(${jsArg(ev.event_id)})">${isExpanded ? "▴ 收起研判" : "▾ 展开研判"}</button>` : ""}
+              ${origLink}
+              <button class="btn btn-xs btn-outline" onclick="openAuditDrawer(${jsArg(ev.event_id)})">📄 信源审计 / 原文快照</button>
+              <button class="btn btn-xs btn-outline" onclick="pinEventToWatchlist(${jsArg(ev.event_id)})">📌 设为持续关注</button>
+            </div>
+          </div>
+        </article>
+      `;
     }
 
     function renderLiveFeed() {
       const events = (APP.dashboard && APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
       const dimMap = Object.fromEntries((APP.dashboard.dimensions || []).map(d => [d.code, d]));
 
-      const kw = (document.getElementById("live-keyword").value || "").trim().toLowerCase();
+      const kwRaw = (document.getElementById("live-keyword").value || "").trim();
+      const kw = kwRaw.toLowerCase();
       const heat = document.getElementById("live-heat").value;
       const minImp = Number(document.getElementById("live-importance").value || 1);
       const minDensity = Number(document.getElementById("live-density").value || 0);
       const chan = document.getElementById("live-channel").value;
+      const readState = (document.getElementById("live-read-state") || {}).value || "ALL";
       const sortMode = document.getElementById("live-sort").value;
 
       let filtered = events.filter(ev => {
@@ -2379,13 +3586,26 @@
         if (Number(ev.importance || 0) < minImp) return false;
         if (Number(ev.info_density_score ?? 60) < minDensity) return false;
         if (chan !== "ALL" && ev.source_channel !== chan) return false;
+        if (APP.onlyMultiSource && (ev.sources || []).length < 2) return false;
+        if (APP.onlyPdf && ev.content_type !== "pdf" && !(ev.sources || []).some(s => s.content_type === "pdf")) return false;
+        if (APP.selectedDate && (ev.published_date || "").slice(0, 10) !== APP.selectedDate) return false;
+        if (APP.selectedSourceKey) {
+          const srcs = (ev.sources && ev.sources.length) ? ev.sources : [{ source_name: ev.source_name }];
+          const matchedSrc = srcs.some(s => String(s.source_name || "").trim().toLowerCase() === APP.selectedSourceKey);
+          if (!matchedSrc) return false;
+        }
+        if (readState === "UNREAD" && APP.readIds.has(ev.event_id)) return false;
+        if (readState === "READ" && !APP.readIds.has(ev.event_id)) return false;
+        if (readState === "STARRED" && !APP.starredIds.has(ev.event_id)) return false;
         if (APP.selectedWatchlistId && ev.watchlist_id !== APP.selectedWatchlistId && !(ev.watchlist_ids || []).includes(APP.selectedWatchlistId)) return false;
         if (APP.selectedDims.size > 0) {
           const evDims = ev.dimensions || [];
           if (![...APP.selectedDims].some(d => evDims.includes(d))) return false;
         }
         if (kw) {
-          const hay = `${ev.title || ""} ${ev.title_original || ""} ${ev.summary || ""} ${ev.strategic_significance || ""} ${ev.future_impact || ""} ${ev.evidence_quote_zh || ""} ${ev.evidence_quote || ""} ${ev.source_name || ""}`.toLowerCase();
+          const ents = ev.entities || {};
+          const entStr = [...(ents.executives || []), ...(ents.vendors_partners || []), ...(ents.regulators || []), ...(ents.competitors || [])].join(" ");
+          const hay = `${ev.title || ""} ${ev.title_original || ""} ${ev.summary || ""} ${(ev.summary_points || []).join(" ")} ${ev.strategic_significance || ""} ${ev.future_impact || ""} ${ev.evidence_quote_zh || ""} ${ev.evidence_quote || ""} ${ev.source_name || ""} ${entStr}`.toLowerCase();
           if (!hay.includes(kw)) return false;
         }
         return true;
@@ -2401,128 +3621,152 @@
         return String(b.published_at || "").localeCompare(String(a.published_at || ""));
       });
 
+      APP.lastFilteredEvents = filtered;
+      renderActiveFilterBar(dimMap);
+
+      const unreadCount = filtered.filter(e => !APP.readIds.has(e.event_id)).length;
+      const starredCount = filtered.filter(e => APP.starredIds.has(e.event_id)).length;
       document.getElementById("live-result-count").textContent = filtered.length;
+      const unreadHint = document.getElementById("live-unread-hint");
+      if (unreadHint) unreadHint.textContent = `(未读 ${unreadCount} · 收藏 ${starredCount})`;
+      updateLiveSelectionBar();
+
       const listEl = document.getElementById("live-feed-list");
 
       if (!filtered.length) {
-        listEl.innerHTML = `<div class="empty-state">当前筛选条件下暂无匹配情报。可点击左侧「重置」或右上角「🔄 刷新看板 & 重点检索」。</div>`;
+        listEl.innerHTML = `<div class="empty-state">当前筛选条件下暂无匹配情报。可点击「清空全部」重置筛选，或点击右上角刷新采集最新动态。</div>`;
         return;
       }
 
-      listEl.innerHTML = filtered.map(ev => {
-        const isHigh = Number(ev.importance || 0) >= 4;
-        const isPriv = ev.source_channel === "PRIVATE_LOCAL";
-        const srcCount = (ev.sources || []).length;
-        const dimBadges = (ev.dimensions || []).map(code => {
-          const dm = dimMap[code];
-          const cls = dm && dm.is_custom ? "badge-custom-dim" : "badge-dim";
-          return `<span class="badge ${cls}">${esc(dm ? dm.label : code)}</span>`;
-        }).join("");
-
-        const ents = ev.entities || {};
-        const entChips = [
-          ...(ents.executives || []).slice(0, 2).map(x => `<span class="kw-chip">👤 ${esc(x)}</span>`),
-          ...(ents.vendors_partners || []).slice(0, 2).map(x => `<span class="kw-chip">🤝 ${esc(x)}</span>`),
-        ].join("");
-
-        const origLink = ev.original_url && ev.original_url.startsWith("http")
-          ? `<a class="btn btn-xs btn-outline" href="${esc(ev.original_url)}" target="_blank" rel="noopener noreferrer">↗ 原始信源</a>`
-          : `<span class="badge badge-private">本地私有留档</span>`;
-
-        const displayQuote = (ev.evidence_quote_zh || "").trim() || (ev.evidence_quote || "").trim();
-        const sigText = (ev.strategic_significance || "").trim();
-        const impactText = (ev.future_impact || "").trim();
-        const crossText = (ev.cross_source_synthesis || "").trim();
-        const density = Number(ev.info_density_score ?? 60);
-        const densityCls = density >= 80 ? "badge-density-high" : (density >= 65 ? "badge-density-mid" : "badge-density-low");
-        const points = (ev.summary_points && ev.summary_points.length) ? ev.summary_points : [ev.summary || ""];
-        const hasPdf = ev.content_type === "pdf" || (ev.sources || []).some(s => s.content_type === "pdf");
-        const multiSrcPills = (ev.sources || []).length >= 2 ? `
-          <div class="source-pill-row">
-            <span style="font-size:11px;font-weight:700;color:var(--text-muted)">引用信源 (${(ev.sources || []).length})：</span>
-            ${(ev.sources || []).map(s => {
-              const isPdf = s.content_type === "pdf";
-              const isCross = s.role === "CROSS_REFERENCE";
-              const cls = isPdf ? "pdf-pill" : (isCross ? "cross-pill" : "");
-              const prefix = isPdf ? "📄 PDF · " : (isCross ? "🔀 " : "● ");
-              const label = `${prefix}${esc(s.source_name || "Source")}`;
-              return s.original_url && s.original_url.startsWith("http")
-                ? `<a class="source-pill ${cls}" href="${esc(s.original_url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.role || "PRIMARY")}">${label} ↗</a>`
-                : `<span class="source-pill ${cls}">${label}</span>`;
-            }).join("")}
-          </div>
-        ` : "";
-        return `
-          <article class="event-card ${isHigh ? "high-importance" : ""} ${isPriv ? "private-card" : ""}">
-            <div class="event-card-head">
-              <div class="event-badges">
-                <span class="badge badge-bu-${esc(ev.primary_bu)}">${esc(ev.primary_bu)} · ${esc(BU_LABELS[ev.primary_bu] || ev.primary_bu)}</span>
-                <span class="badge ${ev.heat_status === "ACTIVE" ? "badge-active" : "badge-cooling"}">${ev.heat_status === "ACTIVE" ? "🔥 活跃" : "❄️ 冷却"} (${ev.age_days ?? 0}d)</span>
-                ${isPriv ? `<span class="badge badge-private">🔒 PRIVATE_LOCAL</span>` : `<span class="badge badge-official">${esc(CHANNEL_LABELS[ev.source_channel] || ev.source_channel)}</span>`}
-                <span class="badge ${densityCls}" title="信源信息密度评分 (0-100)">📊 密度 ${density}</span>
-                ${hasPdf ? `<span class="badge" style="background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA">📄 PDF 报告</span>` : ""}
-                ${srcCount > 1 ? `<span class="badge badge-private">🔗 ${srcCount} 信源交叉综合</span>` : ""}
-                ${ev.watchlist_id ? `<span class="badge badge-expired">🎯 热点续报</span>` : ""}
-                ${ev.verification_status === "INTERNAL_UNVERIFIED" ? `<span class="badge badge-cooling">⚠ 内部待核实</span>` : ""}
-              </div>
-              <div style="display:flex;align-items:center;gap:10px">
-                ${starsHtml(ev.importance)}
-                <span style="font-size:11.5px;color:var(--text-muted);font-family:var(--font-mono)">${esc(ev.published_date)}</span>
-              </div>
+      if (APP.cardMode === "by_day") {
+        const grouped = new Map();
+        filtered.forEach(ev => {
+          const d = (ev.published_date || "未知日期").slice(0, 10);
+          if (!grouped.has(d)) grouped.set(d, []);
+          grouped.get(d).push(ev);
+        });
+        let html = "";
+        for (const [day, list] of grouped.entries()) {
+          const dayHigh = list.filter(e => Number(e.importance || 0) >= 4).length;
+          html += `
+            <div class="day-group-header">
+              <span>📅 ${esc(day)}</span>
+              <span style="font-size:11.5px;color:var(--text-secondary)">${list.length} 条动态${dayHigh ? ` · <span style="color:var(--orange-dark)">★4–5 高优 ${dayHigh} 条</span>` : ""}</span>
             </div>
-
-            <div class="event-title">${esc(ev.title)}</div>
-
-            <ul class="summary-bullets">
-              ${points.map(p => `<li>${esc(p)}</li>`).join("")}
-            </ul>
-
-            ${(sigText || impactText) ? `
-              <div class="insight-grid">
-                <div class="insight-box insight-significance">
-                  <div class="insight-title">🎯 核心战略意义</div>
-                  <div>${esc(sigText || "—")}</div>
-                </div>
-                <div class="insight-box insight-impact">
-                  <div class="insight-title">🔭 未来影响与研判</div>
-                  <div>${esc(impactText || "—")}</div>
-                </div>
-              </div>
-            ` : ""}
-
-            ${crossText ? `
-              <div class="insight-cross">
-                <div class="insight-title">🔀 多源交叉综合视角（${srcCount} 独立信源印证与互补）</div>
-                <div>${esc(crossText)}</div>
-              </div>
-            ` : ""}
-
-            ${multiSrcPills}
-
-            ${displayQuote ? `<div class="evidence-box">“${esc(displayQuote)}” — <strong>${esc(ev.source_name || "Source")}</strong></div>` : ""}
-
-            <div class="event-card-footer">
-              <div class="event-tags-row">${dimBadges}${entChips}</div>
-              <div class="event-actions-row">
-                ${origLink}
-                <button class="btn btn-xs btn-outline" onclick="openAuditDrawer('${esc(ev.event_id)}')">📄 信源审计 / 原文快照</button>
-                <button class="btn btn-xs btn-outline" onclick="pinEventToWatchlist('${esc(ev.event_id)}')">📌 设为持续关注</button>
-              </div>
-            </div>
-          </article>
-        `;
-      }).join("");
+          `;
+          html += list.map(ev => renderSingleEventCardHtml(ev, dimMap, kwRaw, true)).join("");
+        }
+        listEl.innerHTML = html;
+      } else {
+        const isCompact = APP.cardMode === "compact";
+        listEl.innerHTML = filtered.map(ev => renderSingleEventCardHtml(ev, dimMap, kwRaw, isCompact)).join("");
+      }
     }
 
     // =========================================================================
-    // Right Slide-Over Audit Drawer (YAML Frontmatter MD & Snapshot)
+    // Right Slide-Over Audit Drawer (Rich Reader + YAML MD + Snapshot)
     // =========================================================================
+    function renderInlineMd(raw) {
+      let s = esc(raw);
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, `<a href="$2" target="_blank" rel="noopener noreferrer">$1 ↗</a>`);
+      s = s.replace(/`([^`]+)`/g, `<code>$1</code>`);
+      s = s.replace(/\*\*([^*]+)\*\*/g, `<strong>$1</strong>`);
+      return s;
+    }
+
+    function renderMarkdownRich(mdText) {
+      const text = String(mdText || "").replace(/\r\n/g, "\n");
+      let bodyText = text;
+      let yamlHtml = "";
+
+      if (text.startsWith("---\n")) {
+        const endIdx = text.indexOf("\n---\n", 4);
+        if (endIdx > 4) {
+          const yamlBlock = text.slice(4, endIdx);
+          bodyText = text.slice(endIdx + 5).trim();
+          const pairs = [];
+          const keepKeys = new Set(["event_id", "published_date", "primary_bu", "importance", "info_density_score", "source_channel", "source_name", "verification_status", "sources_count"]);
+          yamlBlock.split("\n").forEach(ln => {
+            const m = ln.match(/^([a-zA-Z0-9_]+):\s*(.+)$/);
+            if (m && keepKeys.has(m[1])) {
+              pairs.push([m[1], m[2].replace(/^['"]|['"]$/g, "")]);
+            }
+          });
+          if (pairs.length) {
+            yamlHtml = `<div class="md-yaml-grid">${pairs.map(([k, v]) =>
+              `<div class="md-yaml-kv"><span class="md-yaml-k">${esc(k)}:</span><span class="md-yaml-v" title="${esc(v)}">${esc(v)}</span></div>`
+            ).join("")}</div>`;
+          }
+        }
+      }
+
+      const lines = bodyText.split("\n");
+      let out = yamlHtml;
+      let inList = false;
+      let inTable = false;
+      let tableHeadDone = false;
+
+      const closeBlocks = () => {
+        if (inList) { out += "</ul>"; inList = false; }
+        if (inTable) { out += "</tbody></table>"; inTable = false; tableHeadDone = false; }
+      };
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) {
+          closeBlocks();
+          continue;
+        }
+        if (line.startsWith("|") && line.endsWith("|")) {
+          if (inList) { out += "</ul>"; inList = false; }
+          const cells = line.slice(1, -1).split("|").map(c => c.trim());
+          if (cells.every(c => /^[-:\s]+$/.test(c))) continue;
+          if (!inTable) {
+            out += `<table><thead><tr>${cells.map(c => `<th>${renderInlineMd(c)}</th>`).join("")}</tr></thead><tbody>`;
+            inTable = true;
+            tableHeadDone = true;
+          } else {
+            out += `<tr>${cells.map(c => `<td>${renderInlineMd(c)}</td>`).join("")}</tr>`;
+          }
+          continue;
+        }
+        if (inTable) { out += "</tbody></table>"; inTable = false; tableHeadDone = false; }
+
+        if (line.startsWith("### ")) {
+          if (inList) { out += "</ul>"; inList = false; }
+          out += `<h3>${renderInlineMd(line.slice(4))}</h3>`;
+        } else if (line.startsWith("## ")) {
+          if (inList) { out += "</ul>"; inList = false; }
+          out += `<h2>${renderInlineMd(line.slice(3))}</h2>`;
+        } else if (line.startsWith("# ")) {
+          if (inList) { out += "</ul>"; inList = false; }
+          out += `<h1>${renderInlineMd(line.slice(2))}</h1>`;
+        } else if (line.startsWith(">")) {
+          if (inList) { out += "</ul>"; inList = false; }
+          out += `<blockquote>${renderInlineMd(line.replace(/^>\s?/, ""))}</blockquote>`;
+        } else if (/^[-*•]\s+/.test(line)) {
+          if (!inList) { out += "<ul>"; inList = true; }
+          out += `<li>${renderInlineMd(line.replace(/^[-*•]\s+/, ""))}</li>`;
+        } else if (/^---+$/.test(line)) {
+          closeBlocks();
+          out += `<hr style="border:none;border-top:1px solid var(--border);margin:10px 0" />`;
+        } else {
+          if (inList) { out += "</ul>"; inList = false; }
+          out += `<p>${renderInlineMd(line)}</p>`;
+        }
+      }
+      closeBlocks();
+      return out || `<div class="empty-state" style="padding:18px">暂无内容</div>`;
+    }
+
     async function openAuditDrawer(eventId) {
+      markEventRead(eventId, true);
       const drawer = document.getElementById("audit-drawer");
       const body = document.getElementById("drawer-body");
       document.getElementById("drawer-title").textContent = "加载信源审计与归档快照...";
       document.getElementById("drawer-sub").textContent = eventId;
-      body.innerHTML = `<div style="padding:24px;text-align:center"><span class="spinner"></span> 正在读取本地归档文件...</div>`;
+      const loadingTip = isGDriveBackend() ? "正在从 Google Drive 云端读取归档与快照..." : "正在读取归档文件与快照...";
+      body.innerHTML = `<div style="padding:24px;text-align:center"><span class="spinner"></span> ${loadingTip}</div>`;
       drawer.classList.add("open");
 
       try {
@@ -2530,7 +3774,7 @@
         const ev = doc.event || {};
         document.getElementById("drawer-title").textContent = ev.title || eventId;
         document.getElementById("drawer-sub").textContent =
-          `${ev.primary_bu || ""} · ${ev.published_date || ""} · ${doc.markdown_path || ""}`;
+          `${isGDriveBackend() ? "☁️ Google Drive · " : ""}${ev.primary_bu || ""} · ${ev.published_date || ""} · ${doc.markdown_path || ""}`;
         APP.drawerCurrentCode = doc.markdown || "";
 
         const sourcesList = doc.sources_enriched || ev.sources || [];
@@ -2540,7 +3784,7 @@
           const citedHtml = citedOthers.length
             ? `<div style="margin-top:4px;font-size:11px;color:#6D28D9">
                  📚 高密度信源 · 另被 <strong>${citedOthers.length}</strong> 张卡片共同引用：
-                 ${citedOthers.map(r => `<a href="javascript:void(0)" onclick="openAuditDrawer('${esc(r.event_id)}')" style="display:inline-block;margin-right:6px;color:#6D28D9">[${esc(r.primary_bu)}] ${esc(r.title.slice(0, 26))}…</a>`).join("")}
+                 ${citedOthers.map(r => `<a href="javascript:void(0)" onclick="openAuditDrawer(${jsArg(r.event_id)})" style="display:inline-block;margin-right:6px;color:#6D28D9">[${esc(r.primary_bu)}] ${esc(r.title.slice(0, 26))}…</a>`).join("")}
                </div>`
             : "";
           const fmtBadge = s.content_type === "pdf"
@@ -2582,38 +3826,55 @@
               <tbody>${sourcesRows}</tbody>
             </table>
           </div>
-          <div style="display:flex;gap:6px;margin-bottom:8px">
-            <button class="btn btn-sm btn-primary" id="tab-drawer-md" onclick="switchDrawerTab('md')">归档 Markdown (YAML Frontmatter)</button>
-            <button class="btn btn-sm btn-outline" id="tab-drawer-snap" onclick="switchDrawerTab('snap')">原始网页原语种快照 (${esc(doc.snapshot_path || "无")})</button>
+          <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">
+            <button class="btn btn-sm btn-primary" id="tab-drawer-rich" onclick="switchDrawerTab('rich')">📖 富文本阅读</button>
+            <button class="btn btn-sm btn-outline" id="tab-drawer-md" onclick="switchDrawerTab('md')">📝 YAML / MD 源码</button>
+            <button class="btn btn-sm btn-outline" id="tab-drawer-snap" onclick="switchDrawerTab('snap')">🌐 原文网页快照</button>
           </div>
-          <pre class="code-pre" id="drawer-code-view">${esc(doc.markdown || "")}</pre>
+          <div class="md-reader" id="drawer-rich-view"></div>
+          <pre class="code-pre" id="drawer-code-view" style="display:none"></pre>
         `;
         body.dataset.md = doc.markdown || "";
         body.dataset.snap = doc.snapshot || "（该事件暂无独立网页快照文件）";
+        switchDrawerTab("rich");
       } catch (err) {
         body.innerHTML = `<div class="empty-state">加载失败: ${esc(err.message)}</div>`;
       }
     }
 
     function switchDrawerTab(tab) {
+      APP.drawerActiveTab = tab;
       const body = document.getElementById("drawer-body");
+      const richEl = document.getElementById("drawer-rich-view");
       const codeEl = document.getElementById("drawer-code-view");
+      const btnRich = document.getElementById("tab-drawer-rich");
       const btnMd = document.getElementById("tab-drawer-md");
       const btnSnap = document.getElementById("tab-drawer-snap");
-      if (tab === "md") {
+      if (!richEl || !codeEl) return;
+
+      btnRich.className = tab === "rich" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+      btnMd.className = tab === "md" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+      btnSnap.className = tab === "snap" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+
+      if (tab === "rich") {
+        richEl.style.display = "block";
+        codeEl.style.display = "none";
+        richEl.innerHTML = renderMarkdownRich(body.dataset.md || "");
+        APP.drawerCurrentCode = body.dataset.md || "";
+      } else if (tab === "md") {
+        richEl.style.display = "none";
+        codeEl.style.display = "block";
         codeEl.textContent = body.dataset.md || "";
         APP.drawerCurrentCode = codeEl.textContent;
-        btnMd.className = "btn btn-sm btn-primary";
-        btnSnap.className = "btn btn-sm btn-outline";
       } else {
-        codeEl.textContent = body.dataset.snap || "";
-        APP.drawerCurrentCode = codeEl.textContent;
-        btnMd.className = "btn btn-sm btn-outline";
-        btnSnap.className = "btn btn-sm btn-primary";
+        richEl.style.display = "block";
+        codeEl.style.display = "none";
+        richEl.innerHTML = renderMarkdownRich(body.dataset.snap || "");
+        APP.drawerCurrentCode = body.dataset.snap || "";
       }
     }
 
-    function copyDrawerCode() { copyText(APP.drawerCurrentCode, "已复制归档源码"); }
+    function copyDrawerCode() { copyText(APP.drawerCurrentCode, "已复制当前归档内容"); }
     function closeAuditDrawer() { document.getElementById("audit-drawer").classList.remove("open"); }
 
     // =========================================================================
@@ -2623,9 +3884,11 @@
       const btn = document.getElementById("btn-refresh");
       const prog = document.getElementById("refresh-progress");
       const progText = document.getElementById("refresh-progress-text");
+      const scopeLabel = APP.selectedBU === "ALL" ? "全集团 5 大板块" : `${APP.selectedBU} 板块`;
       btn.disabled = true;
+      btn.textContent = `⏳ 正在刷新 ${scopeLabel}...`;
       prog.classList.add("visible");
-      progText.textContent = "Step 1/3 热点优先检索 → Step 2/3 五大板块采集 → Step 3/3 刷新滑动窗口...";
+      progText.textContent = `Step 1/3 热点优先检索 → Step 2/3 ${scopeLabel}采集 → Step 3/3 同步云端滑动窗口...`;
 
       try {
         const res = await apiFetch("/api/refresh", {
@@ -2634,7 +3897,7 @@
           body: JSON.stringify({ bu: APP.selectedBU }),
         });
         showToast(
-          `刷新完成：新增 ${res.new_events_count} 条，合并 ${res.merged_events_count} 条，命中热点 ${(res.watchlist_hits || []).length} 项`,
+          `刷新完成（${scopeLabel}）：新增 ${res.new_events_count} 条，合并 ${res.merged_events_count} 条，命中热点 ${(res.watchlist_hits || []).length} 项`,
           "success"
         );
         await loadDashboard();
@@ -2642,6 +3905,7 @@
         showToast(`刷新失败: ${err.message}`, "error");
       } finally {
         btn.disabled = false;
+        updateRefreshButtonLabel();
         prog.classList.remove("visible");
       }
     }
@@ -3025,6 +4289,7 @@
       APP.archiveMode = mode;
       document.getElementById("btn-arch-mode-timeline").className = mode === "timeline" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
       document.getElementById("btn-arch-mode-table").className = mode === "table" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+      savePrefs();
       renderArchiveResults();
     }
 
@@ -3192,36 +4457,89 @@
       }
     }
 
+    function toggleHideClusterNoise(checked) {
+      APP.hideClusterNoise = Boolean(checked);
+      savePrefs();
+      renderClusterView();
+    }
+
+    function zoomUmap(factor) {
+      APP.umapZoom = Math.max(0.75, Math.min(2.6, Number((APP.umapZoom * factor).toFixed(2))));
+      renderClusterView();
+    }
+
+    function resetUmapZoom() {
+      APP.umapZoom = 1;
+      renderClusterView();
+    }
+
+    function onUmapBubbleClick(eventId, clusterId) {
+      if (APP.selectedClusterId === clusterId && eventId) {
+        openAuditDrawer(eventId);
+      } else {
+        selectCluster(clusterId);
+      }
+    }
+
+    function getSelectedClusterObj() {
+      const clusters = (APP.dashboard && APP.dashboard.clusters_summary && APP.dashboard.clusters_summary.clusters) || [];
+      return clusters.find(c => c.cluster_id === APP.selectedClusterId) || clusters[0] || null;
+    }
+
+    async function exportCurrentClusterBrief() {
+      const target = getSelectedClusterObj();
+      if (!target || !(target.timeline || []).length) return showToast("当前专题簇暂无可导出事件", "error");
+      const ids = target.timeline.map(t => t.event_id).filter(Boolean);
+      const btn = document.getElementById("btn-cluster-export");
+      await exportBriefByIds(ids, `Orange 专题聚类简报：${target.cluster_name}`, btn);
+    }
+
+    function trackCurrentCluster() {
+      const target = getSelectedClusterObj();
+      if (!target) return;
+      const primaryBu = (target.bus && target.bus[0]) || "GROUP";
+      const kws = [target.cluster_name, ...(target.next_month_kpis || []).slice(0, 2)].filter(Boolean);
+      openWatchlistModal({
+        title: target.cluster_name,
+        primary_bu: primaryBu,
+        keywords: kws,
+      });
+    }
+
     function renderClusterView() {
       const data = (APP.dashboard && APP.dashboard.clusters_summary) || {};
-      const clusters = data.clusters || [];
-      const points = data.points || [];
+      const allClusters = data.clusters || [];
+      const allPoints = data.points || [];
+
+      const clusters = APP.hideClusterNoise ? allClusters.filter(c => Number(c.cluster_id) >= 0) : allClusters;
+      const points = APP.hideClusterNoise ? allPoints.filter(p => Number(p.cluster_id) >= 0) : allPoints;
 
       document.getElementById("cluster-algo-badge").textContent = `算法: ${data.algorithm || "未运行"}`;
       document.getElementById("cluster-meta-badge").textContent =
         `样本: ${data.total_events || 0} · 专题簇: ${data.cluster_count || 0}`;
 
-      if (APP.selectedClusterId === null && clusters.length > 0) {
+      if ((APP.selectedClusterId === null || !clusters.some(c => c.cluster_id === APP.selectedClusterId)) && clusters.length > 0) {
         APP.selectedClusterId = clusters[0].cluster_id;
       }
 
-      renderUmapSvg(points, clusters);
+      renderUmapSvg(points, clusters, allPoints);
       renderClusterDetail(clusters);
       renderBuDimHeatmap(data.bu_dimension_matrix || {});
       renderTopEntities(data.top_entities || {});
     }
 
-    function renderUmapSvg(points, clusters) {
+    function renderUmapSvg(points, clusters, allPointsRef = null) {
       const svg = document.getElementById("umap-svg");
       const pills = document.getElementById("cluster-pills");
       const W = 640, H = 390, PAD_X = 96, PAD_Y = 56;
 
       if (!points.length) {
-        svg.innerHTML = `<text x="320" y="195" text-anchor="middle" fill="#64748B" font-size="13">暂无聚类坐标数据，请点击右上角「🧬 重新运行二次聚类」</text>`;
+        svg.innerHTML = `<text x="320" y="195" text-anchor="middle" fill="#64748B" font-size="13">暂无聚类坐标数据，请点击右上角「🧬 重新运行二次聚类」或取消勾选隐藏噪点</text>`;
         pills.innerHTML = "";
         return;
       }
 
+      const fullPts = allPointsRef || points;
       const xs = points.map(p => Number(p.x || 0));
       const ys = points.map(p => Number(p.y || 0));
       const minX = Math.min(...xs), maxX = Math.max(...xs);
@@ -3240,20 +4558,48 @@
         content += `<line x1="${PAD_X - 18}" y1="${gy}" x2="${W - PAD_X + 18}" y2="${gy}" stroke="#E2E8F0" stroke-dasharray="3 4" />`;
       }
 
-      // Cluster centroid halos
-      clusters.forEach((c, idx) => {
+      // Compute centroid positions + iterative anti-overlap label placement
+      const clusterMeta = clusters.map((c, idx) => {
         const col = c.cluster_id < 0 ? "#94A3B8" : CLUSTER_COLORS[idx % CLUSTER_COLORS.length];
         const cx = sx(c.centroid.x), cy = sy(c.centroid.y);
-        const r = Math.min(68, 24 + c.size * 5);
+        const r = Math.min(64, 22 + c.size * 4.5);
+        return {
+          c,
+          col,
+          cx,
+          cy,
+          r,
+          lx: Math.max(88, Math.min(W - 88, cx)),
+          ly: Math.max(22, cy - r - 6),
+        };
+      });
+
+      // Push vertically colliding labels apart
+      const sortedLabels = [...clusterMeta].sort((a, b) => a.ly - b.ly);
+      for (let pass = 0; pass < 4; pass++) {
+        for (let i = 1; i < sortedLabels.length; i++) {
+          const prev = sortedLabels[i - 1];
+          const curr = sortedLabels[i];
+          if (Math.abs(curr.lx - prev.lx) < 128 && (curr.ly - prev.ly) < 18) {
+            curr.ly = Math.min(H - 14, prev.ly + 18);
+          }
+        }
+      }
+
+      // Cluster centroid halos
+      clusterMeta.forEach(({ c, col, cx, cy, r, lx, ly }) => {
         const isSel = c.cluster_id === APP.selectedClusterId;
-        const labelX = Math.max(92, Math.min(W - 92, cx));
-        const labelY = Math.max(20, cy - r - 6);
+        const shortName = c.cluster_name.length > 16 ? c.cluster_name.slice(0, 15) + "…" : c.cluster_name;
+        const labelStr = `${shortName} (${c.size})`;
+        const boxW = Math.max(120, Math.min(204, labelStr.length * 8.2 + 20));
+        const clampedLx = Math.max(boxW / 2 + 6, Math.min(W - boxW / 2 - 6, lx));
         content += `
           <g style="cursor:pointer" onclick="selectCluster(${c.cluster_id})">
             <circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="${isSel ? 0.16 : 0.08}"
               stroke="${col}" stroke-width="${isSel ? 2.2 : 1.1}" stroke-dasharray="${isSel ? "" : "4 3"}"></circle>
-            <text x="${labelX}" y="${labelY}" text-anchor="middle" font-size="11" font-weight="700" fill="#1E293B">
-              ${esc(c.cluster_name.slice(0, 14))} (${c.size})
+            <rect x="${(clampedLx - boxW / 2).toFixed(1)}" y="${ly - 12}" width="${boxW.toFixed(1)}" height="17" rx="4" fill="rgba(255,255,255,0.92)" stroke="${isSel ? col : "#E2E8F0"}" stroke-width="${isSel ? 1.2 : 0.8}" />
+            <text x="${clampedLx.toFixed(1)}" y="${ly}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${isSel ? "#0F172A" : "#334155"}">
+              ${esc(labelStr)}
             </text>
           </g>
         `;
@@ -3263,22 +4609,27 @@
       const colorByCid = {};
       clusters.forEach((c, idx) => { colorByCid[c.cluster_id] = c.cluster_id < 0 ? "#94A3B8" : CLUSTER_COLORS[idx % CLUSTER_COLORS.length]; });
 
-      points.forEach((pt, idx) => {
+      points.forEach(pt => {
+        const origIdx = fullPts.indexOf(pt);
         const cx = sx(pt.x), cy = sy(pt.y);
         const col = colorByCid[pt.cluster_id] || "#FF7900";
         const r = 5.5 + Number(pt.importance || 3) * 1.6;
         const isSel = pt.cluster_id === APP.selectedClusterId;
         content += `
-          <circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="${isSel ? 0.92 : 0.65}"
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="${isSel ? 0.94 : 0.62}"
             stroke="#FFFFFF" stroke-width="1.8" style="cursor:pointer"
-            data-pt-idx="${idx}"
-            onmouseenter="showUmapTooltip(event, ${idx})"
+            data-pt-idx="${origIdx}"
+            onmouseenter="showUmapTooltip(event, ${origIdx})"
             onmouseleave="hideUmapTooltip()"
-            onclick="selectCluster(${pt.cluster_id})"></circle>
+            onclick="onUmapBubbleClick(${jsArg(pt.event_id)}, ${pt.cluster_id})"
+            ondblclick="openAuditDrawer(${jsArg(pt.event_id)})"></circle>
         `;
       });
 
-      svg.innerHTML = content;
+      const z = APP.umapZoom || 1;
+      const tx = (W / 2) * (1 - z);
+      const ty = (H / 2) * (1 - z);
+      svg.innerHTML = `<g id="umap-viewport-g" transform="translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) scale(${z})">${content}</g>`;
 
       pills.innerHTML = clusters.map((c, idx) => {
         const col = c.cluster_id < 0 ? "#94A3B8" : CLUSTER_COLORS[idx % CLUSTER_COLORS.length];
@@ -3300,10 +4651,11 @@
       tip.innerHTML = `
         <div style="font-weight:700;margin-bottom:2px">${esc(pt.title)}</div>
         <div style="color:#CBD5E1;font-size:11px">${esc(pt.published_date)} · ${esc(pt.primary_bu)} · ★${pt.importance}</div>
+        <div style="color:#FDBA74;font-size:10.5px;margin-top:2px">双击打开事件审计抽屉</div>
       `;
       tip.style.display = "block";
       tip.style.left = Math.min(wrap.width - 250, Math.max(8, evt.clientX - wrap.left + 12)) + "px";
-      tip.style.top = Math.max(8, evt.clientY - wrap.top - 52) + "px";
+      tip.style.top = Math.max(8, evt.clientY - wrap.top - 64) + "px";
     }
     function hideUmapTooltip() { document.getElementById("umap-tooltip").style.display = "none"; }
 
@@ -3315,20 +4667,26 @@
     function renderClusterDetail(clusters) {
       const target = clusters.find(c => c.cluster_id === APP.selectedClusterId) || clusters[0];
       const body = document.getElementById("cluster-detail-body");
+      const btnExp = document.getElementById("btn-cluster-export");
+      const btnTrk = document.getElementById("btn-cluster-track");
       if (!target) {
         document.getElementById("cluster-detail-title").textContent = "专题簇跨板块演进时间轴";
         document.getElementById("cluster-detail-size").textContent = "暂无数据";
+        if (btnExp) btnExp.style.display = "none";
+        if (btnTrk) btnTrk.style.display = "none";
         body.innerHTML = `<div class="empty-state" style="padding:28px 16px">点击「重新运行二次聚类」生成专题簇洞察。</div>`;
         return;
       }
 
       document.getElementById("cluster-detail-title").textContent = target.cluster_name;
       document.getElementById("cluster-detail-size").textContent = `${target.size} 条事件 · 均星 ★${target.avg_importance}`;
+      if (btnExp) btnExp.style.display = "inline-flex";
+      if (btnTrk) btnTrk.style.display = "inline-flex";
 
       body.innerHTML = `
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px">
           ${(target.bus || []).map(b => `<span class="badge badge-bu-${esc(b)}">${esc(b)}</span>`).join("")}
-          ${(target.dimensions || []).map(d => `<span class="badge badge-dim">${esc(d)}</span>`).join("")}
+          ${(target.dimensions || []).map(d => `<span class="badge badge-dim badge-clickable" onclick="filterByDimension(${jsArg(d)})">${esc(d)}</span>`).join("")}
           ${target.date_range && target.date_range.length ? `<span class="badge badge-watching">${esc(target.date_range.join(" → "))}</span>` : ""}
         </div>
         <div style="background:#FFFBF7;border:1px solid var(--orange-border);border-radius:8px;padding:10px 12px;font-size:12.5px;margin-bottom:10px">
@@ -3348,7 +4706,7 @@
               <div>
                 <span style="font-family:var(--font-mono);font-size:11px;color:var(--orange-dark);font-weight:700">${esc(t.published_date)}</span>
                 <span class="badge badge-bu-${esc(t.primary_bu)}" style="margin:0 5px">${esc(t.primary_bu)}</span>
-                <a href="javascript:void(0)" onclick="openAuditDrawer('${esc(t.event_id)}')" style="font-weight:700;color:var(--text-primary)">${esc(t.title)}</a>
+                <a href="javascript:void(0)" onclick="openAuditDrawer(${jsArg(t.event_id)})" style="font-weight:700;color:var(--text-primary)">${esc(t.title)}</a>
               </div>
               <span style="font-size:11px;color:#F59E0B;white-space:nowrap">★${t.importance}</span>
             </div>
@@ -3428,8 +4786,8 @@
         const maxC = g.items.length ? Math.max(...g.items.map(x => x.count)) : 1;
         const rows = g.items.length
           ? g.items.slice(0, 5).map(it => `
-              <div class="entity-bar-row">
-                <div class="entity-bar-name" title="${esc(it.name)}">${esc(it.name)}</div>
+              <div class="entity-bar-row clickable" onclick="filterByEntity(${jsArg(it.name)})" title="点击跳转实时看板并按「${esc(it.name)}」筛选">
+                <div class="entity-bar-name">${esc(it.name)}</div>
                 <div class="entity-bar-track"><div class="entity-bar-fill" style="width:${Math.round((it.count / maxC) * 100)}%;background:${g.color}"></div></div>
                 <span style="width:26px;text-align:right;font-weight:700">${it.count}</span>
               </div>
@@ -3439,7 +4797,42 @@
       }).join("");
     }
 
+    // =========================================================================
+    // Global Keyboard Shortcuts (/ to Search, Esc to Close Drawers/Modals)
+    // =========================================================================
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        const drawer = document.getElementById("audit-drawer");
+        if (drawer && drawer.classList.contains("open")) {
+          closeAuditDrawer();
+          return;
+        }
+        const openModals = [...document.querySelectorAll(".modal-backdrop.open")];
+        if (openModals.length) {
+          openModals[openModals.length - 1].classList.remove("open");
+        }
+        return;
+      }
+
+      const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (APP.activeView === "archive") {
+          const el = document.getElementById("arch-keyword");
+          if (el) setTimeout(() => { el.focus(); el.select(); }, 0);
+        } else {
+          if (APP.activeView !== "live") switchView("live");
+          const el = document.getElementById("live-keyword");
+          if (el) setTimeout(() => { el.focus(); el.select(); }, 0);
+        }
+      }
+    });
+
     // Boot
+    applyPrefsToUI();
     loadDashboard();
   </script>
 </body>
