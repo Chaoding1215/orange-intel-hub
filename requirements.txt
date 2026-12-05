@@ -14,4 +14,6 @@ scikit-learn>=1.5.2
 umap-learn>=0.5.7
 hdbscan>=0.8.40
 pypdf>=5.0.0
+google-api-python-client>=2.150.0
+google-auth>=2.35.0
 pytest>=8.3.0

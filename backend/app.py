@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import os
 import re
+import secrets
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -12,10 +15,11 @@ from typing import Any
 import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from backend.archive_engine import ArchiveEngine, VALID_BUS, _cosine_similarities
+from backend.storage_backend import StorageWriteLockError
 from backend.collector import (
     IntelCollector,
     archive_watchlist_item,
@@ -593,6 +597,46 @@ def create_app(
         allow_headers=["*"],
     )
 
+    # Optional HTTP Basic Auth middleware for public Cloud Run Service deployment
+    if cfg.dashboard_auth_user and cfg.dashboard_auth_pass:
+
+        @app.middleware("http")
+        async def basic_auth_middleware(request: Request, call_next: Any) -> Response:
+            if request.url.path in ("/healthz", "/readyz"):
+                return await call_next(request)
+            auth_header = request.headers.get("Authorization") or ""
+            if auth_header.startswith("Basic "):
+                try:
+                    decoded = base64.b64decode(auth_header[6:].strip()).decode("utf-8")
+                    user, _, pwd = decoded.partition(":")
+                    if secrets.compare_digest(user, cfg.dashboard_auth_user) and secrets.compare_digest(
+                        pwd, cfg.dashboard_auth_pass
+                    ):
+                        return await call_next(request)
+                except Exception:
+                    pass
+            return Response(
+                content="Authentication required",
+                status_code=401,
+                headers={"WWW-Authenticate": 'Basic realm="Orange Intel Hub"'},
+            )
+
+    @app.exception_handler(StorageWriteLockError)
+    async def handle_write_lock_error(_request: Request, exc: StorageWriteLockError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": {"message": str(exc), "holder": exc.holder}},
+        )
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "service": os.getenv("K_SERVICE", "local"),
+            "revision": os.getenv("K_REVISION", "dev"),
+            "storage": archive.storage.describe(),
+        }
+
     # Expose internals for testing/inspection
     app.state.settings = cfg
     app.state.llm = llm
@@ -625,7 +669,9 @@ def create_app(
     # -----------------------------------------------------------------------
 
     @app.get("/api/dashboard")
-    def get_dashboard() -> dict[str, Any]:
+    def get_dashboard(fresh: bool = False) -> dict[str, Any]:
+        if fresh:
+            archive.storage.invalidate_cache(clear_ids=False)
         active_feed, _ = archive.load_active_feed()
         dimensions = load_dimensions(cfg)
         taxonomy = load_taxonomy(cfg)
@@ -706,6 +752,12 @@ def create_app(
                 "last_auto_archived_watchlists_count": int(state.get("last_auto_archived_watchlists_count", 0)),
             },
             "storage_status": storage_status,
+            "runtime_env": {
+                "platform": "cloud_run" if os.getenv("K_SERVICE") else "local",
+                "service": os.getenv("K_SERVICE", ""),
+                "revision": os.getenv("K_REVISION", ""),
+                "auth_enabled": bool(cfg.dashboard_auth_user and cfg.dashboard_auth_pass),
+            },
             "config_status": {
                 "has_gemini_key": llm.has_gemini_key,
                 "embedding_provider": cfg.embedding_provider,
@@ -791,6 +843,8 @@ def create_app(
                 skip_search=req.skip_search,
             )
             return result
+        except StorageWriteLockError:
+            raise
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
@@ -811,55 +865,56 @@ def create_app(
     @app.post("/api/events/{event_id}/archive")
     def manual_archive_event(event_id: str, payload: ManualArchiveEventRequest | None = None) -> dict[str, Any]:
         req = payload or ManualArchiveEventRequest(confirmed=True, remove_linked_watchlists=True)
-        ev = archive.find_event_by_id(event_id)
-        if not ev:
-            raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
+        with archive.storage.write_lock(owner="api.manual_archive_event", ttl_seconds=120, wait_timeout_seconds=25.0):
+            ev = archive.find_event_by_id(event_id)
+            if not ev:
+                raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
 
-        watchlist = load_watchlist(cfg)
-        ev_wl_ids = set(ev.get("watchlist_ids") or [])
-        if ev.get("watchlist_id"):
-            ev_wl_ids.add(str(ev["watchlist_id"]))
+            watchlist = load_watchlist(cfg)
+            ev_wl_ids = set(ev.get("watchlist_ids") or [])
+            if ev.get("watchlist_id"):
+                ev_wl_ids.add(str(ev["watchlist_id"]))
 
-        linked_active_watchlists = [
-            w
-            for w in watchlist
-            if str(w.get("status") or "").upper() != "ARCHIVED"
-            and (event_id in (w.get("linked_event_ids") or []) or w.get("id") in ev_wl_ids)
-        ]
+            linked_active_watchlists = [
+                w
+                for w in watchlist
+                if str(w.get("status") or "").upper() != "ARCHIVED"
+                and (event_id in (w.get("linked_event_ids") or []) or w.get("id") in ev_wl_ids)
+            ]
 
-        if linked_active_watchlists and not req.confirmed:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "message": "该活跃情报已被热点卡片关联，需要二次确认后同步移除关联热点。",
-                    "linked_watchlists": [
-                        {"id": w["id"], "title": w["title"], "primary_bu": w.get("primary_bu", "GROUP")}
-                        for w in linked_active_watchlists
-                    ],
-                },
-            )
-
-        removed_watchlists: list[dict[str, Any]] = []
-        removed_wl_ids: list[str] = []
-        if linked_active_watchlists and req.remove_linked_watchlists:
-            for w in linked_active_watchlists:
-                archive_watchlist_item(watchlist, w["id"], reason="EVENT_MANUAL_ARCHIVE")
-                removed_wl_ids.append(w["id"])
-                removed_watchlists.append(
-                    {"id": w["id"], "title": w.get("title", ""), "primary_bu": w.get("primary_bu", "GROUP")}
+            if linked_active_watchlists and not req.confirmed:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "message": "该活跃情报已被热点卡片关联，需要二次确认后同步移除关联热点。",
+                        "linked_watchlists": [
+                            {"id": w["id"], "title": w["title"], "primary_bu": w.get("primary_bu", "GROUP")}
+                            for w in linked_active_watchlists
+                        ],
+                    },
                 )
-            save_watchlist(cfg, watchlist)
-            archive.unlink_watchlist_from_events(removed_wl_ids)
 
-        arc_res = archive.archive_events([event_id], reason="MANUAL", rebuild_feed=True)
-        return {
-            "status": "ok",
-            "archived_event_id": event_id,
-            "archived_count": arc_res["archived_count"],
-            "removed_watchlists": removed_watchlists,
-            "removed_watchlists_count": len(removed_watchlists),
-            "active_remaining": arc_res["active_remaining"],
-        }
+            removed_watchlists: list[dict[str, Any]] = []
+            removed_wl_ids: list[str] = []
+            if linked_active_watchlists and req.remove_linked_watchlists:
+                for w in linked_active_watchlists:
+                    archive_watchlist_item(watchlist, w["id"], reason="EVENT_MANUAL_ARCHIVE")
+                    removed_wl_ids.append(w["id"])
+                    removed_watchlists.append(
+                        {"id": w["id"], "title": w.get("title", ""), "primary_bu": w.get("primary_bu", "GROUP")}
+                    )
+                save_watchlist(cfg, watchlist)
+                archive.unlink_watchlist_from_events(removed_wl_ids)
+
+            arc_res = archive.archive_events([event_id], reason="MANUAL", rebuild_feed=True)
+            return {
+                "status": "ok",
+                "archived_event_id": event_id,
+                "archived_count": arc_res["archived_count"],
+                "removed_watchlists": removed_watchlists,
+                "removed_watchlists_count": len(removed_watchlists),
+                "active_remaining": arc_res["active_remaining"],
+            }
 
     @app.post("/api/events/batch-archive")
     def batch_manual_archive_events(payload: BatchArchiveEventsRequest) -> dict[str, Any]:
@@ -867,59 +922,61 @@ def create_app(
         if not target_ids:
             raise HTTPException(status_code=400, detail="请先勾选至少一条活跃卡片再执行批量手动归档")
 
-        target_set = set(target_ids)
-        feed, _ = archive.load_active_feed()
-        active_by_id = {ev.get("event_id"): ev for ev in (feed.get("events") or []) if ev.get("event_id")}
+        with archive.storage.write_lock(owner="api.batch_archive_events", ttl_seconds=180, wait_timeout_seconds=25.0):
+            target_set = set(target_ids)
+            feed, _ = archive.load_active_feed()
+            active_by_id = {ev.get("event_id"): ev for ev in (feed.get("events") or []) if ev.get("event_id")}
 
-        # Collect all watchlist_ids referenced by any of the selected events
-        referenced_wl_ids: set[str] = set()
-        for eid in target_ids:
-            ev = active_by_id.get(eid) or archive.find_event_by_id(eid)
-            if not ev:
-                continue
-            for wid in ev.get("watchlist_ids") or []:
-                referenced_wl_ids.add(str(wid))
-            if ev.get("watchlist_id"):
-                referenced_wl_ids.add(str(ev["watchlist_id"]))
+            # Collect all watchlist_ids referenced by any of the selected events
+            referenced_wl_ids: set[str] = set()
+            for eid in target_ids:
+                ev = active_by_id.get(eid) or archive.find_event_by_id(eid)
+                if not ev:
+                    continue
+                for wid in ev.get("watchlist_ids") or []:
+                    referenced_wl_ids.add(str(wid))
+                if ev.get("watchlist_id"):
+                    referenced_wl_ids.add(str(ev["watchlist_id"]))
 
-        watchlist = load_watchlist(cfg)
-        removed_watchlists: list[dict[str, Any]] = []
-        removed_wl_ids: list[str] = []
-        for w in watchlist:
-            if str(w.get("status") or "").upper() == "ARCHIVED":
-                continue
-            wid = str(w.get("id") or "")
-            linked_set = {str(x) for x in (w.get("linked_event_ids") or [])}
-            if (linked_set & target_set) or (wid in referenced_wl_ids):
-                archive_watchlist_item(watchlist, wid, reason="EVENT_MANUAL_ARCHIVE")
-                removed_wl_ids.append(wid)
-                removed_watchlists.append(
-                    {"id": wid, "title": w.get("title", ""), "primary_bu": w.get("primary_bu", "GROUP")}
-                )
+            watchlist = load_watchlist(cfg)
+            removed_watchlists: list[dict[str, Any]] = []
+            removed_wl_ids: list[str] = []
+            for w in watchlist:
+                if str(w.get("status") or "").upper() == "ARCHIVED":
+                    continue
+                wid = str(w.get("id") or "")
+                linked_set = {str(x) for x in (w.get("linked_event_ids") or [])}
+                if (linked_set & target_set) or (wid in referenced_wl_ids):
+                    archive_watchlist_item(watchlist, wid, reason="EVENT_MANUAL_ARCHIVE")
+                    removed_wl_ids.append(wid)
+                    removed_watchlists.append(
+                        {"id": wid, "title": w.get("title", ""), "primary_bu": w.get("primary_bu", "GROUP")}
+                    )
 
-        if removed_wl_ids:
-            save_watchlist(cfg, watchlist)
-            archive.unlink_watchlist_from_events(removed_wl_ids)
+            if removed_wl_ids:
+                save_watchlist(cfg, watchlist)
+                archive.unlink_watchlist_from_events(removed_wl_ids)
 
-        arc_res = archive.archive_events(target_ids, reason="MANUAL", rebuild_feed=True)
-        return {
-            "status": "ok",
-            "archived_event_ids": arc_res["archived_event_ids"],
-            "archived_count": arc_res["archived_count"],
-            "removed_watchlists": removed_watchlists,
-            "removed_watchlists_count": len(removed_watchlists),
-            "active_remaining": arc_res["active_remaining"],
-        }
+            arc_res = archive.archive_events(target_ids, reason="MANUAL", rebuild_feed=True)
+            return {
+                "status": "ok",
+                "archived_event_ids": arc_res["archived_event_ids"],
+                "archived_count": arc_res["archived_count"],
+                "removed_watchlists": removed_watchlists,
+                "removed_watchlists_count": len(removed_watchlists),
+                "active_remaining": arc_res["active_remaining"],
+            }
 
     @app.post("/api/archive/auto-sweep")
     def trigger_auto_archive_sweep(payload: AutoArchiveSweepRequest | None = None) -> dict[str, Any]:
         req = payload or AutoArchiveSweepRequest()
         days = req.auto_archive_days if req.auto_archive_days is not None else cfg.auto_archive_days
-        watchlist = load_watchlist(cfg)
-        result = archive.run_auto_archive(watchlist, auto_archive_days=days)
-        if result.get("archived_watchlists_count", 0) > 0:
-            save_watchlist(cfg, watchlist)
-        return {"status": "ok", **result}
+        with archive.storage.write_lock(owner="api.auto_archive_sweep", ttl_seconds=300, wait_timeout_seconds=30.0):
+            watchlist = load_watchlist(cfg)
+            result = archive.run_auto_archive(watchlist, auto_archive_days=days)
+            if result.get("archived_watchlists_count", 0) > 0:
+                save_watchlist(cfg, watchlist)
+            return {"status": "ok", **result}
 
     # -----------------------------------------------------------------------
     # 4. Watchlist CRUD & State Machine Endpoints
@@ -951,117 +1008,119 @@ def create_app(
         norm_title = normalize_terminology(title, term_map)
         bu = req.primary_bu.upper() if req.primary_bu.upper() in VALID_BUS else "GROUP"
 
-        watchlist = load_watchlist(cfg)
-        today = today_utc()
-        wid = f"wl_{bu.lower()}_{slugify(norm_title, max_length=24)}_{short_hash(norm_title + utc_now_iso(), 4)}"
-        keywords = [k.strip() for k in req.keywords if k and k.strip()] or [norm_title]
+        with archive.storage.write_lock(owner="api.create_watchlist", ttl_seconds=120, wait_timeout_seconds=25.0):
+            watchlist = load_watchlist(cfg)
+            today = today_utc()
+            wid = f"wl_{bu.lower()}_{slugify(norm_title, max_length=24)}_{short_hash(norm_title + utc_now_iso(), 4)}"
+            keywords = [k.strip() for k in req.keywords if k and k.strip()] or [norm_title]
 
-        # Strict 1-to-N linking: merge explicit linked_event_ids + anchor linked_event_id,
-        # and run lightweight clustering over active_30d when auto_cluster is enabled & no explicit list was passed.
-        explicit_ids = list(
-            dict.fromkeys(
-                [str(eid).strip() for eid in (req.linked_event_ids or []) if str(eid).strip()]
-                + ([req.linked_event_id.strip()] if req.linked_event_id and req.linked_event_id.strip() else [])
-            )
-        )
-
-        cluster_info: dict[str, Any] | None = None
-        if req.auto_cluster and not req.linked_event_ids:
-            active_feed, active_embs = archive.load_active_feed()
-            active_events = active_feed.get("events") or []
-            if active_events:
-                cluster_info = _discover_watchlist_cluster(
-                    active_events=active_events,
-                    active_embs=active_embs,
-                    llm=llm,
-                    anchor_event_id=req.linked_event_id,
-                    title=norm_title,
-                    primary_bu=bu,
-                    keywords=keywords,
+            explicit_ids = list(
+                dict.fromkeys(
+                    [str(eid).strip() for eid in (req.linked_event_ids or []) if str(eid).strip()]
+                    + ([req.linked_event_id.strip()] if req.linked_event_id and req.linked_event_id.strip() else [])
                 )
-                for m in cluster_info.get("matched_events") or []:
-                    eid = m.get("event_id")
-                    if eid and eid not in explicit_ids:
-                        explicit_ids.append(eid)
+            )
 
-        # Bidirectionally persist watchlist_ids onto all linked events (active_30d + monthly archive)
-        persisted_ids = archive.link_events_to_watchlist(wid, explicit_ids) if explicit_ids else []
-        final_linked_ids = list(dict.fromkeys(explicit_ids + persisted_ids))
+            cluster_info: dict[str, Any] | None = None
+            if req.auto_cluster and not req.linked_event_ids:
+                active_feed, active_embs = archive.load_active_feed()
+                active_events = active_feed.get("events") or []
+                if active_events:
+                    cluster_info = _discover_watchlist_cluster(
+                        active_events=active_events,
+                        active_embs=active_embs,
+                        llm=llm,
+                        anchor_event_id=req.linked_event_id,
+                        title=norm_title,
+                        primary_bu=bu,
+                        keywords=keywords,
+                    )
+                    for m in cluster_info.get("matched_events") or []:
+                        eid = m.get("event_id")
+                        if eid and eid not in explicit_ids:
+                            explicit_ids.append(eid)
 
-        new_item = {
-            "id": wid,
-            "title": norm_title,
-            "primary_bu": bu,
-            "keywords": keywords,
-            "created_date": today.isoformat(),
-            "last_updated_date": today.isoformat(),
-            "observation_due_date": (today + timedelta(days=cfg.watchlist_expire_days)).isoformat(),
-            "extended_count": 0,
-            "status": "ACTIVE",
-            "linked_event_ids": final_linked_ids,
-            "last_checked_at": None,
-        }
-        watchlist.insert(0, new_item)
-        save_watchlist(cfg, watchlist)
-        return {
-            "item": enrich_watchlist_item(new_item, expire_days=cfg.watchlist_expire_days),
-            "linked_count": len(final_linked_ids),
-            "cluster_preview": cluster_info,
-            "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
-        }
+            persisted_ids = archive.link_events_to_watchlist(wid, explicit_ids) if explicit_ids else []
+            final_linked_ids = list(dict.fromkeys(explicit_ids + persisted_ids))
+
+            new_item = {
+                "id": wid,
+                "title": norm_title,
+                "primary_bu": bu,
+                "keywords": keywords,
+                "created_date": today.isoformat(),
+                "last_updated_date": today.isoformat(),
+                "observation_due_date": (today + timedelta(days=cfg.watchlist_expire_days)).isoformat(),
+                "extended_count": 0,
+                "status": "ACTIVE",
+                "linked_event_ids": final_linked_ids,
+                "last_checked_at": None,
+            }
+            watchlist.insert(0, new_item)
+            save_watchlist(cfg, watchlist)
+            return {
+                "item": enrich_watchlist_item(new_item, expire_days=cfg.watchlist_expire_days),
+                "linked_count": len(final_linked_ids),
+                "cluster_preview": cluster_info,
+                "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
+            }
 
     @app.patch("/api/watchlist/{item_id}/extend")
     def extend_watchlist(item_id: str, payload: ExtendWatchlistRequest | None = None) -> dict[str, Any]:
         days = payload.days if payload else cfg.watchlist_expire_days
-        watchlist = load_watchlist(cfg)
-        updated_item = extend_watchlist_item(watchlist, item_id, extend_days=max(1, days))
-        if not updated_item:
-            raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
-        save_watchlist(cfg, watchlist)
-        return {
-            "item": updated_item,
-            "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
-        }
+        with archive.storage.write_lock(owner="api.extend_watchlist", ttl_seconds=120, wait_timeout_seconds=25.0):
+            watchlist = load_watchlist(cfg)
+            updated_item = extend_watchlist_item(watchlist, item_id, extend_days=max(1, days))
+            if not updated_item:
+                raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
+            save_watchlist(cfg, watchlist)
+            return {
+                "item": updated_item,
+                "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
+            }
 
     @app.post("/api/watchlist/{item_id}/unfollow")
     def unfollow_watchlist(item_id: str) -> dict[str, Any]:
-        watchlist = load_watchlist(cfg)
-        removed_item = unfollow_watchlist_item(watchlist, item_id)
-        if not removed_item:
-            raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
-        save_watchlist(cfg, watchlist)
-        archive.unlink_watchlist_from_events([item_id])
-        return {
-            "item": enrich_watchlist_item(removed_item, expire_days=cfg.watchlist_expire_days),
-            "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
-        }
+        with archive.storage.write_lock(owner="api.unfollow_watchlist", ttl_seconds=120, wait_timeout_seconds=25.0):
+            watchlist = load_watchlist(cfg)
+            removed_item = unfollow_watchlist_item(watchlist, item_id)
+            if not removed_item:
+                raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
+            save_watchlist(cfg, watchlist)
+            archive.unlink_watchlist_from_events([item_id])
+            return {
+                "item": enrich_watchlist_item(removed_item, expire_days=cfg.watchlist_expire_days),
+                "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
+            }
 
     @app.post("/api/watchlist/{item_id}/archive")
     def archive_watchlist(item_id: str, payload: ArchiveWatchlistRequest | None = None) -> dict[str, Any]:
         req = payload or ArchiveWatchlistRequest(confirmed=True)
         if not req.confirmed:
             raise HTTPException(status_code=400, detail="Manual confirmation is required to archive a watchlist topic")
-        watchlist = load_watchlist(cfg)
-        archived_item = archive_watchlist_item(watchlist, item_id)
-        if not archived_item:
-            raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
-        save_watchlist(cfg, watchlist)
-        return {
-            "item": enrich_watchlist_item(archived_item, expire_days=cfg.watchlist_expire_days),
-            "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
-        }
+        with archive.storage.write_lock(owner="api.archive_watchlist", ttl_seconds=120, wait_timeout_seconds=25.0):
+            watchlist = load_watchlist(cfg)
+            archived_item = archive_watchlist_item(watchlist, item_id)
+            if not archived_item:
+                raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
+            save_watchlist(cfg, watchlist)
+            return {
+                "item": enrich_watchlist_item(archived_item, expire_days=cfg.watchlist_expire_days),
+                "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
+            }
 
     @app.post("/api/watchlist/{item_id}/reactivate")
     def reactivate_watchlist(item_id: str) -> dict[str, Any]:
-        watchlist = load_watchlist(cfg)
-        restored = reactivate_watchlist_item(watchlist, item_id, expire_days=cfg.watchlist_expire_days)
-        if not restored:
-            raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
-        save_watchlist(cfg, watchlist)
-        return {
-            "item": restored,
-            "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
-        }
+        with archive.storage.write_lock(owner="api.reactivate_watchlist", ttl_seconds=120, wait_timeout_seconds=25.0):
+            watchlist = load_watchlist(cfg)
+            restored = reactivate_watchlist_item(watchlist, item_id, expire_days=cfg.watchlist_expire_days)
+            if not restored:
+                raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
+            save_watchlist(cfg, watchlist)
+            return {
+                "item": restored,
+                "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
+            }
 
     # -----------------------------------------------------------------------
     # 5. Custom Dimensions Overlap Analysis & Creation
@@ -1279,20 +1338,21 @@ def create_app(
         if not req.label.strip():
             raise HTTPException(status_code=400, detail="Dimension label is required")
 
-        dimensions = load_dimensions(cfg)
-        if any(d.get("code") == raw_code for d in dimensions):
-            raise HTTPException(status_code=409, detail=f"Dimension code '{raw_code}' already exists")
+        with archive.storage.write_lock(owner="api.create_dimension", ttl_seconds=120, wait_timeout_seconds=25.0):
+            dimensions = load_dimensions(cfg)
+            if any(d.get("code") == raw_code for d in dimensions):
+                raise HTTPException(status_code=409, detail=f"Dimension code '{raw_code}' already exists")
 
-        new_dim = {
-            "code": raw_code,
-            "label": req.label.strip(),
-            "description": req.description.strip(),
-            "keywords": [k.strip() for k in req.keywords if k and k.strip()],
-            "is_custom": True,
-        }
-        dimensions.append(new_dim)
-        save_dimensions(cfg, dimensions)
-        return {"dimension": new_dim, "dimensions": dimensions}
+            new_dim = {
+                "code": raw_code,
+                "label": req.label.strip(),
+                "description": req.description.strip(),
+                "keywords": [k.strip() for k in req.keywords if k and k.strip()],
+                "is_custom": True,
+            }
+            dimensions.append(new_dim)
+            save_dimensions(cfg, dimensions)
+            return {"dimension": new_dim, "dimensions": dimensions}
 
     # -----------------------------------------------------------------------
     # 6. Private Source Inspection (3-Step Serial) & User-Adjudicated Commit
@@ -1529,68 +1589,68 @@ def create_app(
 
     @app.post("/api/private-source/commit")
     def commit_private_source(req: PrivateCommitRequest) -> dict[str, Any]:
-        committed: list[dict[str, Any]] = []
-        discarded_count = 0
+        with archive.storage.write_lock(owner="api.commit_private_source", ttl_seconds=180, wait_timeout_seconds=25.0):
+            committed: list[dict[str, Any]] = []
+            discarded_count = 0
 
-        for item in req.items:
-            decision = item.decision.lower().strip()
-            if decision == "discard":
-                discarded_count += 1
-                continue
+            for item in req.items:
+                decision = item.decision.lower().strip()
+                if decision == "discard":
+                    discarded_count += 1
+                    continue
 
-            ver_status = "INTERNAL_UNVERIFIED" if decision == "unverified" else "PRIVATE_VERIFIED"
-            pub_date = item.published_date or today_utc().isoformat()
-            local_uri = f"private://local/{pub_date}/{short_hash(item.title + item.content + utc_now_iso(), 12)}"
-            raw_body = item.content or "\n".join(item.summary_points) or item.title
-            if item.conflict_note:
-                raw_body += f"\n\n---\n### 入库复核备注\n{item.conflict_note}\n"
+                ver_status = "INTERNAL_UNVERIFIED" if decision == "unverified" else "PRIVATE_VERIFIED"
+                pub_date = item.published_date or today_utc().isoformat()
+                local_uri = f"private://local/{pub_date}/{short_hash(item.title + item.content + utc_now_iso(), 12)}"
+                raw_body = item.content or "\n".join(item.summary_points) or item.title
+                if item.conflict_note:
+                    raw_body += f"\n\n---\n### 入库复核备注\n{item.conflict_note}\n"
 
-            snap_path = archive.write_snapshot(
-                raw_body,
-                source_name=item.source_name,
-                original_url=local_uri,
-                published_date=pub_date,
-                title=item.title,
-            )
+                snap_path = archive.write_snapshot(
+                    raw_body,
+                    source_name=item.source_name,
+                    original_url=local_uri,
+                    published_date=pub_date,
+                    title=item.title,
+                )
 
-            embed_text = f"{item.title}\n{' '.join(item.summary_points)}\n{raw_body[:1000]}"
-            try:
-                embedding = llm.embed_text(embed_text)
-            except Exception as exc:
-                logger.warning("Embedding failed during private commit, using deterministic hash vector fallback: %s", exc)
-                # Ensure zero-crash fallback vector if offline without embedding provider
-                rng = np.random.default_rng(int(short_hash(embed_text, 8), 16))
-                embedding = rng.standard_normal(768).astype(np.float32)
+                embed_text = f"{item.title}\n{' '.join(item.summary_points)}\n{raw_body[:1000]}"
+                try:
+                    embedding = llm.embed_text(embed_text)
+                except Exception as exc:
+                    logger.warning("Embedding failed during private commit, using deterministic hash vector fallback: %s", exc)
+                    rng = np.random.default_rng(int(short_hash(embed_text, 8), 16))
+                    embedding = rng.standard_normal(768).astype(np.float32)
 
-            raw_event = {
-                "title": item.title,
-                "title_original": item.title,
-                "published_at": f"{pub_date}T00:00:00Z",
-                "published_date": pub_date,
-                "primary_bu": item.primary_bu.upper() if item.primary_bu.upper() in VALID_BUS else "GROUP",
-                "related_bus": item.related_bus or [item.primary_bu.upper()],
-                "dimensions": item.dimensions,
-                "importance": item.importance,
-                "summary_points": item.summary_points or [raw_body[:200]],
-                "evidence_quote": item.evidence_quote or raw_body[:240],
-                "language": "zh",
-                "source_channel": "PRIVATE_LOCAL",
-                "source_name": item.source_name or "本地私有信源",
-                "original_url": local_uri,
-                "snapshot_path": snap_path,
-                "verification_status": ver_status,
+                raw_event = {
+                    "title": item.title,
+                    "title_original": item.title,
+                    "published_at": f"{pub_date}T00:00:00Z",
+                    "published_date": pub_date,
+                    "primary_bu": item.primary_bu.upper() if item.primary_bu.upper() in VALID_BUS else "GROUP",
+                    "related_bus": item.related_bus or [item.primary_bu.upper()],
+                    "dimensions": item.dimensions,
+                    "importance": item.importance,
+                    "summary_points": item.summary_points or [raw_body[:200]],
+                    "evidence_quote": item.evidence_quote or raw_body[:240],
+                    "language": "zh",
+                    "source_channel": "PRIVATE_LOCAL",
+                    "source_name": item.source_name or "本地私有信源",
+                    "original_url": local_uri,
+                    "snapshot_path": snap_path,
+                    "verification_status": ver_status,
+                }
+
+                res = archive.ingest_event(raw_event, embedding, raw_content=raw_body, skip_semantic_dedup=True)
+                committed.append(res["event"])
+
+            active_feed = archive.rebuild_active_feed()
+            return {
+                "committed_count": len(committed),
+                "discarded_count": discarded_count,
+                "committed_events": committed,
+                "total_active_30d": active_feed["total"],
             }
-
-            res = archive.ingest_event(raw_event, embedding, raw_content=raw_body, skip_semantic_dedup=True)
-            committed.append(res["event"])
-
-        active_feed = archive.rebuild_active_feed()
-        return {
-            "committed_count": len(committed),
-            "discarded_count": discarded_count,
-            "committed_events": committed,
-            "total_active_30d": active_feed["total"],
-        }
 
     # -----------------------------------------------------------------------
     # 7. Historical Archive Query (DuckDB + Semantic) & Brief Export
@@ -1639,7 +1699,8 @@ def create_app(
 
     @app.post("/api/analytics/resynthesize")
     def trigger_resynthesize() -> dict[str, Any]:
-        return collector.cross_link_and_resynthesize(months=3)
+        with archive.storage.write_lock(owner="api.resynthesize", ttl_seconds=600, wait_timeout_seconds=30.0):
+            return collector.cross_link_and_resynthesize(months=3)
 
     return app
 

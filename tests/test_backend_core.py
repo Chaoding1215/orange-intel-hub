@@ -100,8 +100,14 @@ class DeterministicStubLLM:
 @pytest.fixture()
 def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     """Create an isolated temporary project root with copied config files (always local storage for isolated tests)."""
+    from backend.storage_backend import reset_shared_storage_cache
+
+    reset_shared_storage_cache()
     monkeypatch.setenv("STORAGE_BACKEND", "local")
     monkeypatch.setenv("GDRIVE_ROOT_FOLDER_ID", "")
+    monkeypatch.setenv("GDRIVE_TRANSPORT", "auto")
+    monkeypatch.setenv("DASHBOARD_AUTH_USER", "")
+    monkeypatch.setenv("DASHBOARD_AUTH_PASS", "")
     cfg_dst = tmp_path / "config"
     shutil.copytree(DEFAULT_BASE_DIR / "config", cfg_dst)
     (tmp_path / "frontend").mkdir(parents=True, exist_ok=True)
@@ -1260,6 +1266,388 @@ def test_batch_manual_archive_removes_linked_watchlists_directly(isolated_settin
     front_wl_ids = {w["id"] for w in dash["watchlist_groups"]["front_screen"]}
     assert w1_id not in front_wl_ids
     assert w2_id in front_wl_ids
+
+
+# ---------------------------------------------------------------------------
+# 15. Google Drive API v3 SDK, OAuth2 Token Parsing & Distributed Write Lock
+# ---------------------------------------------------------------------------
+
+
+def test_parse_oauth_token_payload_formats() -> None:
+    from backend.storage_backend import parse_oauth_token_payload
+
+    # 1. Standard Google authorized_user flat JSON
+    flat_payload = json.dumps(
+        {
+            "type": "authorized_user",
+            "client_id": "flat-client-id.apps.googleusercontent.com",
+            "client_secret": "flat-secret",
+            "refresh_token": "1//flat-refresh",
+            "token": "ya29.flat-access",
+            "token_uri": "https://oauth2.googleapis.com/token",
+        }
+    )
+    parsed_flat = parse_oauth_token_payload(flat_payload)
+    assert parsed_flat is not None
+    assert parsed_flat["client_id"] == "flat-client-id.apps.googleusercontent.com"
+    assert parsed_flat["client_secret"] == "flat-secret"
+    assert parsed_flat["refresh_token"] == "1//flat-refresh"
+    assert parsed_flat["token"] == "ya29.flat-access"
+
+    # 2. Antigravity plugin nested token.json format
+    nested_payload = json.dumps(
+        {
+            "client_id": "agy-client-id.apps.googleusercontent.com",
+            "client_secret": "agy-secret",
+            "email": "user@example.com",
+            "scopes": ["https://www.googleapis.com/auth/drive"],
+            "token": {
+                "access_token": "ya29.nested-access",
+                "refresh_token": "1//nested-refresh",
+                "token_type": "Bearer",
+            },
+        }
+    )
+    parsed_nested = parse_oauth_token_payload(nested_payload)
+    assert parsed_nested is not None
+    assert parsed_nested["client_id"] == "agy-client-id.apps.googleusercontent.com"
+    assert parsed_nested["client_secret"] == "agy-secret"
+    assert parsed_nested["refresh_token"] == "1//nested-refresh"
+    assert parsed_nested["token"] == "ya29.nested-access"
+    assert parsed_nested["scopes"] == ["https://www.googleapis.com/auth/drive"]
+
+    # 3. Missing refresh_token returns None
+    assert parse_oauth_token_payload(json.dumps({"client_id": "x", "client_secret": "y"})) is None
+
+
+class _FakeDriveServer:
+    """In-memory Drive API v3 mock supporting folders, pagination, MediaIoBaseUpload/Download, and trash."""
+
+    def __init__(self, root_id: str = "root_drive_folder") -> None:
+        self.root_id = root_id
+        self.seq = 0
+        self.items: dict[str, dict[str, Any]] = {
+            root_id: {
+                "id": root_id,
+                "name": "orange-intel-hub-data",
+                "mimeType": "application/vnd.google-apps.folder",
+                "parents": [],
+                "trashed": False,
+                "data": b"",
+            }
+        }
+
+    def _next_id(self) -> str:
+        self.seq += 1
+        return f"gd_{self.seq:05d}"
+
+    def make_service(self) -> Any:
+        server = self
+
+        class _Exec:
+            def __init__(self, result: Any) -> None:
+                self._result = result
+
+            def execute(self) -> Any:
+                return self._result
+
+        class _FakeHttpResp:
+            def __init__(self, status: int, content_len: int) -> None:
+                self.status = status
+                self._headers = {"content-length": str(content_len)}
+
+            def get(self, key: str, default: Any = None) -> Any:
+                return self._headers.get(key.lower(), default)
+
+            def __contains__(self, key: str) -> bool:
+                return key.lower() in self._headers
+
+            def __getitem__(self, key: str) -> str:
+                return self._headers[key.lower()]
+
+        class _FakeMediaHttp:
+            def __init__(self, data: bytes) -> None:
+                self._data = data
+
+            def request(self, uri: str, method: str = "GET", *args: Any, **kwargs: Any) -> tuple[Any, bytes]:
+                return _FakeHttpResp(200, len(self._data)), self._data
+
+        class _FakeMediaRequest:
+            def __init__(self, data: bytes) -> None:
+                self.uri = "https://www.googleapis.com/drive/v3/files/mock?alt=media"
+                self.headers: dict[str, str] = {}
+                self.http = _FakeMediaHttp(data)
+
+        class _FilesResource:
+            def list(self, q: str = "", pageSize: int = 100, pageToken: str | None = None, **kwargs: Any) -> _Exec:
+                import re
+
+                parent_match = re.search(r"'([^']+)' in parents", q)
+                name_match = re.search(r"name = '([^']+)'", q)
+                mime_match = re.search(r"mimeType = '([^']+)'", q)
+                require_untrashed = "trashed = false" in q
+
+                matched: list[dict[str, Any]] = []
+                for it in server.items.values():
+                    if require_untrashed and it["trashed"]:
+                        continue
+                    if parent_match and parent_match.group(1) not in it["parents"]:
+                        continue
+                    if name_match and it["name"] != name_match.group(1):
+                        continue
+                    if mime_match and it["mimeType"] != mime_match.group(1):
+                        continue
+                    matched.append(
+                        {
+                            "id": it["id"],
+                            "name": it["name"],
+                            "mimeType": it["mimeType"],
+                            "modifiedTime": "2026-12-05T12:00:00Z",
+                        }
+                    )
+
+                start = int(pageToken) if pageToken else 0
+                limit = min(pageSize, 2)  # Force multi-page pagination coverage even with small datasets
+                page = matched[start : start + limit]
+                next_tok = str(start + limit) if (start + limit) < len(matched) else None
+                res: dict[str, Any] = {"files": page}
+                if next_tok:
+                    res["nextPageToken"] = next_tok
+                return _Exec(res)
+
+            def create(self, body: dict[str, Any], media_body: Any = None, **kwargs: Any) -> _Exec:
+                fid = server._next_id()
+                raw = b""
+                if media_body is not None:
+                    stream = getattr(media_body, "_fd", None)
+                    if stream is not None:
+                        stream.seek(0)
+                        raw = stream.read()
+                server.items[fid] = {
+                    "id": fid,
+                    "name": body["name"],
+                    "mimeType": body.get("mimeType") or (media_body.mimetype() if media_body else "application/octet-stream"),
+                    "parents": list(body.get("parents") or []),
+                    "trashed": False,
+                    "data": raw,
+                }
+                return _Exec({"id": fid})
+
+            def update(self, fileId: str, body: dict[str, Any] | None = None, media_body: Any = None, **kwargs: Any) -> _Exec:
+                it = server.items[fileId]
+                if body and "trashed" in body:
+                    it["trashed"] = bool(body["trashed"])
+                if media_body is not None:
+                    stream = getattr(media_body, "_fd", None)
+                    if stream is not None:
+                        stream.seek(0)
+                        it["data"] = stream.read()
+                return _Exec({"id": fileId})
+
+            def get_media(self, fileId: str, **kwargs: Any) -> _FakeMediaRequest:
+                return _FakeMediaRequest(server.items[fileId]["data"])
+
+        class _Service:
+            def files(self) -> _FilesResource:
+                return _FilesResource()
+
+        return _Service()
+
+
+def test_gdrive_sdk_v3_crud_and_distributed_write_lock() -> None:
+    import time
+    from backend.storage_backend import GDriveStorageBackend, StorageWriteLockError
+
+    server = _FakeDriveServer(root_id="root_orange")
+    client_a = GDriveStorageBackend(
+        root_folder_id="root_orange",
+        transport="sdk",
+        drive_service_factory=server.make_service,
+        cache_ttl_seconds=300.0,
+    )
+    client_b = GDriveStorageBackend(
+        root_folder_id="root_orange",
+        transport="sdk",
+        drive_service_factory=server.make_service,
+        cache_ttl_seconds=300.0,
+    )
+    assert client_a.active_transport == "sdk_v3"
+
+    # 1. Basic CRUD + multi-page pagination (FakeDriveServer paginates at 2 items/page)
+    client_a.write_json("feed/state.json", {"version": 1})
+    client_a.write_text("feed/a.txt", "alpha")
+    client_a.write_text("feed/b.txt", "beta")
+    client_a.write_text("feed/c.txt", "gamma")
+    listed_names = {e["name"] for e in client_b.list_dir("feed")}
+    assert {"state.json", "a.txt", "b.txt", "c.txt"}.issubset(listed_names)
+    assert client_a.delete("feed/c.txt") is True
+    assert client_b.read_text("feed/c.txt") is None or client_b.invalidate_cache(clear_ids=True) is None
+    assert client_b.read_text("feed/c.txt") is None
+
+    # 2. Pre-write cache invalidation: Client A caches v1, Client B updates Drive to v2,
+    #    Client A enters write_lock() -> cache purged -> reads fresh v2!
+    assert client_a.read_json("feed/state.json") == {"version": 1}
+    client_b.write_json("feed/state.json", {"version": 2})
+    # Without lock, Client A still serves stale RAM cache
+    assert client_a.read_json("feed/state.json") == {"version": 1}
+
+    with client_a.write_lock(owner="client_a_writer", ttl_seconds=60, wait_timeout_seconds=2.0) as lk:
+        assert lk["distributed"] is True
+        # Inside write_lock, Client A MUST see v2 from Drive (stale RAM cache was invalidated!)
+        assert client_a.read_json("feed/state.json") == {"version": 2}
+
+        # 3. Same-thread re-entrancy works without deadlock
+        with client_a.write_lock(owner="nested_call", ttl_seconds=60, wait_timeout_seconds=1.0):
+            client_a.write_json("feed/state.json", {"version": 3})
+
+        # 4. Concurrent Client B is blocked and raises StorageWriteLockError after timeout
+        with pytest.raises(StorageWriteLockError) as exc_info:
+            with client_b.write_lock(owner="client_b_blocked", ttl_seconds=60, wait_timeout_seconds=0.25):
+                pass
+        assert exc_info.value.holder is not None
+        assert "client_a_writer" in str(exc_info.value.holder.get("owner", ""))
+
+    # After Client A releases, lock file MUST be trashed and Client B acquires immediately
+    active_locks = [
+        it for it in server.items.values() if it["name"] == ".orange_write_lock.json" and not it["trashed"]
+    ]
+    assert active_locks == []
+    with client_b.write_lock(owner="client_b_after_release", ttl_seconds=60, wait_timeout_seconds=1.0):
+        assert client_b.read_json("feed/state.json") == {"version": 3}
+
+    # 5. Stale/crashed lock reaping: plant an already-expired lock file on Drive and verify auto-reap
+    feed_folder_id = client_a._resolve_folder_id("feed", create=False)
+    assert feed_folder_id is not None
+    expired_payload = {
+        "lock_id": "dead_lock_999",
+        "owner": "crashed_job:123:daily",
+        "acquired_epoch": time.time() - 3600,
+        "expires_epoch": time.time() - 60,
+        "ttl_seconds": 60,
+    }
+    client_a._create_lock_file_raw(feed_folder_id, expired_payload)
+    with client_b.write_lock(owner="client_b_reaper", ttl_seconds=60, wait_timeout_seconds=2.0):
+        assert client_b.read_json("feed/state.json") == {"version": 3}
+
+
+# ---------------------------------------------------------------------------
+# 16. Cloud-Synced Configs, Cloud Run Health/Auth/409 Lock & Cloud Job Runner
+# ---------------------------------------------------------------------------
+
+
+def test_cloud_configs_cloud_run_auth_409_and_job_runner(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+    from contextlib import contextmanager
+    from backend.cloud_job import run_job_task
+    from backend.config_utils import (
+        load_dimensions,
+        load_watchlist,
+        save_dimensions,
+        save_watchlist,
+        sync_configs_to_cloud,
+    )
+    from backend.storage_backend import (
+        GDriveStorageBackend,
+        StorageWriteLockError,
+        _SHARED_STORAGE_CACHE,
+        reset_shared_storage_cache,
+    )
+
+    # 1. Verify cloud-synced watchlist/dimensions via GDriveStorageBackend (mock Drive v3)
+    server = _FakeDriveServer(root_id="root_cfg")
+    cloud_backend = GDriveStorageBackend(
+        root_folder_id="root_cfg",
+        transport="sdk",
+        drive_service_factory=server.make_service,
+        cache_ttl_seconds=60.0,
+    )
+    monkeypatch.setenv("STORAGE_BACKEND", "gdrive")
+    monkeypatch.setenv("GDRIVE_ROOT_FOLDER_ID", "root_cfg")
+    monkeypatch.setenv("GDRIVE_TRANSPORT", "sdk")
+    cloud_settings = load_settings(base_dir=isolated_settings.base_dir)
+
+    reset_shared_storage_cache()
+    cache_key = (
+        "gdrive",
+        str(cloud_settings.base_dir),
+        cloud_settings.gdrive_root_folder_id,
+        cloud_settings.gdrive_root_folder_name,
+        cloud_settings.gdrive_transport,
+        cloud_settings.gdrive_account,
+    )
+    _SHARED_STORAGE_CACHE[cache_key] = cloud_backend
+
+    sync_res = sync_configs_to_cloud(cloud_settings)
+    assert sync_res["synced"] is True
+    assert set(sync_res["uploaded"]) == {"config/watchlist.json", "config/dimensions.json"}
+
+    wl = load_watchlist(cloud_settings)
+    assert len(wl) >= 4
+    wl.append({"id": "wl_cloud_only", "title": "Cloud Watchlist Test", "primary_bu": "OB", "status": "ACTIVE"})
+    save_watchlist(cloud_settings, wl)
+    assert any(w["id"] == "wl_cloud_only" for w in load_watchlist(cloud_settings))
+    # Local bundled config/watchlist.json was NOT mutated when writing to cloud!
+    local_wl_raw = json.loads((cloud_settings.config_dir / "watchlist.json").read_text(encoding="utf-8"))
+    assert not any(w.get("id") == "wl_cloud_only" for w in local_wl_raw)
+
+    dims = load_dimensions(cloud_settings)
+    assert len(dims) >= 5
+    save_dimensions(cloud_settings, dims)
+
+    # 2. Cloud Run Job runner (`healthcheck` & `auto-archive`) against cloud backend
+    hc = run_job_task("healthcheck", settings=cloud_settings, llm_client=DeterministicStubLLM())
+    assert hc["status"] == "ok"
+    assert hc["storage"]["transport"] == "sdk_v3"
+    assert hc["watchlist_count"] == len(wl)
+
+    aa = run_job_task("auto-archive", settings=cloud_settings, llm_client=DeterministicStubLLM())
+    assert aa["status"] == "ok"
+    assert aa["task"] == "auto-archive"
+
+    # 3. Cloud Run Service: /healthz, HTTP Basic Auth middleware, ?fresh=1, and 409 lock contention
+    reset_shared_storage_cache()
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setenv("GDRIVE_ROOT_FOLDER_ID", "")
+    monkeypatch.setenv("DASHBOARD_AUTH_USER", "orange_admin")
+    monkeypatch.setenv("DASHBOARD_AUTH_PASS", "s3cr3t_pass")
+    auth_settings = load_settings(base_dir=isolated_settings.base_dir)
+    app = create_app(settings=auth_settings, llm_client=DeterministicStubLLM())
+    client = TestClient(app)
+
+    # /healthz bypasses Basic Auth for Cloud Run health probes
+    hz = client.get("/healthz")
+    assert hz.status_code == 200
+    assert hz.json()["status"] == "ok"
+
+    # Unauthenticated request to / and /api/dashboard returns 401
+    assert client.get("/").status_code == 401
+    assert client.get("/api/dashboard").status_code == 401
+
+    # Valid Basic Auth succeeds and ?fresh=1 works
+    token = base64.b64encode(b"orange_admin:s3cr3t_pass").decode("ascii")
+    headers = {"Authorization": f"Basic {token}"}
+    dash = client.get("/api/dashboard?fresh=1", headers=headers)
+    assert dash.status_code == 200
+    assert dash.json()["runtime_env"]["auth_enabled"] is True
+
+    # Simulated distributed write lock contention returns HTTP 409 Conflict cleanly
+    @contextmanager
+    def _failing_lock(*args: Any, **kwargs: Any):
+        raise StorageWriteLockError("Lock busy", holder={"owner": "daily-job:1:daily"})
+        yield {}
+
+    monkeypatch.setattr(app.state.archive.storage, "write_lock", _failing_lock)
+    conflict = client.post(
+        "/api/watchlist",
+        json={"title": "Blocked During Job", "primary_bu": "OB", "keywords": ["Bleu"]},
+        headers=headers,
+    )
+    assert conflict.status_code == 409
+    assert "Lock busy" in conflict.json()["detail"]["message"]
+    assert conflict.json()["detail"]["holder"]["owner"] == "daily-job:1:daily"
+
 
 
 

@@ -25,7 +25,7 @@ from backend.config_utils import (
     url_hash,
     utc_now_iso,
 )
-from backend.storage_backend import StorageBackend, build_storage_backend
+from backend.storage_backend import StorageBackend, build_storage_backend, get_shared_storage_backend
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +87,7 @@ class ArchiveEngine:
         storage: StorageBackend | None = None,
     ) -> None:
         self.settings = settings or load_settings()
-        self.storage = storage or build_storage_backend(self.settings)
+        self.storage = storage or get_shared_storage_backend(self.settings)
         self.taxonomy = load_taxonomy(self.settings)
         self.terminology_map: dict[str, str] = self.taxonomy.get("terminology_map") or {}
 

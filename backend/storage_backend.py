@@ -7,14 +7,18 @@ import json
 import logging
 import mimetypes
 import os
+import random
 import re
+import socket
 import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import numpy as np
 import pyarrow as pa
@@ -32,6 +36,15 @@ from backend.config_utils import (
 logger = logging.getLogger(__name__)
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
+WRITE_LOCK_REL_PATH = "feed/.orange_write_lock.json"
+
+
+class StorageWriteLockError(RuntimeError):
+    """Raised when the distributed cross-client write lock cannot be acquired within timeout."""
+
+    def __init__(self, message: str, *, holder: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.holder = holder or {}
 
 
 def normalize_rel_data_path(rel_path: str) -> str:
@@ -93,6 +106,22 @@ class StorageBackend(ABC):
 
     def describe(self) -> dict[str, Any]:
         return {"backend": self.backend_name}
+
+    def invalidate_cache(self, *, clear_ids: bool = False) -> None:
+        """Clear any in-memory caches before a read-modify-write cycle (no-op for uncached backends)."""
+        return None
+
+    @contextmanager
+    def write_lock(
+        self,
+        *,
+        owner: str = "app",
+        ttl_seconds: int = 180,
+        wait_timeout_seconds: float = 30.0,
+    ) -> Iterator[dict[str, Any]]:
+        """Process-local write lock + pre-write cache invalidation (overridden by GDrive for cross-client lock)."""
+        self.invalidate_cache(clear_ids=True)
+        yield {"lock_id": "local", "owner": owner, "distributed": False}
 
     # --- High-level typed helpers (with pre-write integrity verification in RAM) ---
 
@@ -258,12 +287,141 @@ class LocalStorageBackend(StorageBackend):
 
 
 # ---------------------------------------------------------------------------
-# 2. Google Drive Storage Backend (Zero Local Workspace Files!)
+# 2. Google Drive Storage Backend (Pure Python Drive API v3 SDK + OAuth2 Refresh Token)
 # ---------------------------------------------------------------------------
+
+DEFAULT_DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive"]
+DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
+_SHARED_STORAGE_LOCK = threading.RLock()
+_SHARED_STORAGE_CACHE: dict[tuple[str, ...], StorageBackend] = {}
+
+
+def _escape_drive_query_literal(value: str) -> str:
+    return str(value).replace("\\", "\\\\").replace("'", "\\'")
+
+
+def parse_oauth_token_payload(
+    raw_json_or_dict: str | dict[str, Any],
+    *,
+    fallback_token_uri: str = DEFAULT_TOKEN_URI,
+) -> dict[str, Any] | None:
+    """Parse either standard Google authorized_user JSON or Antigravity nested token.json format."""
+    if isinstance(raw_json_or_dict, str):
+        text = raw_json_or_dict.strip()
+        if not text:
+            return None
+        data = json.loads(text)
+    elif isinstance(raw_json_or_dict, dict):
+        data = raw_json_or_dict
+    else:
+        return None
+
+    if not isinstance(data, dict):
+        return None
+
+    # Handle Antigravity gdrive plugin format: {client_id, client_secret, scopes, token: {refresh_token, access_token}}
+    inner = data.get("token") if isinstance(data.get("token"), dict) else {}
+    refresh_token = str(data.get("refresh_token") or inner.get("refresh_token") or "").strip()
+    client_id = str(data.get("client_id") or inner.get("client_id") or "").strip()
+    client_secret = str(data.get("client_secret") or inner.get("client_secret") or "").strip()
+    access_token = str(
+        (data.get("token") if isinstance(data.get("token"), str) else "")
+        or data.get("access_token")
+        or inner.get("access_token")
+        or ""
+    ).strip()
+    token_uri = str(data.get("token_uri") or inner.get("token_uri") or fallback_token_uri).strip() or fallback_token_uri
+    scopes = data.get("scopes") or inner.get("scopes") or DEFAULT_DRIVE_SCOPES
+    if isinstance(scopes, str):
+        scopes = [s for s in scopes.split() if s]
+
+    if not (refresh_token and client_id and client_secret):
+        return None
+
+    return {
+        "token": access_token or None,
+        "refresh_token": refresh_token,
+        "token_uri": token_uri,
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "scopes": list(scopes) if scopes else list(DEFAULT_DRIVE_SCOPES),
+    }
+
+
+def load_gdrive_oauth_credentials(
+    *,
+    oauth_token_json: str = "",
+    oauth_token_file: str = "",
+    oauth_client_id: str = "",
+    oauth_client_secret: str = "",
+    oauth_refresh_token: str = "",
+    oauth_token_uri: str = DEFAULT_TOKEN_URI,
+) -> Any | None:
+    """Resolve Google OAuth2 Credentials from env vars, Secret Manager JSON/file, or local token.json."""
+    try:
+        from google.oauth2.credentials import Credentials
+    except ImportError:
+        return None
+
+    parsed: dict[str, Any] | None = None
+
+    # 1. Explicit split env vars
+    if oauth_refresh_token and oauth_client_id and oauth_client_secret:
+        parsed = {
+            "token": None,
+            "refresh_token": oauth_refresh_token.strip(),
+            "token_uri": (oauth_token_uri or DEFAULT_TOKEN_URI).strip(),
+            "client_id": oauth_client_id.strip(),
+            "client_secret": oauth_client_secret.strip(),
+            "scopes": list(DEFAULT_DRIVE_SCOPES),
+        }
+
+    # 2. Raw JSON string OR mounted Secret Manager file path in GDRIVE_OAUTH_TOKEN_JSON
+    if parsed is None and oauth_token_json:
+        raw_val = oauth_token_json.strip()
+        if raw_val.startswith("{"):
+            parsed = parse_oauth_token_payload(raw_val, fallback_token_uri=oauth_token_uri)
+        else:
+            candidate_path = Path(raw_val)
+            if candidate_path.exists() and candidate_path.is_file():
+                parsed = parse_oauth_token_payload(
+                    candidate_path.read_text(encoding="utf-8"),
+                    fallback_token_uri=oauth_token_uri,
+                )
+
+    # 3. Explicit token file path
+    if parsed is None and oauth_token_file:
+        tf = Path(oauth_token_file.strip())
+        if tf.exists() and tf.is_file():
+            parsed = parse_oauth_token_payload(tf.read_text(encoding="utf-8"), fallback_token_uri=oauth_token_uri)
+
+    # 4. Local developer auto-discovery (~/.gemini/antigravity/plugin_data/gdrive/token.json)
+    if parsed is None:
+        default_local = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "gdrive" / "token.json"
+        if default_local.exists() and default_local.is_file():
+            try:
+                parsed = parse_oauth_token_payload(
+                    default_local.read_text(encoding="utf-8"),
+                    fallback_token_uri=oauth_token_uri,
+                )
+            except Exception as exc:
+                logger.warning("Failed parsing local default Drive token.json: %s", exc)
+
+    if not parsed:
+        return None
+
+    return Credentials(
+        token=parsed["token"],
+        refresh_token=parsed["refresh_token"],
+        token_uri=parsed["token_uri"],
+        client_id=parsed["client_id"],
+        client_secret=parsed["client_secret"],
+        scopes=parsed["scopes"],
+    )
 
 
 class GDriveStorageBackend(StorageBackend):
-    """Direct Google Drive storage using authenticated `gdrive` plugin CLI (zero local `data/` writes)."""
+    """Direct Google Drive storage via pure-Python Drive API v3 SDK (OAuth2 Refresh Token) or CLI fallback."""
 
     backend_name = "gdrive"
 
@@ -273,15 +431,28 @@ class GDriveStorageBackend(StorageBackend):
         root_folder_id: str = "",
         root_folder_name: str = "orange-intel-hub-data",
         account: str = "",
-        cache_ttl_seconds: float = 120.0,
+        transport: str = "auto",
+        oauth_token_json: str = "",
+        oauth_token_file: str = "",
+        oauth_client_id: str = "",
+        oauth_client_secret: str = "",
+        oauth_refresh_token: str = "",
+        oauth_token_uri: str = DEFAULT_TOKEN_URI,
+        credentials: Any | None = None,
+        drive_service_factory: Any | None = None,
+        cache_ttl_seconds: float = 30.0,
         cli_executable: str = "gdrive",
     ) -> None:
         self.root_folder_name = root_folder_name.strip() or "orange-intel-hub-data"
         self.account = account.strip()
-        self.cache_ttl = cache_ttl_seconds
+        env_ttl = os.getenv("GDRIVE_CACHE_TTL_SECONDS", "").strip()
+        self.cache_ttl = float(env_ttl) if env_ttl else cache_ttl_seconds
         self.cli_executable = cli_executable
+        self._drive_service_factory = drive_service_factory
 
         self._lock = threading.RLock()
+        self._cred_lock = threading.Lock()
+        self._tls = threading.local()
         self._root_folder_id: str = root_folder_id.strip()
         # rel_dir (e.g. "archive/2026") -> Drive folder ID
         self._folder_ids: dict[str, str] = {}
@@ -295,9 +466,114 @@ class GDriveStorageBackend(StorageBackend):
         if self._root_folder_id:
             self._folder_ids[""] = self._root_folder_id
 
+        req_transport = (transport or "auto").strip().lower()
+        self._credentials = credentials
+        if self._credentials is None and self._drive_service_factory is None and req_transport in ("auto", "sdk"):
+            self._credentials = load_gdrive_oauth_credentials(
+                oauth_token_json=oauth_token_json,
+                oauth_token_file=oauth_token_file,
+                oauth_client_id=oauth_client_id,
+                oauth_client_secret=oauth_client_secret,
+                oauth_refresh_token=oauth_refresh_token,
+                oauth_token_uri=oauth_token_uri,
+            )
+
+        sdk_available = False
+        if self._drive_service_factory is not None:
+            sdk_available = True
+        elif self._credentials is not None:
+            try:
+                import googleapiclient.discovery  # noqa: F401
+
+                sdk_available = True
+            except ImportError:
+                sdk_available = False
+
+        if req_transport == "cli":
+            self.active_transport = "cli"
+        elif req_transport == "sdk":
+            if not sdk_available:
+                raise RuntimeError(
+                    "GDRIVE_TRANSPORT=sdk requires google-api-python-client + OAuth2 Refresh Token credentials "
+                    "(GDRIVE_OAUTH_TOKEN_JSON or GDRIVE_OAUTH_CLIENT_ID/SECRET/REFRESH_TOKEN)."
+                )
+            self.active_transport = "sdk_v3"
+        else:
+            self.active_transport = "sdk_v3" if sdk_available else "cli"
+
+        logger.info(
+            "Initialized GDriveStorageBackend (transport=%s, root_folder_id=%s)",
+            self.active_transport,
+            self._root_folder_id or "<auto>",
+        )
+
     @property
     def root_folder_id(self) -> str:
         return self._ensure_root_folder()
+
+    # -----------------------------------------------------------------------
+    # Pure Python Drive API v3 SDK Helpers (Thread-Safe + Retry)
+    # -----------------------------------------------------------------------
+
+    def _get_sdk_service(self) -> Any:
+        if self._drive_service_factory is not None:
+            return self._drive_service_factory()
+
+        # Refresh OAuth2 access token if expired (serialized across threads)
+        with self._cred_lock:
+            if self._credentials is None:
+                raise RuntimeError("Google Drive OAuth2 credentials are not configured.")
+            if not self._credentials.valid or self._credentials.expired:
+                from google.auth.transport.requests import Request as GoogleAuthRequest
+
+                self._credentials.refresh(GoogleAuthRequest())
+
+        svc = getattr(self._tls, "drive_service", None)
+        if svc is None:
+            from googleapiclient.discovery import build
+
+            svc = build("drive", "v3", credentials=self._credentials, cache_discovery=False)
+            self._tls.drive_service = svc
+        return svc
+
+    def _sdk_call_with_retry(self, fn: Any, *, op_name: str = "drive_api", max_retries: int = 4) -> Any:
+        last_exc: Exception | None = None
+        for attempt in range(max_retries):
+            try:
+                return fn()
+            except Exception as exc:
+                last_exc = exc
+                status = getattr(getattr(exc, "resp", None), "status", None)
+                msg_lower = str(exc).lower()
+                transient = (
+                    status in (429, 500, 502, 503, 504)
+                    or (
+                        status == 403
+                        and any(
+                            tok in msg_lower
+                            for tok in ("ratelimitexceeded", "userratelimitexceeded", "quota", "rate limit")
+                        )
+                    )
+                    or any(tok in msg_lower for tok in ("timed out", "timeout", "connection reset", "temporarily"))
+                )
+                if transient and attempt + 1 < max_retries:
+                    wait_s = min(1.2 * (2 ** attempt), 10.0)
+                    logger.warning(
+                        "Drive API v3 transient error in %s (attempt %d/%d), retrying in %.1fs: %s",
+                        op_name,
+                        attempt + 1,
+                        max_retries,
+                        wait_s,
+                        str(exc)[:200],
+                    )
+                    time.sleep(wait_s)
+                    continue
+                raise
+        raise RuntimeError(f"Drive API v3 {op_name} exhausted retries: {last_exc}")
+
+    # -----------------------------------------------------------------------
+    # Legacy CLI Fallback Helpers
+    # -----------------------------------------------------------------------
 
     def _run_gdrive(self, args: list[str], *, expect_json: bool = False, max_retries: int = 4) -> Any:
         cmd = [self.cli_executable, *args]
@@ -365,11 +641,60 @@ class GDriveStorageBackend(StorageBackend):
                 return m.group(1)
         return None
 
+    # -----------------------------------------------------------------------
+    # Unified Folder & File Operations (SDK v3 primary, CLI fallback)
+    # -----------------------------------------------------------------------
+
     def _ensure_root_folder(self) -> str:
         with self._lock:
             if self._root_folder_id:
                 self._folder_ids[""] = self._root_folder_id
                 return self._root_folder_id
+
+            if self.active_transport == "sdk_v3":
+                escaped = _escape_drive_query_literal(self.root_folder_name)
+                q = f"name = '{escaped}' and mimeType = '{FOLDER_MIME}' and trashed = false"
+
+                def _search() -> Any:
+                    return (
+                        self._get_sdk_service()
+                        .files()
+                        .list(
+                            q=q,
+                            pageSize=10,
+                            fields="files(id, name)",
+                            supportsAllDrives=True,
+                            includeItemsFromAllDrives=True,
+                        )
+                        .execute()
+                    )
+
+                resp = self._sdk_call_with_retry(_search, op_name="find_root_folder")
+                files = resp.get("files") or []
+                if files:
+                    self._root_folder_id = str(files[0]["id"])
+                    self._folder_ids[""] = self._root_folder_id
+                    return self._root_folder_id
+
+                def _create() -> Any:
+                    return (
+                        self._get_sdk_service()
+                        .files()
+                        .create(
+                            body={"name": self.root_folder_name, "mimeType": FOLDER_MIME},
+                            fields="id",
+                            supportsAllDrives=True,
+                        )
+                        .execute()
+                    )
+
+                created = self._sdk_call_with_retry(_create, op_name="create_root_folder")
+                fid = str(created.get("id") or "")
+                if fid:
+                    self._root_folder_id = fid
+                    self._folder_ids[""] = fid
+                    return fid
+                raise RuntimeError(f"Failed to create Google Drive root folder '{self.root_folder_name}'")
 
             found = self._run_gdrive(
                 ["readonly", "search", "--name-exact", self.root_folder_name, "--type", "folder"],
@@ -402,7 +727,35 @@ class GDriveStorageBackend(StorageBackend):
             if now - ts <= self.cache_ttl:
                 return cached
 
-        raw_items = self._run_gdrive(["readonly", "ls", folder_id, "--max", "0"], expect_json=True) or []
+        raw_items: list[dict[str, Any]] = []
+        if self.active_transport == "sdk_v3":
+            page_token: str | None = None
+            escaped_id = _escape_drive_query_literal(folder_id)
+            q = f"'{escaped_id}' in parents and trashed = false"
+            while True:
+                def _list_page(pt: str | None = page_token) -> Any:
+                    return (
+                        self._get_sdk_service()
+                        .files()
+                        .list(
+                            q=q,
+                            pageSize=1000,
+                            pageToken=pt,
+                            fields="nextPageToken, files(id, name, mimeType, modifiedTime)",
+                            supportsAllDrives=True,
+                            includeItemsFromAllDrives=True,
+                        )
+                        .execute()
+                    )
+
+                resp = self._sdk_call_with_retry(_list_page, op_name=f"list_folder({rel_dir or '/'})")
+                raw_items.extend(resp.get("files") or [])
+                page_token = resp.get("nextPageToken")
+                if not page_token:
+                    break
+        else:
+            raw_items = self._run_gdrive(["readonly", "ls", folder_id, "--max", "0"], expect_json=True) or []
+
         entries: list[dict[str, Any]] = []
         for it in raw_items:
             name = str(it.get("name") or "")
@@ -426,6 +779,29 @@ class GDriveStorageBackend(StorageBackend):
             )
         self._dir_cache[rel_dir] = (now, entries)
         return entries
+
+    def _create_subfolder(self, name: str, parent_id: str) -> str:
+        if self.active_transport == "sdk_v3":
+            def _mkdir() -> Any:
+                return (
+                    self._get_sdk_service()
+                    .files()
+                    .create(
+                        body={"name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]},
+                        fields="id",
+                        supportsAllDrives=True,
+                    )
+                    .execute()
+                )
+
+            created = self._sdk_call_with_retry(_mkdir, op_name=f"mkdir({name})")
+            new_id = str(created.get("id") or "")
+            if not new_id:
+                raise RuntimeError(f"Drive API created folder '{name}' but returned empty id")
+            return new_id
+
+        out = self._run_gdrive(["mutate", "mkdir", name, "--parent", parent_id], expect_json=False)
+        return self._extract_id_from_output(out) or ""
 
     def _resolve_folder_id(self, rel_dir: str, *, create: bool = False) -> str | None:
         norm = normalize_rel_data_path(rel_dir)
@@ -453,16 +829,12 @@ class GDriveStorageBackend(StorageBackend):
                     continue
                 if not create:
                     return None
-                out = self._run_gdrive(
-                    ["mutate", "mkdir", part, "--parent", curr_id],
-                    expect_json=False,
-                )
-                new_id = self._extract_id_from_output(out)
+                new_id = self._create_subfolder(part, curr_id)
                 if not new_id:
                     self._list_folder_by_id(curr_rel, curr_id, force=True)
-                    new_id = self._folder_ids.get(next_rel)
+                    new_id = self._folder_ids.get(next_rel) or ""
                 if not new_id:
-                    raise RuntimeError(f"Created folder '{part}' under {curr_id} but could not resolve ID: {out}")
+                    raise RuntimeError(f"Created folder '{part}' under {curr_id} but could not resolve ID")
                 self._folder_ids[next_rel] = new_id
                 self._dir_cache.pop(curr_rel, None)
                 curr_rel = next_rel
@@ -483,10 +855,275 @@ class GDriveStorageBackend(StorageBackend):
             self._list_folder_by_id(parent_dir, parent_id)
             return self._file_ids.get(norm)
 
-    def invalidate_cache(self) -> None:
+    def invalidate_cache(self, *, clear_ids: bool = False) -> None:
         with self._lock:
             self._dir_cache.clear()
             self._content_cache.clear()
+            if clear_ids:
+                self._file_ids.clear()
+                root_id = self._root_folder_id
+                self._folder_ids.clear()
+                if root_id:
+                    self._folder_ids[""] = root_id
+
+    # -----------------------------------------------------------------------
+    # Cross-Client Distributed Write Lock (Google Drive) + Pre-Write Cache Purge
+    # -----------------------------------------------------------------------
+
+    def _list_lock_files_uncached(self, feed_folder_id: str) -> list[dict[str, Any]]:
+        """List all lock files directly from Drive (bypassing cache) to detect concurrent writers."""
+        lock_name = WRITE_LOCK_REL_PATH.split("/")[-1]
+        if self.active_transport == "sdk_v3":
+            esc_parent = _escape_drive_query_literal(feed_folder_id)
+            esc_name = _escape_drive_query_literal(lock_name)
+            q = f"'{esc_parent}' in parents and name = '{esc_name}' and trashed = false"
+
+            def _list() -> Any:
+                return (
+                    self._get_sdk_service()
+                    .files()
+                    .list(
+                        q=q,
+                        pageSize=50,
+                        fields="files(id, name, createdTime, modifiedTime)",
+                        supportsAllDrives=True,
+                        includeItemsFromAllDrives=True,
+                    )
+                    .execute()
+                )
+
+            resp = self._sdk_call_with_retry(_list, op_name="list_write_locks")
+            return list(resp.get("files") or [])
+
+        raw_items = self._run_gdrive(["readonly", "ls", feed_folder_id, "--max", "0"], expect_json=True) or []
+        return [it for it in raw_items if str(it.get("name") or "") == lock_name and it.get("id")]
+
+    def _read_lock_payload_by_id(self, file_id: str) -> dict[str, Any] | None:
+        try:
+            if self.active_transport == "sdk_v3":
+                def _dl() -> bytes:
+                    from googleapiclient.http import MediaIoBaseDownload
+
+                    req = self._get_sdk_service().files().get_media(fileId=file_id, supportsAllDrives=True)
+                    buf = io.BytesIO()
+                    dl = MediaIoBaseDownload(buf, req)
+                    done = False
+                    while not done:
+                        _, done = dl.next_chunk()
+                    return buf.getvalue()
+
+                raw = self._sdk_call_with_retry(_dl, op_name="read_write_lock")
+            else:
+                with tempfile.TemporaryDirectory(prefix="orange_gd_lk_") as tmpdir:
+                    out_file = Path(tmpdir) / "lock.json"
+                    self._run_gdrive(["readonly", "download", file_id, "--out", str(out_file)], expect_json=False)
+                    raw = out_file.read_bytes()
+            parsed = json.loads(raw.decode("utf-8", errors="replace"))
+            return parsed if isinstance(parsed, dict) else None
+        except Exception as exc:
+            logger.debug("Could not read Drive lock file %s (may have been released): %s", file_id, exc)
+            return None
+
+    def _create_lock_file_raw(self, feed_folder_id: str, payload: dict[str, Any]) -> str:
+        lock_name = WRITE_LOCK_REL_PATH.split("/")[-1]
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        if self.active_transport == "sdk_v3":
+            def _create() -> str:
+                from googleapiclient.http import MediaIoBaseUpload
+
+                media = MediaIoBaseUpload(io.BytesIO(raw), mimetype="application/json", resumable=False)
+                created = (
+                    self._get_sdk_service()
+                    .files()
+                    .create(
+                        body={"name": lock_name, "parents": [feed_folder_id]},
+                        media_body=media,
+                        fields="id",
+                        supportsAllDrives=True,
+                    )
+                    .execute()
+                )
+                return str(created.get("id") or "")
+
+            fid = self._sdk_call_with_retry(_create, op_name="create_write_lock")
+            if not fid:
+                raise RuntimeError("Drive API returned empty file ID when creating write lock")
+            return fid
+
+        with tempfile.TemporaryDirectory(prefix="orange_gd_lkwr_") as tmpdir:
+            stage = Path(tmpdir) / lock_name
+            stage.write_bytes(raw)
+            out = self._run_gdrive(
+                ["mutate", "upload", str(stage), "--parent", feed_folder_id, "--mime-type", "application/json"],
+                expect_json=False,
+            )
+            fid = self._extract_id_from_output(out)
+            if not fid:
+                locks = self._list_lock_files_uncached(feed_folder_id)
+                for item in locks:
+                    p = self._read_lock_payload_by_id(str(item["id"]))
+                    if p and p.get("lock_id") == payload["lock_id"]:
+                        fid = str(item["id"])
+                        break
+            if not fid:
+                raise RuntimeError(f"Failed resolving created Drive write lock ID: {out}")
+            return fid
+
+    def _trash_file_by_id_quiet(self, file_id: str) -> None:
+        if not file_id:
+            return
+        try:
+            if self.active_transport == "sdk_v3":
+                def _trash() -> Any:
+                    return (
+                        self._get_sdk_service()
+                        .files()
+                        .update(fileId=file_id, body={"trashed": True}, supportsAllDrives=True)
+                        .execute()
+                    )
+
+                self._sdk_call_with_retry(_trash, op_name="release_write_lock", max_retries=2)
+            else:
+                self._run_gdrive(["mutate", "trash", file_id], expect_json=False, max_retries=2)
+        except Exception as exc:
+            logger.debug("Ignoring non-fatal error releasing Drive lock %s: %s", file_id, exc)
+
+    @contextmanager
+    def write_lock(
+        self,
+        *,
+        owner: str = "app",
+        ttl_seconds: int = 180,
+        wait_timeout_seconds: float = 30.0,
+    ) -> Iterator[dict[str, Any]]:
+        """Acquire a cross-client distributed Google Drive write lock and purge all local caches before writes.
+
+        Protocol:
+          1. Re-entrant per-thread: nested calls within the same thread reuse the active lock.
+          2. Uncached scan of `feed/.orange_write_lock.json` on Drive; auto-reaps expired/crashed locks.
+          3. Creates a unique lock file and runs deterministic winner arbitration `(acquired_epoch, file_id)`
+             to handle Google Drive's duplicate-filename concurrency safely.
+          4. Immediately executes `invalidate_cache(clear_ids=True)` upon acquisition so all subsequent
+             read-modify-write operations start from fresh Google Drive state.
+        """
+        depth = int(getattr(self._tls, "write_lock_depth", 0))
+        if depth > 0:
+            self._tls.write_lock_depth = depth + 1
+            try:
+                yield getattr(self._tls, "write_lock_info", {"lock_id": "reentrant", "owner": owner, "distributed": True})
+            finally:
+                self._tls.write_lock_depth = max(0, int(getattr(self._tls, "write_lock_depth", 1)) - 1)
+            return
+
+        runtime_tag = os.getenv("CLOUD_RUN_EXECUTION") or os.getenv("K_REVISION") or socket.gethostname()
+        full_owner = f"{runtime_tag}:{os.getpid()}:{owner}"
+        lock_id = uuid.uuid4().hex[:16]
+        ttl = max(30, int(ttl_seconds))
+        deadline = time.monotonic() + max(0.0, float(wait_timeout_seconds))
+
+        feed_folder_id = self._resolve_folder_id("feed", create=True)
+        if not feed_folder_id:
+            raise RuntimeError("Could not resolve 'feed' folder on Google Drive for distributed write lock")
+
+        acquired_file_id: str | None = None
+        acquired_payload: dict[str, Any] = {}
+        last_holder: dict[str, Any] | None = None
+        attempt = 0
+
+        while True:
+            attempt += 1
+            now_epoch = time.time()
+            existing = self._list_lock_files_uncached(feed_folder_id)
+
+            active_others: list[tuple[float, str, dict[str, Any]]] = []
+            for item in existing:
+                fid = str(item.get("id") or "")
+                if not fid:
+                    continue
+                payload = self._read_lock_payload_by_id(fid)
+                if payload is None:
+                    continue
+                exp = float(payload.get("expires_epoch") or 0.0)
+                if exp > 0 and now_epoch > exp:
+                    logger.warning(
+                        "Reaping expired Drive write lock %s (owner=%s, expired %.1fs ago)",
+                        fid,
+                        payload.get("owner"),
+                        now_epoch - exp,
+                    )
+                    self._trash_file_by_id_quiet(fid)
+                    continue
+                active_others.append((float(payload.get("acquired_epoch") or now_epoch), fid, payload))
+
+            if active_others:
+                active_others.sort(key=lambda t: (t[0], t[1]))
+                last_holder = active_others[0][2]
+                if time.monotonic() >= deadline:
+                    raise StorageWriteLockError(
+                        f"Google Drive 云端写锁被其他任务占用（持有者: {last_holder.get('owner', 'unknown')}），请稍后重试。",
+                        holder=last_holder,
+                    )
+                sleep_s = min(2.0, 0.35 + attempt * 0.25) + random.uniform(0.0, 0.2)
+                time.sleep(sleep_s)
+                continue
+
+            # No active lock observed -> create our unique lock file, then verify winner via uncached list
+            now_epoch = time.time()
+            candidate_payload = {
+                "lock_id": lock_id,
+                "owner": full_owner,
+                "acquired_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_epoch)),
+                "acquired_epoch": now_epoch,
+                "expires_epoch": now_epoch + ttl,
+                "ttl_seconds": ttl,
+            }
+            my_fid = self._create_lock_file_raw(feed_folder_id, candidate_payload)
+
+            verify_list = self._list_lock_files_uncached(feed_folder_id)
+            contenders: list[tuple[float, str, dict[str, Any]]] = []
+            for item in verify_list:
+                fid = str(item.get("id") or "")
+                if not fid:
+                    continue
+                p = candidate_payload if fid == my_fid else self._read_lock_payload_by_id(fid)
+                if not p:
+                    continue
+                exp = float(p.get("expires_epoch") or 0.0)
+                if exp > 0 and time.time() > exp:
+                    self._trash_file_by_id_quiet(fid)
+                    continue
+                contenders.append((float(p.get("acquired_epoch") or now_epoch), fid, p))
+
+            contenders.sort(key=lambda t: (t[0], t[1]))
+            if contenders and contenders[0][1] == my_fid:
+                acquired_file_id = my_fid
+                acquired_payload = {**candidate_payload, "file_id": my_fid, "distributed": True}
+                break
+
+            # Lost concurrent tie-breaker -> clean up our lock file immediately and retry
+            self._trash_file_by_id_quiet(my_fid)
+            if contenders:
+                last_holder = contenders[0][2]
+            if time.monotonic() >= deadline:
+                raise StorageWriteLockError(
+                    f"Google Drive 云端写锁竞争超时（持有者: {(last_holder or {}).get('owner', 'unknown')}），请稍后重试。",
+                    holder=last_holder,
+                )
+            time.sleep(min(1.5, 0.25 + random.uniform(0.05, 0.35)))
+
+        # CRITICAL: Purge all stale RAM caches BEFORE any read-modify-write executes inside this lock!
+        self.invalidate_cache(clear_ids=True)
+        self._tls.write_lock_depth = 1
+        self._tls.write_lock_info = acquired_payload
+        logger.info("Acquired Google Drive write lock %s (owner=%s, ttl=%ds)", acquired_file_id, full_owner, ttl)
+        try:
+            yield acquired_payload
+        finally:
+            self._tls.write_lock_depth = 0
+            self._tls.write_lock_info = None
+            if acquired_file_id:
+                self._trash_file_by_id_quiet(acquired_file_id)
+                logger.info("Released Google Drive write lock %s (owner=%s)", acquired_file_id, full_owner)
 
     def exists(self, rel_path: str) -> bool:
         norm = normalize_rel_data_path(rel_path)
@@ -508,11 +1145,25 @@ class GDriveStorageBackend(StorageBackend):
         if not fid:
             return None
 
-        # Download via ephemeral OS temp dir (destroyed immediately; ZERO files written in workspace!)
-        with tempfile.TemporaryDirectory(prefix="orange_gd_rd_") as tmpdir:
-            out_file = Path(tmpdir) / "payload.bin"
-            self._run_gdrive(["readonly", "download", fid, "--out", str(out_file)], expect_json=False)
-            data = out_file.read_bytes()
+        if self.active_transport == "sdk_v3":
+            def _download() -> bytes:
+                from googleapiclient.http import MediaIoBaseDownload
+
+                request = self._get_sdk_service().files().get_media(fileId=fid, supportsAllDrives=True)
+                buf = io.BytesIO()
+                downloader = MediaIoBaseDownload(buf, request)
+                done = False
+                while not done:
+                    _, done = downloader.next_chunk()
+                return buf.getvalue()
+
+            data = self._sdk_call_with_retry(_download, op_name=f"download({norm})")
+        else:
+            # Download via ephemeral OS temp dir (destroyed immediately; ZERO files written in workspace!)
+            with tempfile.TemporaryDirectory(prefix="orange_gd_rd_") as tmpdir:
+                out_file = Path(tmpdir) / "payload.bin"
+                self._run_gdrive(["readonly", "download", fid, "--out", str(out_file)], expect_json=False)
+                data = out_file.read_bytes()
 
         with self._lock:
             self._content_cache[norm] = (time.monotonic(), data)
@@ -529,37 +1180,72 @@ class GDriveStorageBackend(StorageBackend):
             parent_id = self._resolve_folder_id(parent_dir, create=True)
             existing_fid = self._resolve_file_id(norm)
 
-            # Ephemeral OS temp file strictly wiped on exit; NEVER writes into project data/!
-            with tempfile.TemporaryDirectory(prefix="orange_gd_wr_") as tmpdir:
-                stage_file = Path(tmpdir) / filename
-                stage_file.write_bytes(data)
+            if self.active_transport == "sdk_v3":
+                def _upload() -> str:
+                    from googleapiclient.http import MediaIoBaseUpload
 
-                if existing_fid:
-                    self._run_gdrive(
-                        ["mutate", "update", existing_fid, str(stage_file), "--mime-type", mt],
-                        expect_json=False,
+                    media = MediaIoBaseUpload(
+                        io.BytesIO(data),
+                        mimetype=mt,
+                        resumable=len(data) > 5 * 1024 * 1024,
                     )
-                    fid = existing_fid
-                else:
-                    out = self._run_gdrive(
-                        ["mutate", "upload", str(stage_file), "--parent", str(parent_id), "--mime-type", mt],
-                        expect_json=False,
+                    svc = self._get_sdk_service()
+                    if existing_fid:
+                        svc.files().update(
+                            fileId=existing_fid,
+                            media_body=media,
+                            fields="id",
+                            supportsAllDrives=True,
+                        ).execute()
+                        return existing_fid
+                    created = (
+                        svc.files()
+                        .create(
+                            body={"name": filename, "parents": [str(parent_id)]},
+                            media_body=media,
+                            fields="id",
+                            supportsAllDrives=True,
+                        )
+                        .execute()
                     )
-                    fid = self._extract_id_from_output(out)
-                    if not fid:
-                        self._list_folder_by_id(parent_dir, str(parent_id), force=True)
-                        fid = self._file_ids.get(norm)
-                    if not fid:
-                        raise RuntimeError(f"Uploaded '{norm}' but could not resolve Drive file ID: {out}")
-                    self._file_ids[norm] = fid
-                    if parent_dir in self._dir_cache:
-                        ts_c, entries_c = self._dir_cache[parent_dir]
-                        entries_c = [e for e in entries_c if e["name"] != filename]
-                        entries_c.append({"name": filename, "is_dir": False, "id": fid, "mimeType": mt})
-                        self._dir_cache[parent_dir] = (time.monotonic(), entries_c)
+                    return str(created.get("id") or "")
+
+                fid = self._sdk_call_with_retry(_upload, op_name=f"upload({norm})")
+                if not fid:
+                    raise RuntimeError(f"Drive API v3 uploaded '{norm}' but returned empty id")
+            else:
+                # Ephemeral OS temp file strictly wiped on exit; NEVER writes into project data/!
+                with tempfile.TemporaryDirectory(prefix="orange_gd_wr_") as tmpdir:
+                    stage_file = Path(tmpdir) / filename
+                    stage_file.write_bytes(data)
+
+                    if existing_fid:
+                        self._run_gdrive(
+                            ["mutate", "update", existing_fid, str(stage_file), "--mime-type", mt],
+                            expect_json=False,
+                        )
+                        fid = existing_fid
+                    else:
+                        out = self._run_gdrive(
+                            ["mutate", "upload", str(stage_file), "--parent", str(parent_id), "--mime-type", mt],
+                            expect_json=False,
+                        )
+                        fid = self._extract_id_from_output(out)
+                        if not fid:
+                            self._list_folder_by_id(parent_dir, str(parent_id), force=True)
+                            fid = self._file_ids.get(norm)
+                        if not fid:
+                            raise RuntimeError(f"Uploaded '{norm}' but could not resolve Drive file ID: {out}")
+
+            self._file_ids[norm] = fid
+            if parent_dir in self._dir_cache:
+                _, entries_c = self._dir_cache[parent_dir]
+                entries_c = [e for e in entries_c if e["name"] != filename]
+                entries_c.append({"name": filename, "is_dir": False, "id": fid, "mimeType": mt})
+                self._dir_cache[parent_dir] = (time.monotonic(), entries_c)
 
             self._content_cache[norm] = (time.monotonic(), data)
-            logger.debug("GDrive wrote %s (file_id=%s, %d bytes)", norm, fid, len(data))
+            logger.debug("GDrive (%s) wrote %s (file_id=%s, %d bytes)", self.active_transport, norm, fid, len(data))
 
         return to_canonical_data_path(norm)
 
@@ -569,7 +1255,18 @@ class GDriveStorageBackend(StorageBackend):
             fid = self._resolve_file_id(norm)
             if not fid:
                 return False
-            self._run_gdrive(["mutate", "trash", fid], expect_json=False)
+            if self.active_transport == "sdk_v3":
+                def _trash() -> Any:
+                    return (
+                        self._get_sdk_service()
+                        .files()
+                        .update(fileId=fid, body={"trashed": True}, supportsAllDrives=True)
+                        .execute()
+                    )
+
+                self._sdk_call_with_retry(_trash, op_name=f"trash({norm})")
+            else:
+                self._run_gdrive(["mutate", "trash", fid], expect_json=False)
             self._file_ids.pop(norm, None)
             self._content_cache.pop(norm, None)
             parent_dir = "/".join(norm.split("/")[:-1])
@@ -588,6 +1285,7 @@ class GDriveStorageBackend(StorageBackend):
         fid = self._root_folder_id
         return {
             "backend": "gdrive",
+            "transport": self.active_transport,
             "root_folder_name": self.root_folder_name,
             "root_folder_id": fid,
             "web_url": f"https://drive.google.com/drive/folders/{fid}" if fid else None,
@@ -602,5 +1300,36 @@ def build_storage_backend(settings: Settings) -> StorageBackend:
             root_folder_id=settings.gdrive_root_folder_id,
             root_folder_name=settings.gdrive_root_folder_name,
             account=settings.gdrive_account,
+            transport=settings.gdrive_transport,
+            oauth_token_json=settings.gdrive_oauth_token_json,
+            oauth_token_file=settings.gdrive_oauth_token_file,
+            oauth_client_id=settings.gdrive_oauth_client_id,
+            oauth_client_secret=settings.gdrive_oauth_client_secret,
+            oauth_refresh_token=settings.gdrive_oauth_refresh_token,
+            oauth_token_uri=settings.gdrive_oauth_token_uri,
         )
     return LocalStorageBackend(settings.data_dir)
+
+
+def get_shared_storage_backend(settings: Settings) -> StorageBackend:
+    """Return a process-wide cached StorageBackend so ArchiveEngine & cloud config share warm caches."""
+    key = (
+        (settings.storage_backend or "local").strip().lower(),
+        str(settings.base_dir),
+        settings.gdrive_root_folder_id,
+        settings.gdrive_root_folder_name,
+        settings.gdrive_transport,
+        settings.gdrive_account,
+    )
+    with _SHARED_STORAGE_LOCK:
+        cached = _SHARED_STORAGE_CACHE.get(key)
+        if cached is not None:
+            return cached
+        backend = build_storage_backend(settings)
+        _SHARED_STORAGE_CACHE[key] = backend
+        return backend
+
+
+def reset_shared_storage_cache() -> None:
+    with _SHARED_STORAGE_LOCK:
+        _SHARED_STORAGE_CACHE.clear()

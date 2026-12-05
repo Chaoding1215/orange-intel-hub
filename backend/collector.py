@@ -51,7 +51,7 @@ from backend.pdf_extractor import extract_pdf_bytes, is_pdf_response, is_pdf_url
 
 logger = logging.getLogger(__name__)
 
-_COLLECTOR_LOCK = threading.Lock()
+_COLLECTOR_LOCK = threading.RLock()
 
 OFFICIAL_DOMAINS = {
     "orange.com",
@@ -1612,7 +1612,36 @@ class IntelCollector:
         skip_search: bool = False,
         reference_date: date | None = None,
     ) -> dict[str, Any]:
-        """Execute full daily / incremental intelligence collection under single-thread lock."""
+        """Execute full daily / incremental intelligence collection under single-thread + cross-client write lock."""
+        with _COLLECTOR_LOCK:
+            with self.archive.storage.write_lock(
+                owner="collector.run_daily",
+                ttl_seconds=1800,
+                wait_timeout_seconds=60.0,
+            ):
+                return self._run_daily_locked(
+                    bu_filter=bu_filter,
+                    max_watchlist_results=max_watchlist_results,
+                    max_search_per_query=max_search_per_query,
+                    max_candidates_per_bu=max_candidates_per_bu,
+                    enable_followup=enable_followup,
+                    skip_rss=skip_rss,
+                    skip_search=skip_search,
+                    reference_date=reference_date,
+                )
+
+    def _run_daily_locked(
+        self,
+        *,
+        bu_filter: str = "ALL",
+        max_watchlist_results: int = 4,
+        max_search_per_query: int = 3,
+        max_candidates_per_bu: int = 8,
+        enable_followup: bool = True,
+        skip_rss: bool = False,
+        skip_search: bool = False,
+        reference_date: date | None = None,
+    ) -> dict[str, Any]:
         with _COLLECTOR_LOCK:
             ref_date = reference_date or today_utc()
             now_dt = utc_now()
@@ -2232,6 +2261,37 @@ class IntelCollector:
             return res
 
         # Watchlist-only OR Filtered-subset targeted fast pipeline (ZERO 5-BU global scan!)
+        with _COLLECTOR_LOCK:
+            with self.archive.storage.write_lock(
+                owner=f"collector.scoped.{resolved_type}",
+                ttl_seconds=600,
+                wait_timeout_seconds=25.0,
+            ):
+                return self._run_scoped_locked(
+                    resolved_type=resolved_type,
+                    est=est,
+                    watchlist_id=watchlist_id,
+                    keyword=keyword,
+                    dimensions=dimensions,
+                    source_name=source_name,
+                    event_ids=event_ids,
+                    fast_mode=fast_mode,
+                    skip_search=skip_search,
+                )
+
+    def _run_scoped_locked(
+        self,
+        *,
+        resolved_type: str,
+        est: dict[str, Any],
+        watchlist_id: str | None = None,
+        keyword: str | None = None,
+        dimensions: list[str] | None = None,
+        source_name: str | None = None,
+        event_ids: list[str] | None = None,
+        fast_mode: bool = False,
+        skip_search: bool = False,
+    ) -> dict[str, Any]:
         with _COLLECTOR_LOCK:
             now_dt = datetime.now(timezone.utc)
             ref_date = now_dt.date()

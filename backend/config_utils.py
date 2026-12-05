@@ -62,6 +62,15 @@ class Settings:
     gdrive_root_folder_id: str = ""
     gdrive_root_folder_name: str = "orange-intel-hub-data"
     gdrive_account: str = ""
+    gdrive_transport: str = "auto"
+    gdrive_oauth_token_json: str = ""
+    gdrive_oauth_token_file: str = ""
+    gdrive_oauth_client_id: str = ""
+    gdrive_oauth_client_secret: str = ""
+    gdrive_oauth_refresh_token: str = ""
+    gdrive_oauth_token_uri: str = "https://oauth2.googleapis.com/token"
+    dashboard_auth_user: str = ""
+    dashboard_auth_pass: str = ""
 
     @property
     def config_dir(self) -> Path:
@@ -102,6 +111,9 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
     if env_file.exists():
         load_dotenv(env_file, override=False)
 
+    default_host = "0.0.0.0" if (os.getenv("K_SERVICE") or os.getenv("PORT")) else "127.0.0.1"
+    default_port = os.getenv("PORT") or os.getenv("APP_PORT") or "8765"
+
     return Settings(
         base_dir=root,
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
@@ -113,8 +125,8 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
         gemini_embedding_model=os.getenv("GEMINI_EMBEDDING_MODEL", "text-embedding-004").strip() or "text-embedding-004",
         ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/"),
         ollama_embedding_model=os.getenv("OLLAMA_EMBEDDING_MODEL", "bge-m3").strip() or "bge-m3",
-        app_host=os.getenv("APP_HOST", "127.0.0.1").strip() or "127.0.0.1",
-        app_port=int(os.getenv("APP_PORT", "8765")),
+        app_host=os.getenv("APP_HOST", default_host).strip() or default_host,
+        app_port=int(default_port),
         active_window_days=int(os.getenv("ACTIVE_WINDOW_DAYS", "30")),
         watchlist_expire_days=int(os.getenv("WATCHLIST_EXPIRE_DAYS", "7")),
         dedup_similarity_threshold=float(os.getenv("DEDUP_SIMILARITY_THRESHOLD", "0.88")),
@@ -123,6 +135,16 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
         gdrive_root_folder_id=os.getenv("GDRIVE_ROOT_FOLDER_ID", "").strip(),
         gdrive_root_folder_name=os.getenv("GDRIVE_ROOT_FOLDER_NAME", "orange-intel-hub-data").strip() or "orange-intel-hub-data",
         gdrive_account=os.getenv("GDRIVE_ACCOUNT", "").strip(),
+        gdrive_transport=(os.getenv("GDRIVE_TRANSPORT", "auto").strip() or "auto").lower(),
+        gdrive_oauth_token_json=os.getenv("GDRIVE_OAUTH_TOKEN_JSON", "").strip(),
+        gdrive_oauth_token_file=os.getenv("GDRIVE_OAUTH_TOKEN_FILE", "").strip(),
+        gdrive_oauth_client_id=os.getenv("GDRIVE_OAUTH_CLIENT_ID", "").strip(),
+        gdrive_oauth_client_secret=os.getenv("GDRIVE_OAUTH_CLIENT_SECRET", "").strip(),
+        gdrive_oauth_refresh_token=os.getenv("GDRIVE_OAUTH_REFRESH_TOKEN", "").strip(),
+        gdrive_oauth_token_uri=os.getenv("GDRIVE_OAUTH_TOKEN_URI", "https://oauth2.googleapis.com/token").strip()
+        or "https://oauth2.googleapis.com/token",
+        dashboard_auth_user=os.getenv("DASHBOARD_AUTH_USER", "").strip(),
+        dashboard_auth_pass=os.getenv("DASHBOARD_AUTH_PASS", "").strip(),
     )
 
 
@@ -394,24 +416,81 @@ def normalize_event_terminology(event: dict[str, Any], terminology_map: dict[str
 # ---------------------------------------------------------------------------
 
 
+def _get_cloud_config_storage(settings: Settings) -> Any | None:
+    """Return shared Google Drive StorageBackend when STORAGE_BACKEND=gdrive, else None."""
+    if (settings.storage_backend or "local").strip().lower() != "gdrive":
+        return None
+    from backend.storage_backend import get_shared_storage_backend
+
+    return get_shared_storage_backend(settings)
+
+
 def load_taxonomy(settings: Settings) -> dict[str, Any]:
     return read_json(settings.config_dir / "orange_taxonomy.json", default={})
 
 
-def load_dimensions(settings: Settings) -> list[dict[str, Any]]:
+def load_dimensions(settings: Settings, *, storage: Any | None = None) -> list[dict[str, Any]]:
+    store = storage if storage is not None else _get_cloud_config_storage(settings)
+    if store is not None:
+        cloud_val = store.read_json("config/dimensions.json", default=None)
+        if isinstance(cloud_val, list):
+            return cloud_val
+        seed = read_json(settings.config_dir / "dimensions.json", default=[])
+        if seed:
+            try:
+                store.write_json("config/dimensions.json", seed)
+            except Exception:
+                pass
+        return seed
     return read_json(settings.config_dir / "dimensions.json", default=[])
 
 
-def save_dimensions(settings: Settings, dimensions: list[dict[str, Any]]) -> None:
+def save_dimensions(settings: Settings, dimensions: list[dict[str, Any]], *, storage: Any | None = None) -> None:
+    store = storage if storage is not None else _get_cloud_config_storage(settings)
+    if store is not None:
+        store.write_json("config/dimensions.json", dimensions)
+        return
     atomic_write_json(settings.config_dir / "dimensions.json", dimensions)
 
 
-def load_watchlist(settings: Settings) -> list[dict[str, Any]]:
+def load_watchlist(settings: Settings, *, storage: Any | None = None) -> list[dict[str, Any]]:
+    store = storage if storage is not None else _get_cloud_config_storage(settings)
+    if store is not None:
+        cloud_val = store.read_json("config/watchlist.json", default=None)
+        if isinstance(cloud_val, list):
+            return cloud_val
+        seed = read_json(settings.config_dir / "watchlist.json", default=[])
+        if seed:
+            try:
+                store.write_json("config/watchlist.json", seed)
+            except Exception:
+                pass
+        return seed
     return read_json(settings.config_dir / "watchlist.json", default=[])
 
 
-def save_watchlist(settings: Settings, watchlist: list[dict[str, Any]]) -> None:
+def save_watchlist(settings: Settings, watchlist: list[dict[str, Any]], *, storage: Any | None = None) -> None:
+    store = storage if storage is not None else _get_cloud_config_storage(settings)
+    if store is not None:
+        store.write_json("config/watchlist.json", watchlist)
+        return
     atomic_write_json(settings.config_dir / "watchlist.json", watchlist)
+
+
+def sync_configs_to_cloud(settings: Settings, *, force_overwrite: bool = False, storage: Any | None = None) -> dict[str, Any]:
+    """Ensure dynamic configs (watchlist.json, dimensions.json) exist on Google Drive."""
+    store = storage if storage is not None else _get_cloud_config_storage(settings)
+    if store is None:
+        return {"synced": False, "reason": "STORAGE_BACKEND is not gdrive"}
+
+    synced_files: list[str] = []
+    for name in ("watchlist.json", "dimensions.json"):
+        rel = f"config/{name}"
+        local_data = read_json(settings.config_dir / name, default=[])
+        if force_overwrite or not store.exists(rel):
+            store.write_json(rel, local_data)
+            synced_files.append(rel)
+    return {"synced": True, "uploaded": synced_files}
 
 
 def load_state(settings: Settings) -> dict[str, Any]:

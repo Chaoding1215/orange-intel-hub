@@ -437,6 +437,24 @@ class RetrievalClusterEngine:
         reference_date: date | None = None,
     ) -> dict[str, Any]:
         """Merge embeddings.parquet across recent months, run UMAP+HDBSCAN (or fallback), and write reports."""
+        with self.archive.storage.write_lock(
+            owner="cluster.run",
+            ttl_seconds=1200,
+            wait_timeout_seconds=60.0,
+        ):
+            return self._run_clustering_locked(
+                months=months,
+                use_llm_insights=use_llm_insights,
+                reference_date=reference_date,
+            )
+
+    def _run_clustering_locked(
+        self,
+        *,
+        months: int = 3,
+        use_llm_insights: bool = True,
+        reference_date: date | None = None,
+    ) -> dict[str, Any]:
         ref = reference_date or today_utc()
         report_ym = ref.strftime("%Y-%m")
         available_months = self.archive.list_archive_months()[: max(1, int(months))]
