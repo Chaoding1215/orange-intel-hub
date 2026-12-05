@@ -1,0 +1,1058 @@
+"""FastAPI application serving the Orange Group Intelligence Hub dashboard and REST API."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from backend.archive_engine import ArchiveEngine, VALID_BUS, _cosine_similarities
+from backend.collector import (
+    IntelCollector,
+    archive_watchlist_item,
+    enrich_watchlist_item,
+    extend_watchlist_item,
+    reactivate_watchlist_item,
+)
+from backend.config_utils import (
+    Settings,
+    load_dimensions,
+    load_settings,
+    load_state,
+    load_taxonomy,
+    load_watchlist,
+    normalize_terminology,
+    save_dimensions,
+    save_watchlist,
+    short_hash,
+    slugify,
+    today_utc,
+    utc_now_iso,
+)
+from backend.llm_search_client import LLMSearchClient
+from backend.pdf_extractor import extract_pdf_bytes
+from backend.retrieval_cluster import RetrievalClusterEngine
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Request / Response Schemas
+# ---------------------------------------------------------------------------
+
+
+class RefreshRequest(BaseModel):
+    bu: str = "ALL"
+    skip_rss: bool = False
+    skip_search: bool = False
+
+
+class CreateWatchlistRequest(BaseModel):
+    title: str
+    primary_bu: str = "GROUP"
+    keywords: list[str] = Field(default_factory=list)
+    linked_event_id: str | None = None
+
+
+class ExtendWatchlistRequest(BaseModel):
+    days: int = 7
+
+
+class ArchiveWatchlistRequest(BaseModel):
+    confirmed: bool = True
+
+
+class DimensionAnalyzeRequest(BaseModel):
+    code: str = ""
+    label: str
+    description: str = ""
+    keywords: list[str] = Field(default_factory=list)
+
+
+class DimensionCreateRequest(BaseModel):
+    code: str
+    label: str
+    description: str = ""
+    keywords: list[str] = Field(default_factory=list)
+
+
+class DimensionRewriteSuggestionSchema(BaseModel):
+    suggested_label: str
+    suggested_description: str
+    suggested_keywords: list[str] = Field(default_factory=list)
+    rationale: str
+
+
+class PrivateConflictItemSchema(BaseModel):
+    aspect: str
+    local_claim: str
+    web_evidence: str
+    web_source_index: int = 0
+
+
+class PrivateInspectLLMSchema(BaseModel):
+    verdict: str = "VERIFIED_OR_EXCLUSIVE"  # CONFLICT | VERIFIED_OR_EXCLUSIVE
+    normalized_title: str
+    primary_bu: str = "GROUP"
+    dimensions: list[str] = Field(default_factory=list)
+    importance: int = 3
+    summary_points: list[str] = Field(default_factory=list)
+    evidence_quote: str = ""
+    verification_note: str = ""
+    conflicts: list[PrivateConflictItemSchema] = Field(default_factory=list)
+
+
+class PrivateCommitItem(BaseModel):
+    decision: str = "approve"  # approve | unverified | discard
+    title: str
+    content: str = ""
+    summary_points: list[str] = Field(default_factory=list)
+    primary_bu: str = "GROUP"
+    related_bus: list[str] = Field(default_factory=list)
+    dimensions: list[str] = Field(default_factory=list)
+    importance: int = 3
+    published_date: str | None = None
+    source_name: str = "本地私有信源"
+    evidence_quote: str = ""
+    conflict_note: str = ""
+    reference_urls: list[str] = Field(default_factory=list)
+
+
+class PrivateCommitRequest(BaseModel):
+    items: list[PrivateCommitItem] = Field(default_factory=list)
+
+
+class ArchiveQueryRequest(BaseModel):
+    bu: str | None = None
+    dimension: str | None = None
+    source_channel: str | None = None
+    date_from: str | None = None
+    date_to: str | None = None
+    keyword: str | None = None
+    semantic_query: str | None = None
+    min_importance: int | None = None
+    watchlist_id: str | None = None
+    limit: int = 100
+
+
+class ExportBriefRequest(BaseModel):
+    event_ids: list[str] = Field(default_factory=list)
+    brief_title: str | None = None
+    use_llm: bool = True
+
+
+class ClusterRunRequest(BaseModel):
+    months: int = 3
+    use_llm_insights: bool = True
+
+
+# ---------------------------------------------------------------------------
+# Private Source Text / File Splitting Helper
+# ---------------------------------------------------------------------------
+
+
+def _split_private_source_entries(
+    raw_text: str,
+    *,
+    filename: str = "",
+    default_source_label: str = "本地私有信源",
+    default_bu: str = "GROUP",
+) -> list[dict[str, Any]]:
+    """Split uploaded .json / .md / .txt or pasted text into discrete inspectable entries."""
+    cleaned = raw_text.strip()
+    if not cleaned:
+        return []
+
+    lower_fn = (filename or "").lower()
+    if lower_fn.endswith(".json") or cleaned.startswith(("[", "{")):
+        try:
+            parsed = json.loads(cleaned)
+            raw_list = parsed if isinstance(parsed, list) else (parsed.get("items") or parsed.get("events") or [parsed])
+            entries: list[dict[str, Any]] = []
+            for idx, obj in enumerate(raw_list):
+                if isinstance(obj, str) and obj.strip():
+                    entries.append(
+                        {
+                            "item_index": idx,
+                            "title": obj.strip().splitlines()[0][:80],
+                            "content": obj.strip(),
+                            "published_date": today_utc().isoformat(),
+                            "primary_bu": default_bu,
+                            "source_name": default_source_label,
+                        }
+                    )
+                elif isinstance(obj, dict):
+                    content = str(obj.get("content") or obj.get("text") or obj.get("summary") or "").strip()
+                    title = str(obj.get("title") or (content.splitlines()[0][:80] if content else f"条目 {idx + 1}")).strip()
+                    if not content:
+                        content = title
+                    entries.append(
+                        {
+                            "item_index": idx,
+                            "title": title,
+                            "content": content,
+                            "published_date": str(obj.get("published_date") or obj.get("date") or today_utc().isoformat()),
+                            "primary_bu": str(obj.get("primary_bu") or default_bu).upper(),
+                            "source_name": str(obj.get("source_name") or default_source_label),
+                        }
+                    )
+            if entries:
+                return entries
+        except json.JSONDecodeError:
+            pass
+
+    # Markdown / plain text splitting: headings (## / ###), horizontal rules (---), or double newlines
+    blocks: list[str] = []
+    if re.search(r"(?m)^#{1,3}\s+", cleaned):
+        parts = re.split(r"(?m)(?=^#{1,3}\s+)", cleaned)
+        blocks = [p.strip() for p in parts if p.strip()]
+    elif re.search(r"(?m)^-{3,}\s*$", cleaned):
+        parts = re.split(r"(?m)^-{3,}\s*$", cleaned)
+        blocks = [p.strip() for p in parts if p.strip()]
+    else:
+        parts = re.split(r"\n\s*\n+", cleaned)
+        blocks = [p.strip() for p in parts if len(p.strip()) >= 12]
+
+    if not blocks:
+        blocks = [cleaned]
+
+    entries = []
+    for idx, blk in enumerate(blocks[:30]):
+        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+        first_line = re.sub(r"^#{1,6}\s*|^\d+[\.\)]\s*|^[-*•]\s*", "", lines[0]).strip()
+        title = first_line[:90] or f"私有情报条目 #{idx + 1}"
+        entries.append(
+            {
+                "item_index": idx,
+                "title": title,
+                "content": blk,
+                "published_date": today_utc().isoformat(),
+                "primary_bu": default_bu,
+                "source_name": default_source_label,
+            }
+        )
+    return entries
+
+
+def _tokenize_keywords(text: str) -> set[str]:
+    tokens = re.findall(r"[A-Za-z0-9\u4e00-\u9fff]{2,}", text.lower())
+    return set(tokens)
+
+
+# ---------------------------------------------------------------------------
+# FastAPI App Factory
+# ---------------------------------------------------------------------------
+
+
+def create_app(
+    settings: Settings | None = None,
+    llm_client: LLMSearchClient | None = None,
+) -> FastAPI:
+    cfg = settings or load_settings()
+    llm = llm_client or LLMSearchClient(cfg)
+    archive = ArchiveEngine(cfg)
+    collector = IntelCollector(cfg, archive=archive, llm_client=llm)
+    cluster_engine = RetrievalClusterEngine(cfg, archive=archive, llm_client=llm)
+
+    app = FastAPI(
+        title="Orange Group Global Intelligence Hub",
+        version="1.0.0",
+        description="Local zero-database intelligence hub for Orange Group (Trust the Future 2026-2028).",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Expose internals for testing/inspection
+    app.state.settings = cfg
+    app.state.llm = llm
+    app.state.archive = archive
+    app.state.collector = collector
+    app.state.cluster_engine = cluster_engine
+
+    # -----------------------------------------------------------------------
+    # Root Frontend Entry
+    # -----------------------------------------------------------------------
+
+    @app.get("/", response_class=HTMLResponse)
+    def serve_frontend() -> HTMLResponse:
+        index_file = cfg.frontend_dir / "index.html"
+        if index_file.exists():
+            return HTMLResponse(content=index_file.read_text(encoding="utf-8"))
+        return HTMLResponse(
+            content=(
+                "<!doctype html><html><head><meta charset='utf-8'><title>Orange Intel Hub</title></head>"
+                "<body style='font-family:system-ui;padding:40px;max-width:720px;margin:auto'>"
+                "<h1>Orange Group 全球新闻情报看板后端已就绪</h1>"
+                "<p>REST API 已运行于 <code>/api/dashboard</code>，文档见 <a href='/docs'>/docs</a>。</p>"
+                "<p>请生成 <code>frontend/index.html</code> 后刷新页面。</p>"
+                "</body></html>"
+            )
+        )
+
+    # -----------------------------------------------------------------------
+    # 1. Dashboard Snapshot
+    # -----------------------------------------------------------------------
+
+    @app.get("/api/dashboard")
+    def get_dashboard() -> dict[str, Any]:
+        active_feed, _ = archive.load_active_feed()
+        dimensions = load_dimensions(cfg)
+        taxonomy = load_taxonomy(cfg)
+        state = load_state(cfg)
+        raw_watchlist = load_watchlist(cfg)
+        enriched_watchlist = [
+            enrich_watchlist_item(item, expire_days=cfg.watchlist_expire_days) for item in raw_watchlist
+        ]
+        clusters_summary = cluster_engine.load_latest_clusters()
+        sources_registry = archive.load_sources_registry()
+
+        front_watchlist = [w for w in enriched_watchlist if w["status"] in ("ACTIVE", "WATCHING")]
+        expired_watchlist = [w for w in enriched_watchlist if w["status"] == "EXPIRED_PENDING_ARCHIVE"]
+        archived_watchlist = [w for w in enriched_watchlist if w["status"] == "ARCHIVED"]
+
+        search_provider = (
+            "tavily+brave"
+            if (cfg.tavily_api_key and cfg.brave_search_api_key)
+            else (
+                "tavily"
+                if cfg.tavily_api_key
+                else ("brave" if cfg.brave_search_api_key else "gemini_grounding")
+            )
+        )
+
+        return {
+            "active_30d": active_feed,
+            "dimensions": dimensions,
+            "taxonomy": taxonomy,
+            "watchlist": enriched_watchlist,
+            "watchlist_groups": {
+                "front_screen": front_watchlist,
+                "expired_sink": expired_watchlist,
+                "archived": archived_watchlist,
+            },
+            "state": state,
+            "clusters_summary": clusters_summary,
+            "sources_summary": {
+                "total_sources": sources_registry.get("total_sources", 0),
+                "multi_cited_sources_count": sources_registry.get("multi_cited_sources_count", 0),
+                "pdf_sources_count": sources_registry.get("pdf_sources_count", 0),
+                "top_sources": (sources_registry.get("sources") or [])[:15],
+            },
+            "config_status": {
+                "has_gemini_key": llm.has_gemini_key,
+                "embedding_provider": cfg.embedding_provider,
+                "search_provider": search_provider,
+                "active_window_days": cfg.active_window_days,
+                "watchlist_expire_days": cfg.watchlist_expire_days,
+                "dedup_similarity_threshold": cfg.dedup_similarity_threshold,
+            },
+        }
+
+    # -----------------------------------------------------------------------
+    # 2. Incremental Refresh
+    # -----------------------------------------------------------------------
+
+    @app.post("/api/refresh")
+    def trigger_refresh(payload: RefreshRequest | None = None) -> dict[str, Any]:
+        req = payload or RefreshRequest()
+        try:
+            result = collector.run_daily(
+                bu_filter=req.bu,
+                skip_rss=req.skip_rss,
+                skip_search=req.skip_search,
+            )
+            return result
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Refresh failed")
+            raise HTTPException(status_code=500, detail=f"Refresh failed: {exc}") from exc
+
+    # -----------------------------------------------------------------------
+    # 3. Event Markdown & Snapshot Audit
+    # -----------------------------------------------------------------------
+
+    @app.get("/api/events/{event_id}/markdown")
+    def get_event_markdown(event_id: str) -> dict[str, Any]:
+        doc = archive.get_event_markdown_and_snapshot(event_id)
+        if not doc:
+            raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
+        return doc
+
+    # -----------------------------------------------------------------------
+    # 4. Watchlist CRUD & State Machine Endpoints
+    # -----------------------------------------------------------------------
+
+    @app.post("/api/watchlist")
+    def create_watchlist(req: CreateWatchlistRequest) -> dict[str, Any]:
+        title = req.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="Watchlist title is required")
+
+        taxonomy = load_taxonomy(cfg)
+        term_map = taxonomy.get("terminology_map") or {}
+        norm_title = normalize_terminology(title, term_map)
+        bu = req.primary_bu.upper() if req.primary_bu.upper() in VALID_BUS else "GROUP"
+
+        watchlist = load_watchlist(cfg)
+        today = today_utc()
+        wid = f"wl_{bu.lower()}_{slugify(norm_title, max_length=24)}_{short_hash(norm_title + utc_now_iso(), 4)}"
+        keywords = [k.strip() for k in req.keywords if k and k.strip()] or [norm_title]
+
+        linked_ids = [req.linked_event_id] if req.linked_event_id else []
+        new_item = {
+            "id": wid,
+            "title": norm_title,
+            "primary_bu": bu,
+            "keywords": keywords,
+            "created_date": today.isoformat(),
+            "last_updated_date": today.isoformat(),
+            "observation_due_date": (today + timedelta(days=cfg.watchlist_expire_days)).isoformat(),
+            "extended_count": 0,
+            "status": "ACTIVE",
+            "linked_event_ids": linked_ids,
+            "last_checked_at": None,
+        }
+        watchlist.insert(0, new_item)
+        save_watchlist(cfg, watchlist)
+        return {
+            "item": enrich_watchlist_item(new_item, expire_days=cfg.watchlist_expire_days),
+            "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
+        }
+
+    @app.patch("/api/watchlist/{item_id}/extend")
+    def extend_watchlist(item_id: str, payload: ExtendWatchlistRequest | None = None) -> dict[str, Any]:
+        days = payload.days if payload else cfg.watchlist_expire_days
+        watchlist = load_watchlist(cfg)
+        updated_item = extend_watchlist_item(watchlist, item_id, extend_days=max(1, days))
+        if not updated_item:
+            raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
+        save_watchlist(cfg, watchlist)
+        return {
+            "item": updated_item,
+            "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
+        }
+
+    @app.post("/api/watchlist/{item_id}/archive")
+    def archive_watchlist(item_id: str, payload: ArchiveWatchlistRequest | None = None) -> dict[str, Any]:
+        req = payload or ArchiveWatchlistRequest(confirmed=True)
+        if not req.confirmed:
+            raise HTTPException(status_code=400, detail="Manual confirmation is required to archive a watchlist topic")
+        watchlist = load_watchlist(cfg)
+        archived_item = archive_watchlist_item(watchlist, item_id)
+        if not archived_item:
+            raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
+        save_watchlist(cfg, watchlist)
+        return {
+            "item": enrich_watchlist_item(archived_item, expire_days=cfg.watchlist_expire_days),
+            "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
+        }
+
+    @app.post("/api/watchlist/{item_id}/reactivate")
+    def reactivate_watchlist(item_id: str) -> dict[str, Any]:
+        watchlist = load_watchlist(cfg)
+        restored = reactivate_watchlist_item(watchlist, item_id, expire_days=cfg.watchlist_expire_days)
+        if not restored:
+            raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
+        save_watchlist(cfg, watchlist)
+        return {
+            "item": restored,
+            "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
+        }
+
+    # -----------------------------------------------------------------------
+    # 5. Custom Dimensions Overlap Analysis & Creation
+    # -----------------------------------------------------------------------
+
+    @app.post("/api/dimensions/analyze")
+    def analyze_dimension_overlap(req: DimensionAnalyzeRequest) -> dict[str, Any]:
+        dimensions = load_dimensions(cfg)
+        active_feed, active_embs = archive.load_active_feed()
+        active_events = active_feed.get("events") or []
+
+        cand_label = req.label.strip()
+        cand_desc = req.description.strip()
+        cand_kws = [k.strip() for k in req.keywords if k and k.strip()]
+        cand_text = f"{cand_label}。{cand_desc}。关键词: {', '.join(cand_kws)}"
+        cand_tokens = _tokenize_keywords(f"{cand_label} {cand_desc} {' '.join(cand_kws)}")
+
+        # Compute embeddings for candidate + existing dimensions if available
+        dim_texts = [
+            f"{d['label']}。{d.get('description', '')}。关键词: {', '.join(d.get('keywords', []))}"
+            for d in dimensions
+        ]
+        cand_vec: np.ndarray | None = None
+        dim_vecs: np.ndarray | None = None
+        embedding_used = False
+        try:
+            all_vecs = llm.embed_texts([cand_text] + dim_texts)
+            if all_vecs.shape[0] == 1 + len(dimensions) and all_vecs.shape[1] > 0:
+                cand_vec = all_vecs[0]
+                dim_vecs = all_vecs[1:]
+                embedding_used = True
+        except Exception as exc:
+            logger.warning("Dimension analysis embedding fallback to lexical/sample mode: %s", exc)
+
+        # Match candidate against 30-day active events (semantic + keyword)
+        matched_event_indices: set[int] = set()
+        event_sims: dict[int, float] = {}
+        if cand_vec is not None and active_embs.size > 0 and active_embs.shape[0] == len(active_events):
+            sims = _cosine_similarities(cand_vec, active_embs)
+            for idx, sim in enumerate(sims.tolist()):
+                event_sims[idx] = float(sim)
+                if sim >= 0.62:
+                    matched_event_indices.add(idx)
+
+        for idx, ev in enumerate(active_events):
+            ev_text = f"{ev.get('title', '')} {ev.get('summary', '')} {ev.get('evidence_quote', '')}".lower()
+            if any(kw.lower() in ev_text for kw in cand_kws if len(kw) >= 2):
+                matched_event_indices.add(idx)
+
+        # Compute per-existing-dimension overlap score (0-100%)
+        per_dimension: list[dict[str, Any]] = []
+        overlap_samples: list[dict[str, Any]] = []
+
+        for d_idx, dim in enumerate(dimensions):
+            d_code = dim["code"]
+            d_tokens = _tokenize_keywords(
+                f"{dim['label']} {dim.get('description', '')} {' '.join(dim.get('keywords', []))}"
+            )
+            union = cand_tokens | d_tokens
+            lexical_overlap = (len(cand_tokens & d_tokens) / len(union)) if union else 0.0
+
+            semantic_sim = 0.0
+            if cand_vec is not None and dim_vecs is not None:
+                raw_cos = float(np.dot(cand_vec, dim_vecs[d_idx]))
+                # Rescale cosine similarity in typical text-embedding range [0.35, 0.92] -> [0, 1]
+                semantic_sim = max(0.0, min(1.0, (raw_cos - 0.35) / 0.57))
+
+            # Sample overlap ratio among candidate-matched 30d events
+            dim_matched_events = [
+                active_events[i]
+                for i in matched_event_indices
+                if d_code in (active_events[i].get("dimensions") or [])
+            ]
+            sample_overlap = (len(dim_matched_events) / len(matched_event_indices)) if matched_event_indices else 0.0
+
+            if embedding_used and matched_event_indices:
+                combined = 0.45 * semantic_sim + 0.35 * sample_overlap + 0.20 * lexical_overlap
+            elif embedding_used:
+                combined = 0.70 * semantic_sim + 0.30 * lexical_overlap
+            elif matched_event_indices:
+                combined = 0.55 * sample_overlap + 0.45 * lexical_overlap
+            else:
+                combined = lexical_overlap
+
+            pct = round(max(0.0, min(100.0, combined * 100.0)), 1)
+            per_dimension.append(
+                {
+                    "code": d_code,
+                    "label": dim["label"],
+                    "overlap_pct": pct,
+                    "semantic_pct": round(semantic_sim * 100.0, 1),
+                    "lexical_pct": round(lexical_overlap * 100.0, 1),
+                    "shared_sample_count": len(dim_matched_events),
+                }
+            )
+            for ev in dim_matched_events[:3]:
+                overlap_samples.append(
+                    {
+                        "event_id": ev["event_id"],
+                        "title": ev["title"],
+                        "published_date": ev["published_date"],
+                        "primary_bu": ev["primary_bu"],
+                        "existing_dimension": d_code,
+                        "existing_dimension_label": dim["label"],
+                        "original_url": ev.get("original_url", ""),
+                    }
+                )
+
+        per_dimension.sort(key=lambda x: x["overlap_pct"], reverse=True)
+        overall_overlap = per_dimension[0]["overlap_pct"] if per_dimension else 0.0
+        top_dim = per_dimension[0] if per_dimension else None
+
+        # Deduplicate overlap samples by event_id
+        dedup_samples: list[dict[str, Any]] = []
+        seen_sids: set[str] = set()
+        for smp in overlap_samples:
+            if smp["event_id"] not in seen_sids:
+                seen_sids.add(smp["event_id"])
+                dedup_samples.append(smp)
+
+        # Grading per SKILL.md: <30% add, 30-60% narrow boundary, >60% merge/exclude
+        if overall_overlap < 30.0:
+            tier = "LOW"
+            recommendation_code = "RECOMMEND_ADD"
+            recommendation_text = "交叉重叠率低于 30%，维度独立性良好，建议直接新增。"
+        elif overall_overlap <= 60.0:
+            tier = "MEDIUM"
+            recommendation_code = "RECOMMEND_NARROW"
+            recommendation_text = "交叉重叠率处于 30%–60% 区间，建议收窄定义边界并采纳下方改写建议后重测。"
+        else:
+            tier = "HIGH"
+            recommendation_code = "RECOMMEND_MERGE_OR_EXCLUDE"
+            recommendation_text = "交叉重叠率超过 60%，与既有维度高度重叠，建议合并至既有维度或显式排除重叠领域。"
+
+        # LLM boundary rewrite suggestion
+        rewrite_suggestion: dict[str, Any]
+        if llm.has_gemini_key:
+            try:
+                dims_summary = "\n".join(
+                    f"- {d['code']} ({d['label']}): overlap={d['overlap_pct']}% | desc={next((x.get('description','') for x in dimensions if x['code']==d['code']), '')}"
+                    for d in per_dimension[:5]
+                )
+                prompt = (
+                    f"用户拟在 Orange Group 全球情报看板新增自定义维度：\n"
+                    f"- 名称: {cand_label}\n"
+                    f"- 说明: {cand_desc}\n"
+                    f"- 关键词: {', '.join(cand_kws)}\n\n"
+                    f"系统基于 Embedding 与近 30 天样本测算的重叠度如下（最高重叠 {overall_overlap}%）：\n"
+                    f"{dims_summary}\n\n"
+                    "请输出一份清晰的边界改写建议（JSON）：\n"
+                    "- suggested_label: 更聚焦且与既有维度正交的中文维度名称\n"
+                    "- suggested_description: 明确包含范围与【不包含/排除】边界的中文说明\n"
+                    "- suggested_keywords: 5-8个精准、低歧义的中英文关键词列表\n"
+                    "- rationale: 简明说明如何避免与高重叠既有维度交叉\n"
+                )
+                rewrite_suggestion = llm.generate_json(
+                    prompt,
+                    response_schema=DimensionRewriteSuggestionSchema,
+                    deep=False,
+                    temperature=0.2,
+                )
+            except Exception as exc:
+                logger.warning("LLM dimension rewrite suggestion failed: %s", exc)
+                rewrite_suggestion = {
+                    "suggested_label": f"{cand_label}（专项聚焦）",
+                    "suggested_description": (
+                        f"{cand_desc or cand_label}。"
+                        + (f"注意：排除已归属「{top_dim['label']}」的常规动态。" if top_dim else "")
+                    ),
+                    "suggested_keywords": cand_kws or [cand_label],
+                    "rationale": f"通过显式排除与 {top_dim['label'] if top_dim else '既有维度'} 重叠的宽泛词，降低交叉命中率。",
+                }
+        else:
+            rewrite_suggestion = {
+                "suggested_label": f"{cand_label}（边界聚焦）" if overall_overlap >= 30 else cand_label,
+                "suggested_description": (
+                    f"{cand_desc or cand_label}。"
+                    + (
+                        f"明确排除已由「{top_dim['label']}」覆盖的通用议题。"
+                        if top_dim and overall_overlap >= 30
+                        else ""
+                    )
+                ),
+                "suggested_keywords": cand_kws or [cand_label],
+                "rationale": (
+                    f"与「{top_dim['label']}」存在 {overall_overlap}% 交叉，建议聚焦差异化细分指标与专属实体关键词。"
+                    if top_dim
+                    else "维度边界清晰，可直接启用。"
+                ),
+            }
+
+        return {
+            "candidate": {
+                "code": req.code.strip().upper() or slugify(cand_label, max_length=24).upper().replace("-", "_"),
+                "label": cand_label,
+                "description": cand_desc,
+                "keywords": cand_kws,
+            },
+            "overlap_rate": overall_overlap,
+            "tier": tier,
+            "recommendation_code": recommendation_code,
+            "recommendation_text": recommendation_text,
+            "embedding_used": embedding_used,
+            "matched_30d_sample_count": len(matched_event_indices),
+            "per_dimension_overlaps": per_dimension,
+            "overlapping_samples": dedup_samples[:8],
+            "rewrite_suggestion": rewrite_suggestion,
+        }
+
+    @app.post("/api/dimensions")
+    def create_dimension(req: DimensionCreateRequest) -> dict[str, Any]:
+        raw_code = re.sub(r"[^A-Za-z0-9_]+", "_", req.code.strip().upper()).strip("_")
+        if not raw_code:
+            raw_code = slugify(req.label, max_length=24).upper().replace("-", "_")
+        if not req.label.strip():
+            raise HTTPException(status_code=400, detail="Dimension label is required")
+
+        dimensions = load_dimensions(cfg)
+        if any(d.get("code") == raw_code for d in dimensions):
+            raise HTTPException(status_code=409, detail=f"Dimension code '{raw_code}' already exists")
+
+        new_dim = {
+            "code": raw_code,
+            "label": req.label.strip(),
+            "description": req.description.strip(),
+            "keywords": [k.strip() for k in req.keywords if k and k.strip()],
+            "is_custom": True,
+        }
+        dimensions.append(new_dim)
+        save_dimensions(cfg, dimensions)
+        return {"dimension": new_dim, "dimensions": dimensions}
+
+    # -----------------------------------------------------------------------
+    # 6. Private Source Inspection (3-Step Serial) & User-Adjudicated Commit
+    # -----------------------------------------------------------------------
+
+    @app.post("/api/private-source/inspect")
+    async def inspect_private_source(request: Request) -> dict[str, Any]:
+        content_type = (request.headers.get("content-type") or "").lower()
+        raw_text = ""
+        filename = ""
+        source_label = "本地私有信源"
+        default_bu = "GROUP"
+
+        if "multipart/form-data" in content_type:
+            form = await request.form()
+            upload = form.get("file")
+            if upload is not None and hasattr(upload, "read"):
+                raw_bytes = await upload.read()
+                filename = getattr(upload, "filename", "") or ""
+                if filename.lower().endswith(".pdf") or raw_bytes[:5] == b"%PDF-":
+                    pdf_parsed = extract_pdf_bytes(raw_bytes)
+                    raw_text = pdf_parsed["text"]
+                    if not source_label or source_label == "本地私有信源":
+                        source_label = f"{filename} (PDF {pdf_parsed['page_count']}页)"
+                else:
+                    raw_text = raw_bytes.decode("utf-8", errors="replace")
+            if form.get("text"):
+                raw_text = (raw_text + "\n\n" + str(form.get("text"))).strip()
+            if form.get("source_label"):
+                source_label = str(form.get("source_label")).strip() or source_label
+            if form.get("primary_bu"):
+                default_bu = str(form.get("primary_bu")).strip().upper() or default_bu
+        else:
+            body = await request.json()
+            raw_text = str(body.get("text") or "").strip()
+            filename = str(body.get("filename") or "").strip()
+            source_label = str(body.get("source_label") or source_label).strip()
+            default_bu = str(body.get("primary_bu") or default_bu).strip().upper()
+
+        if not raw_text:
+            raise HTTPException(status_code=400, detail="Please upload a .txt/.md/.json file or paste non-empty text.")
+
+        entries = _split_private_source_entries(
+            raw_text,
+            filename=filename,
+            default_source_label=source_label,
+            default_bu=default_bu if default_bu in VALID_BUS else "GROUP",
+        )
+        if not entries:
+            raise HTTPException(status_code=400, detail="No valid intelligence items could be parsed from input.")
+
+        dimensions = load_dimensions(cfg)
+        taxonomy = load_taxonomy(cfg)
+        term_map = taxonomy.get("terminology_map") or {}
+        allowed_dims = [d["code"] for d in dimensions]
+        dim_desc = ", ".join(f"{d['code']}({d['label']})" for d in dimensions)
+
+        inspected_items: list[dict[str, Any]] = []
+
+        for entry in entries:
+            norm_title = normalize_terminology(entry["title"], term_map)
+            norm_content = normalize_terminology(entry["content"], term_map)
+
+            # ---- STEP 1: Local archive cosine similarity dedup ----
+            local_matches: list[dict[str, Any]] = []
+            max_local_sim = 0.0
+            try:
+                vec = llm.embed_text(f"{norm_title}\n{norm_content[:1500]}")
+                local_matches = archive.search_local_similarity(vec, top_k=3, months=6)
+                if local_matches:
+                    max_local_sim = float(local_matches[0]["similarity"])
+            except Exception as exc:
+                logger.warning("Private source Step 1 embedding failed, falling back to lexical match: %s", exc)
+                # Lexical fallback against active 30d feed
+                active_feed, _ = archive.load_active_feed()
+                e_tokens = _tokenize_keywords(f"{norm_title} {norm_content}")
+                for ev in active_feed.get("events", []):
+                    ev_tokens = _tokenize_keywords(f"{ev.get('title', '')} {ev.get('summary', '')}")
+                    union = e_tokens | ev_tokens
+                    sim = (len(e_tokens & ev_tokens) / len(union)) if union else 0.0
+                    if sim >= 0.35:
+                        local_matches.append(
+                            {
+                                "similarity": round(sim, 4),
+                                "event_id": ev["event_id"],
+                                "title": ev["title"],
+                                "published_date": ev["published_date"],
+                                "primary_bu": ev["primary_bu"],
+                                "source_name": ev.get("source_name", ""),
+                                "original_url": ev.get("original_url", ""),
+                                "summary": ev.get("summary", ""),
+                            }
+                        )
+                local_matches.sort(key=lambda x: x["similarity"], reverse=True)
+                local_matches = local_matches[:3]
+                if local_matches:
+                    max_local_sim = float(local_matches[0]["similarity"])
+
+            is_local_dup = max_local_sim >= cfg.dedup_similarity_threshold
+
+            # ---- STEP 2: Live web verification ----
+            web_sources: list[dict[str, Any]] = []
+            web_error = ""
+            try:
+                search_query = f"Orange {norm_title[:100]}"
+                sr_list = llm.web_search(search_query, max_results=3, days=30)
+                web_sources = [sr.to_dict() for sr in sr_list]
+            except Exception as exc:
+                web_error = str(exc)
+                logger.warning("Private source Step 2 web search failed: %s", exc)
+
+            # ---- STEP 3: Conflict detection & side-by-side comparison ----
+            conflicts: list[dict[str, Any]] = []
+            verdict = "DUPLICATE" if is_local_dup else "VERIFIED_OR_EXCLUSIVE"
+            suggested_bu = entry["primary_bu"] if entry["primary_bu"] in VALID_BUS else "GROUP"
+            suggested_dims = [allowed_dims[0]] if allowed_dims else []
+            suggested_importance = 3
+            suggested_points = [norm_content[:200]]
+            evidence_quote = norm_content[:240]
+            verification_note = (
+                f"与本地库事件高度重复（相似度 {round(max_local_sim * 100, 1)}%），建议剔除。"
+                if is_local_dup
+                else ("联网检索未发现冲突，判定为验证通过或独家内部情报。" if not web_error else f"联网复核受限（{web_error}），请人工核对。")
+            )
+
+            if llm.has_gemini_key:
+                try:
+                    web_context = (
+                        "\n".join(
+                            f"[{i}] {ws['title']} | Source: {ws['source_name']} | URL: {ws['url']}\nSnippet: {ws['snippet'][:400]}"
+                            for i, ws in enumerate(web_sources)
+                        )
+                        if web_sources
+                        else "(No public web reports matched this claim.)"
+                    )
+                    prompt = (
+                        "你正在执行 Orange Group 本地私有信源入库前第三步【事实复核与冲突研判】。\n"
+                        "请严格对比【本地私有表述】与【联网检索公开信源】：\n"
+                        "1. 若存在明确事实冲突（如数字、时间节点、高管姓名、合作方或结论相反），将 verdict 设为 CONFLICT，并在 conflicts 中逐条并列输出 local_claim、web_evidence 及对应 web_source_index（必须为上方有效索引）。\n"
+                        "2. 若与公开信源一致或属于公开网尚未报道的独家内部信息，将 verdict 设为 VERIFIED_OR_EXCLUSIVE。\n"
+                        "3. 同时完成术语归一化（Orange España / Orange Business / OMEA）、中文标题、3条中文摘要要点、板块(GROUP/FRANCE/EUROPE/OMEA/OB)与维度打标。\n"
+                        f"可用维度: {dim_desc}\n\n"
+                        f"【本地私有表述】\n标题: {norm_title}\n正文: {norm_content[:3000]}\n\n"
+                        f"【联网检索公开信源】\n{web_context}\n"
+                    )
+                    judged = llm.generate_json(
+                        prompt,
+                        response_schema=PrivateInspectLLMSchema,
+                        deep=False,
+                        temperature=0.1,
+                    )
+                    norm_title = normalize_terminology(judged.get("normalized_title") or norm_title, term_map)
+                    if judged.get("primary_bu", "").upper() in VALID_BUS:
+                        suggested_bu = judged["primary_bu"].upper()
+                    valid_d = [d for d in (judged.get("dimensions") or []) if d in allowed_dims]
+                    if valid_d:
+                        suggested_dims = valid_d
+                    suggested_importance = max(1, min(5, int(judged.get("importance") or 3)))
+                    if judged.get("summary_points"):
+                        suggested_points = [
+                            normalize_terminology(p, term_map) for p in judged["summary_points"][:3] if p
+                        ]
+                    if judged.get("evidence_quote"):
+                        evidence_quote = normalize_terminology(judged["evidence_quote"], term_map)
+                    if judged.get("verification_note"):
+                        verification_note = judged["verification_note"]
+
+                    for cf in judged.get("conflicts") or []:
+                        ws_idx = int(cf.get("web_source_index", 0))
+                        ws_ref = web_sources[ws_idx] if 0 <= ws_idx < len(web_sources) else (web_sources[0] if web_sources else None)
+                        conflicts.append(
+                            {
+                                "aspect": cf.get("aspect", "事实差异"),
+                                "local_claim": cf.get("local_claim", ""),
+                                "web_evidence": cf.get("web_evidence", ""),
+                                "web_source_name": ws_ref["source_name"] if ws_ref else "",
+                                "web_url": ws_ref["url"] if ws_ref else "",
+                            }
+                        )
+
+                    if is_local_dup:
+                        verdict = "DUPLICATE"
+                    elif conflicts or judged.get("verdict") == "CONFLICT":
+                        verdict = "CONFLICT"
+                    else:
+                        verdict = "VERIFIED_OR_EXCLUSIVE"
+                except Exception as exc:
+                    logger.warning("Private source Step 3 LLM conflict analysis failed: %s", exc)
+
+            inspected_items.append(
+                {
+                    "item_index": entry["item_index"],
+                    "verdict": verdict,
+                    "recommended_decision": "discard" if verdict == "DUPLICATE" else ("unverified" if verdict == "CONFLICT" else "approve"),
+                    "title": norm_title,
+                    "content": norm_content,
+                    "published_date": entry["published_date"],
+                    "source_name": entry["source_name"],
+                    "primary_bu": suggested_bu,
+                    "dimensions": suggested_dims,
+                    "importance": suggested_importance,
+                    "summary_points": suggested_points,
+                    "evidence_quote": evidence_quote,
+                    "step1_local_dedup": {
+                        "is_duplicate": is_local_dup,
+                        "max_similarity": round(max_local_sim, 4),
+                        "threshold": cfg.dedup_similarity_threshold,
+                        "matches": local_matches,
+                    },
+                    "step2_web_verification": {
+                        "sources": web_sources,
+                        "error": web_error or None,
+                    },
+                    "step3_conflict_analysis": {
+                        "has_conflict": len(conflicts) > 0 or verdict == "CONFLICT",
+                        "conflicts": conflicts,
+                        "note": verification_note,
+                    },
+                }
+            )
+
+        return {
+            "inspection_id": f"insp_{short_hash(raw_text + utc_now_iso(), 10)}",
+            "inspected_at": utc_now_iso(),
+            "step_trace": ["local_dedup", "web_verify", "conflict_analysis"],
+            "total_items": len(inspected_items),
+            "summary_counts": {
+                "duplicate": sum(1 for x in inspected_items if x["verdict"] == "DUPLICATE"),
+                "conflict": sum(1 for x in inspected_items if x["verdict"] == "CONFLICT"),
+                "verified_or_exclusive": sum(1 for x in inspected_items if x["verdict"] == "VERIFIED_OR_EXCLUSIVE"),
+            },
+            "items": inspected_items,
+        }
+
+    @app.post("/api/private-source/commit")
+    def commit_private_source(req: PrivateCommitRequest) -> dict[str, Any]:
+        committed: list[dict[str, Any]] = []
+        discarded_count = 0
+
+        for item in req.items:
+            decision = item.decision.lower().strip()
+            if decision == "discard":
+                discarded_count += 1
+                continue
+
+            ver_status = "INTERNAL_UNVERIFIED" if decision == "unverified" else "PRIVATE_VERIFIED"
+            pub_date = item.published_date or today_utc().isoformat()
+            local_uri = f"private://local/{pub_date}/{short_hash(item.title + item.content + utc_now_iso(), 12)}"
+            raw_body = item.content or "\n".join(item.summary_points) or item.title
+            if item.conflict_note:
+                raw_body += f"\n\n---\n### 入库复核备注\n{item.conflict_note}\n"
+
+            snap_path = archive.write_snapshot(
+                raw_body,
+                source_name=item.source_name,
+                original_url=local_uri,
+                published_date=pub_date,
+                title=item.title,
+            )
+
+            embed_text = f"{item.title}\n{' '.join(item.summary_points)}\n{raw_body[:1000]}"
+            try:
+                embedding = llm.embed_text(embed_text)
+            except Exception as exc:
+                logger.warning("Embedding failed during private commit, using deterministic hash vector fallback: %s", exc)
+                # Ensure zero-crash fallback vector if offline without embedding provider
+                rng = np.random.default_rng(int(short_hash(embed_text, 8), 16))
+                embedding = rng.standard_normal(768).astype(np.float32)
+
+            raw_event = {
+                "title": item.title,
+                "title_original": item.title,
+                "published_at": f"{pub_date}T00:00:00Z",
+                "published_date": pub_date,
+                "primary_bu": item.primary_bu.upper() if item.primary_bu.upper() in VALID_BUS else "GROUP",
+                "related_bus": item.related_bus or [item.primary_bu.upper()],
+                "dimensions": item.dimensions,
+                "importance": item.importance,
+                "summary_points": item.summary_points or [raw_body[:200]],
+                "evidence_quote": item.evidence_quote or raw_body[:240],
+                "language": "zh",
+                "source_channel": "PRIVATE_LOCAL",
+                "source_name": item.source_name or "本地私有信源",
+                "original_url": local_uri,
+                "snapshot_path": snap_path,
+                "verification_status": ver_status,
+            }
+
+            res = archive.ingest_event(raw_event, embedding, raw_content=raw_body, skip_semantic_dedup=True)
+            committed.append(res["event"])
+
+        active_feed = archive.rebuild_active_feed()
+        return {
+            "committed_count": len(committed),
+            "discarded_count": discarded_count,
+            "committed_events": committed,
+            "total_active_30d": active_feed["total"],
+        }
+
+    # -----------------------------------------------------------------------
+    # 7. Historical Archive Query (DuckDB + Semantic) & Brief Export
+    # -----------------------------------------------------------------------
+
+    @app.post("/api/archive/query")
+    def query_archive(req: ArchiveQueryRequest) -> dict[str, Any]:
+        return cluster_engine.query_archive(
+            bu=req.bu,
+            dimension=req.dimension,
+            source_channel=req.source_channel,
+            date_from=req.date_from,
+            date_to=req.date_to,
+            keyword=req.keyword,
+            semantic_query=req.semantic_query,
+            min_importance=req.min_importance,
+            watchlist_id=req.watchlist_id,
+            limit=req.limit,
+        )
+
+    @app.post("/api/archive/export-brief")
+    def export_archive_brief(req: ExportBriefRequest) -> dict[str, Any]:
+        if not req.event_ids:
+            raise HTTPException(status_code=400, detail="Select at least one event_id to export.")
+        return cluster_engine.export_brief_markdown(
+            req.event_ids,
+            brief_title=req.brief_title,
+            use_llm=req.use_llm,
+        )
+
+    # -----------------------------------------------------------------------
+    # 8. Secondary Clustering Analytics
+    # -----------------------------------------------------------------------
+
+    @app.post("/api/analytics/cluster")
+    def trigger_clustering(payload: ClusterRunRequest | None = None) -> dict[str, Any]:
+        req = payload or ClusterRunRequest()
+        return cluster_engine.run_clustering(
+            months=req.months,
+            use_llm_insights=req.use_llm_insights,
+        )
+
+    @app.get("/api/sources")
+    def get_sources_registry() -> dict[str, Any]:
+        return archive.load_sources_registry()
+
+    @app.post("/api/analytics/resynthesize")
+    def trigger_resynthesize() -> dict[str, Any]:
+        return collector.cross_link_and_resynthesize(months=3)
+
+    return app
+
+
+app = create_app()

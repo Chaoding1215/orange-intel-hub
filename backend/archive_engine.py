@@ -1,0 +1,993 @@
+"""Dual-track file archive engine with 2-level deduplication and 30-day sliding window."""
+
+from __future__ import annotations
+
+import logging
+import re
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import yaml
+
+from backend.config_utils import (
+    Settings,
+    atomic_write_json,
+    atomic_write_jsonl,
+    atomic_write_npy,
+    atomic_write_parquet,
+    atomic_write_text,
+    load_settings,
+    load_taxonomy,
+    normalize_event_terminology,
+    normalize_url,
+    parse_iso_date,
+    read_json,
+    read_jsonl,
+    short_hash,
+    slugify,
+    today_utc,
+    url_hash,
+    utc_now_iso,
+)
+
+logger = logging.getLogger(__name__)
+
+VALID_BUS = {"GROUP", "FRANCE", "EUROPE", "OMEA", "OB"}
+
+
+def _clean_snapshot_markdown(raw_text: str) -> str:
+    """Clean raw webpage / document text into readable Markdown."""
+    if not raw_text:
+        return ""
+    text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    lines = [line.rstrip() for line in text.split("\n")]
+    return "\n".join(lines).strip()
+
+
+def _l2_normalize_vec(vec: np.ndarray) -> np.ndarray:
+    arr = np.asarray(vec, dtype=np.float32).reshape(-1)
+    norm = float(np.linalg.norm(arr))
+    return (arr / norm).astype(np.float32) if norm > 1e-12 else arr
+
+
+def _cosine_similarities(query_vec: np.ndarray, matrix: np.ndarray) -> np.ndarray:
+    if matrix.size == 0 or matrix.shape[0] == 0:
+        return np.zeros((0,), dtype=np.float32)
+    q = _l2_normalize_vec(query_vec)
+    if matrix.shape[1] != q.shape[0]:
+        logger.warning(
+            "Embedding dimension mismatch (%d vs %d); skipping similarity comparison",
+            matrix.shape[1],
+            q.shape[0],
+        )
+        return np.zeros((matrix.shape[0],), dtype=np.float32)
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    norms = np.where(norms > 1e-12, norms, 1.0)
+    normed = matrix / norms
+    return (normed @ q).astype(np.float32)
+
+
+def _recent_year_months(ref_date: date, num_months: int = 2) -> list[str]:
+    """Return list of YYYY-MM strings for the most recent `num_months` calendar months."""
+    months: list[str] = []
+    y, m = ref_date.year, ref_date.month
+    for _ in range(max(1, num_months)):
+        months.append(f"{y:04d}-{m:02d}")
+        m -= 1
+        if m == 0:
+            m = 12
+            y -= 1
+    return months
+
+
+class ArchiveEngine:
+    """Zero-database dual-track storage: JSONL + Parquet + YAML-Frontmatter Markdown + Snapshots."""
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or load_settings()
+        self.taxonomy = load_taxonomy(self.settings)
+        self.terminology_map: dict[str, str] = self.taxonomy.get("terminology_map") or {}
+        # Ensure core directories exist
+        for d in (
+            self.settings.archive_dir,
+            self.settings.feed_dir,
+            self.settings.snapshots_dir,
+            self.settings.analytics_dir,
+            self.settings.reports_dir,
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+
+    # -----------------------------------------------------------------------
+    # Path helpers
+    # -----------------------------------------------------------------------
+
+    def month_dir(self, year_month: str) -> Path:
+        year = year_month.split("-")[0]
+        return self.settings.archive_dir / year / year_month
+
+    def events_jsonl_path(self, year_month: str) -> Path:
+        return self.month_dir(year_month) / "events.jsonl"
+
+    def embeddings_parquet_path(self, year_month: str) -> Path:
+        return self.month_dir(year_month) / "embeddings.parquet"
+
+    def url_dedup_index_path(self) -> Path:
+        return self.settings.feed_dir / "url_dedup_index.json"
+
+    def sources_registry_path(self) -> Path:
+        return self.settings.feed_dir / "sources_registry.json"
+
+    def active_feed_path(self) -> Path:
+        return self.settings.feed_dir / "active_30d.json"
+
+    def active_embeddings_path(self) -> Path:
+        return self.settings.feed_dir / "embeddings_30d.npy"
+
+    @staticmethod
+    def make_source_id(u_hash: str) -> str:
+        return f"src_{u_hash[:12]}"
+
+    def _rel_posix(self, path: Path) -> str:
+        try:
+            return path.resolve().relative_to(self.settings.base_dir.resolve()).as_posix()
+        except ValueError:
+            return path.as_posix()
+
+    # -----------------------------------------------------------------------
+    # URL Dedup Index
+    # -----------------------------------------------------------------------
+
+    def load_url_dedup_index(self) -> dict[str, dict[str, Any]]:
+        data = read_json(self.url_dedup_index_path(), default={})
+        return data if isinstance(data, dict) else {}
+
+    def save_url_dedup_index(self, index: dict[str, dict[str, Any]]) -> None:
+        atomic_write_json(self.url_dedup_index_path(), index)
+
+    # -----------------------------------------------------------------------
+    # Snapshot & Markdown Card Writers
+    # -----------------------------------------------------------------------
+
+    def write_snapshot(
+        self,
+        raw_text: str,
+        *,
+        source_name: str,
+        original_url: str,
+        published_date: str,
+        title: str = "",
+    ) -> str:
+        """Clean webpage/raw text and save to data/snapshots/YYYY-MM/<hash>_<source>.md."""
+        pub_d = parse_iso_date(published_date)
+        ym = pub_d.strftime("%Y-%m")
+        u_hash = url_hash(original_url) if original_url else short_hash(f"{title}:{raw_text[:200]}", 16)
+        source_slug = slugify(source_name or "source", max_length=24)
+        snap_path = self.settings.snapshots_dir / ym / f"{u_hash[:12]}_{source_slug}.md"
+
+        cleaned_body = _clean_snapshot_markdown(raw_text)
+        header = (
+            f"# {title or 'Source Snapshot'}\n\n"
+            f"- **Source**: {source_name}\n"
+            f"- **URL**: {original_url}\n"
+            f"- **Published Date**: {pub_d.isoformat()}\n"
+            f"- **Captured At**: {utc_now_iso()}\n\n"
+            "---\n\n"
+        )
+        atomic_write_text(snap_path, header + cleaned_body + "\n")
+        return self._rel_posix(snap_path)
+
+    def render_event_markdown(self, event: dict[str, Any]) -> str:
+        """Render an event dict as a Markdown card with complete YAML Frontmatter."""
+        frontmatter = {
+            "event_id": event["event_id"],
+            "title": event["title"],
+            "title_original": event.get("title_original", event["title"]),
+            "published_at": event["published_at"],
+            "published_date": event["published_date"],
+            "collected_at": event["collected_at"],
+            "primary_bu": event["primary_bu"],
+            "related_bus": event.get("related_bus", [event["primary_bu"]]),
+            "dimensions": event.get("dimensions", []),
+            "importance": int(event.get("importance", 3)),
+            "info_density_score": int(event.get("info_density_score", 60)),
+            "source_channel": event.get("source_channel", "MAINSTREAM_MEDIA"),
+            "source_name": event.get("source_name", ""),
+            "original_url": event.get("original_url", ""),
+            "url_hash": event.get("url_hash", ""),
+            "language": event.get("language", "en"),
+            "snapshot_path": event.get("snapshot_path", ""),
+            "watchlist_id": event.get("watchlist_id"),
+            "watchlist_ids": event.get("watchlist_ids", []),
+            "verification_status": event.get("verification_status", "VERIFIED"),
+            "entities": event.get("entities", {}),
+            "sources_count": len(event.get("sources", [])),
+        }
+        yaml_block = yaml.safe_dump(frontmatter, allow_unicode=True, sort_keys=False).strip()
+
+        summary_points = event.get("summary_points") or []
+        points_md = "\n".join(f"- {pt}" for pt in summary_points) if summary_points else f"- {event.get('summary', '')}"
+
+        quote = (event.get("evidence_quote") or "").strip()
+        quote_zh = (event.get("evidence_quote_zh") or "").strip()
+        if quote_zh and quote and quote_zh != quote:
+            quote_md = f"> **中文译文**：{quote_zh}\n>\n> **原文引句**：{quote}"
+        elif quote_zh:
+            quote_md = f"> {quote_zh}"
+        elif quote:
+            quote_md = f"> {quote}"
+        else:
+            quote_md = "> *(No direct quote captured)*"
+
+        sources = event.get("sources") or []
+        sources_lines = [
+            "| 信源名称 | 渠道 | 发布时间 | 原始链接 | 快照路径 |",
+            "|---|---|---|---|---|",
+        ]
+        for src in sources:
+            s_name = str(src.get("source_name", "")).replace("|", "/")
+            s_chan = str(src.get("source_channel", "")).replace("|", "/")
+            s_pub = str(src.get("published_at", "")).replace("|", "/")
+            s_url = str(src.get("original_url", ""))
+            s_snap = str(src.get("snapshot_path", ""))
+            url_cell = f"[原文]({s_url})" if s_url.startswith(("http://", "https://")) else s_url
+            sources_lines.append(f"| {s_name} | {s_chan} | {s_pub} | {url_cell} | `{s_snap}` |")
+
+        sig = (event.get("strategic_significance") or "").strip()
+        impact = (event.get("future_impact") or "").strip()
+        cross = (event.get("cross_source_synthesis") or "").strip()
+        analysis_section = ""
+        if sig or impact or cross:
+            analysis_section = (
+                f"## 核心战略意义\n\n{sig or '暂无'}\n\n"
+                f"## 未来影响与研判\n\n{impact or '暂无'}\n\n"
+            )
+            if cross:
+                analysis_section += f"## 多源交叉综合视角\n\n{cross}\n\n"
+
+        return (
+            f"---\n{yaml_block}\n---\n\n"
+            f"# {event['title']}\n\n"
+            f"## 核心要点\n\n{points_md}\n\n"
+            f"{analysis_section}"
+            f"## 原文引句 (Evidence Quote)\n\n{quote_md}\n\n"
+            f"## 溯源信源清单 ({len(sources)})\n\n" + "\n".join(sources_lines) + "\n"
+        )
+
+    def write_event_markdown(self, event: dict[str, Any]) -> str:
+        """Write YAML-Frontmatter Markdown card to data/archive/YYYY/YYYY-MM/<BU>/<YYYY-MM-DD>_<slug>.md."""
+        ym = event["archive_month"]
+        bu = event["primary_bu"] if event["primary_bu"] in VALID_BUS else "GROUP"
+        if event.get("markdown_path"):
+            md_path = self.settings.base_dir / event["markdown_path"]
+        else:
+            pub_date = event["published_date"]
+            slug = slugify(event.get("title_original") or event["title"], max_length=52)
+            id_suffix = event["event_id"].split("_")[-1][:6]
+            md_path = self.month_dir(ym) / bu / f"{pub_date}_{slug}-{id_suffix}.md"
+        atomic_write_text(md_path, self.render_event_markdown(event))
+        return self._rel_posix(md_path)
+
+    # -----------------------------------------------------------------------
+    # Parquet Embeddings Storage
+    # -----------------------------------------------------------------------
+
+    def _parquet_schema(self) -> pa.Schema:
+        return pa.schema(
+            [
+                ("event_id", pa.string()),
+                ("archive_month", pa.string()),
+                ("published_date", pa.string()),
+                ("primary_bu", pa.string()),
+                ("embedding", pa.list_(pa.float32())),
+            ]
+        )
+
+    def read_month_embeddings(self, year_month: str) -> dict[str, np.ndarray]:
+        p_path = self.embeddings_parquet_path(year_month)
+        if not p_path.exists():
+            return {}
+        table = pq.read_table(p_path)
+        ids = table["event_id"].to_pylist()
+        vecs = table["embedding"].to_pylist()
+        return {eid: np.asarray(vec, dtype=np.float32) for eid, vec in zip(ids, vecs)}
+
+    def append_month_embedding(self, event: dict[str, Any], embedding: np.ndarray) -> None:
+        ym = event["archive_month"]
+        p_path = self.embeddings_parquet_path(ym)
+        vec = _l2_normalize_vec(embedding).tolist()
+
+        new_row = pa.table(
+            {
+                "event_id": [event["event_id"]],
+                "archive_month": [ym],
+                "published_date": [event["published_date"]],
+                "primary_bu": [event["primary_bu"]],
+                "embedding": [vec],
+            },
+            schema=self._parquet_schema(),
+        )
+        if p_path.exists():
+            existing = pq.read_table(p_path)
+            # Replace if same event_id already present, otherwise concat
+            existing_ids = existing["event_id"].to_pylist()
+            if event["event_id"] in existing_ids:
+                mask = pa.array([eid != event["event_id"] for eid in existing_ids])
+                existing = existing.filter(mask)
+            combined = pa.concat_tables([existing, new_row])
+        else:
+            combined = new_row
+
+        atomic_write_parquet(p_path, combined)
+
+    # -----------------------------------------------------------------------
+    # Two-Level Deduplication & Dual-Track Ingest
+    # -----------------------------------------------------------------------
+
+    def _prepare_event_record(
+        self,
+        raw_event: dict[str, Any],
+        raw_content: str | None = None,
+    ) -> dict[str, Any]:
+        event = dict(raw_event)
+        normalize_event_terminology(event, self.terminology_map)
+
+        pub_date = parse_iso_date(event.get("published_date") or event.get("published_at"))
+        pub_date_str = pub_date.isoformat()
+        pub_at_str = event.get("published_at") or f"{pub_date_str}T00:00:00Z"
+        ym = pub_date.strftime("%Y-%m")
+
+        orig_url = (event.get("original_url") or "").strip()
+        u_hash = event.get("url_hash") or (url_hash(orig_url) if orig_url else short_hash(f"{event.get('title')}:{pub_date_str}", 32))
+
+        primary_bu = str(event.get("primary_bu") or "GROUP").upper()
+        if primary_bu not in VALID_BUS:
+            primary_bu = "GROUP"
+
+        related_bus = [str(b).upper() for b in (event.get("related_bus") or [primary_bu]) if str(b).upper() in VALID_BUS]
+        if primary_bu not in related_bus:
+            related_bus.insert(0, primary_bu)
+
+        source_name = (event.get("source_name") or "Unknown Source").strip()
+        source_channel = str(event.get("source_channel") or "MAINSTREAM_MEDIA").upper()
+
+        snapshot_path = event.get("snapshot_path") or ""
+        if not snapshot_path and raw_content:
+            snapshot_path = self.write_snapshot(
+                raw_content,
+                source_name=source_name,
+                original_url=orig_url,
+                published_date=pub_date_str,
+                title=event.get("title") or "",
+            )
+
+        summary_points = [str(p).strip() for p in (event.get("summary_points") or []) if str(p).strip()]
+        summary = (event.get("summary") or "；".join(summary_points)).strip()
+        if not summary_points and summary:
+            summary_points = [summary]
+
+        title_for_id = str(event.get("title") or "")
+        event_id = event.get("event_id") or f"evt_{pub_date.strftime('%Y%m%d')}_{short_hash(f'{u_hash}:{title_for_id}', 8)}"
+
+        wl_ids = list(event.get("watchlist_ids") or [])
+        wl_id = event.get("watchlist_id")
+        if wl_id and wl_id not in wl_ids:
+            wl_ids.append(wl_id)
+        if not wl_id and wl_ids:
+            wl_id = wl_ids[0]
+
+        sources = event.get("sources")
+        content_type = (event.get("content_type") or ("private" if source_channel == "PRIVATE_LOCAL" else "html")).lower()
+        page_count = int(event.get("page_count") or 0)
+        if not sources:
+            sources = [
+                {
+                    "source_id": self.make_source_id(u_hash),
+                    "source_name": source_name,
+                    "source_channel": source_channel,
+                    "content_type": content_type,
+                    "page_count": page_count,
+                    "original_url": orig_url,
+                    "url_hash": u_hash,
+                    "published_at": pub_at_str,
+                    "snapshot_path": snapshot_path,
+                    "evidence_quote": event.get("evidence_quote") or "",
+                    "role": "PRIMARY",
+                }
+            ]
+        else:
+            normalized_sources = []
+            for s_idx, src in enumerate(sources):
+                s_copy = dict(src)
+                s_hash = s_copy.get("url_hash") or (
+                    url_hash(s_copy.get("original_url", ""))
+                    if s_copy.get("original_url")
+                    else short_hash(f"{s_copy.get('source_name', '')}:{s_idx}", 32)
+                )
+                s_copy["url_hash"] = s_hash
+                s_copy["source_id"] = s_copy.get("source_id") or self.make_source_id(s_hash)
+                s_copy["content_type"] = (
+                    s_copy.get("content_type")
+                    or ("pdf" if str(s_copy.get("original_url", "")).lower().endswith(".pdf") else "html")
+                )
+                s_copy["page_count"] = int(s_copy.get("page_count") or 0)
+                s_copy["role"] = s_copy.get("role") or ("PRIMARY" if s_idx == 0 else "CORROBORATING")
+                normalized_sources.append(s_copy)
+            sources = normalized_sources
+
+        source_ids = list(dict.fromkeys(s["source_id"] for s in sources if s.get("source_id")))
+
+        entities = event.get("entities") or {}
+        normalized_entities = {
+            "executives": list(entities.get("executives") or []),
+            "vendors_partners": list(entities.get("vendors_partners") or []),
+            "regulators": list(entities.get("regulators") or []),
+            "competitors": list(entities.get("competitors") or []),
+        }
+
+        return {
+            "event_id": event_id,
+            "title": (event.get("title") or "Untitled Event").strip(),
+            "title_original": (event.get("title_original") or event.get("title") or "").strip(),
+            "published_at": pub_at_str,
+            "published_date": pub_date_str,
+            "collected_at": event.get("collected_at") or utc_now_iso(),
+            "primary_bu": primary_bu,
+            "related_bus": related_bus,
+            "dimensions": list(dict.fromkeys(event.get("dimensions") or [])),
+            "importance": max(1, min(5, int(event.get("importance", 3)))),
+            "info_density_score": max(0, min(100, int(event.get("info_density_score", 60)))),
+            "summary_points": summary_points[:5],
+            "summary": summary,
+            "strategic_significance": (event.get("strategic_significance") or "").strip(),
+            "future_impact": (event.get("future_impact") or "").strip(),
+            "cross_source_synthesis": (event.get("cross_source_synthesis") or "").strip(),
+            "synthesis_mode": "MULTI_SOURCE" if len(sources) >= 2 else (event.get("synthesis_mode") or "SINGLE_SOURCE"),
+            "content_type": content_type,
+            "page_count": page_count,
+            "entities": normalized_entities,
+            "evidence_quote": (event.get("evidence_quote") or "").strip(),
+            "evidence_quote_zh": (event.get("evidence_quote_zh") or "").strip(),
+            "language": (event.get("language") or "en").lower(),
+            "source_channel": source_channel,
+            "source_name": source_name,
+            "original_url": orig_url,
+            "url_hash": u_hash,
+            "source_ids": source_ids,
+            "sources": sources,
+            "snapshot_path": snapshot_path,
+            "markdown_path": event.get("markdown_path") or "",
+            "archive_month": ym,
+            "watchlist_id": wl_id,
+            "watchlist_ids": wl_ids,
+            "verification_status": event.get("verification_status") or "VERIFIED",
+        }
+
+    def _load_recent_vectors_for_dedup(self, ref_date: date | None = None) -> tuple[list[dict[str, Any]], np.ndarray]:
+        """Load 30-day active feed + vectors (or fall back to scanning last 2 months)."""
+        ref = ref_date or today_utc()
+        feed_data = read_json(self.active_feed_path(), default=None)
+        npy_path = self.active_embeddings_path()
+        if feed_data and npy_path.exists():
+            events = feed_data.get("events") or []
+            arr = np.load(npy_path, allow_pickle=False)
+            if len(events) == arr.shape[0] and arr.ndim == 2:
+                return events, arr
+
+        # Fallback: scan last 2 months directly so dedup works even before first rebuild_active_feed()
+        cutoff = ref - timedelta(days=self.settings.active_window_days)
+        events_out: list[dict[str, Any]] = []
+        vecs_out: list[np.ndarray] = []
+        for ym in _recent_year_months(ref, 2):
+            month_events = read_jsonl(self.events_jsonl_path(ym))
+            month_embs = self.read_month_embeddings(ym)
+            for ev in month_events:
+                if parse_iso_date(ev.get("published_date")) >= cutoff and ev["event_id"] in month_embs:
+                    events_out.append(ev)
+                    vecs_out.append(month_embs[ev["event_id"]])
+        if not vecs_out:
+            return [], np.zeros((0, 0), dtype=np.float32)
+        return events_out, np.vstack(vecs_out).astype(np.float32)
+
+    def _merge_into_existing_event(
+        self,
+        existing_event_id: str,
+        existing_month: str,
+        incoming: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        jsonl_path = self.events_jsonl_path(existing_month)
+        records = read_jsonl(jsonl_path)
+        target_idx = next((i for i, r in enumerate(records) if r.get("event_id") == existing_event_id), None)
+        if target_idx is None:
+            return None
+
+        target = records[target_idx]
+        existing_hashes = {s.get("url_hash") for s in (target.get("sources") or []) if s.get("url_hash")}
+        added_new_source = False
+        for src in incoming.get("sources") or []:
+            if src.get("url_hash") not in existing_hashes:
+                s_copy = dict(src)
+                if s_copy.get("role") == "PRIMARY":
+                    s_copy["role"] = "CORROBORATING"
+                target.setdefault("sources", []).append(s_copy)
+                existing_hashes.add(s_copy.get("url_hash"))
+                added_new_source = True
+
+        target["source_ids"] = list(
+            dict.fromkeys(
+                s.get("source_id") or self.make_source_id(s.get("url_hash", ""))
+                for s in (target.get("sources") or [])
+                if s.get("source_id") or s.get("url_hash")
+            )
+        )
+        if len(target.get("sources") or []) >= 2:
+            target["synthesis_mode"] = "MULTI_SOURCE"
+            if added_new_source:
+                target["needs_multisource_resynthesis"] = True
+
+        # Merge metadata without losing original fields
+        target["related_bus"] = list(dict.fromkeys((target.get("related_bus") or []) + (incoming.get("related_bus") or [])))
+        target["dimensions"] = list(dict.fromkeys((target.get("dimensions") or []) + (incoming.get("dimensions") or [])))
+        target["importance"] = max(int(target.get("importance", 3)), int(incoming.get("importance", 3)))
+
+        wl_ids = list(dict.fromkeys((target.get("watchlist_ids") or []) + (incoming.get("watchlist_ids") or [])))
+        if wl_ids:
+            target["watchlist_ids"] = wl_ids
+            if not target.get("watchlist_id"):
+                target["watchlist_id"] = wl_ids[0]
+
+        # Merge entities
+        t_ent = target.setdefault("entities", {})
+        for key in ("executives", "vendors_partners", "regulators", "competitors"):
+            t_ent[key] = list(dict.fromkeys((t_ent.get(key) or []) + (incoming.get("entities", {}).get(key) or [])))
+
+        records[target_idx] = target
+        atomic_write_jsonl(jsonl_path, records)
+        target["markdown_path"] = self.write_event_markdown(target)
+        # Persist markdown_path if it changed
+        records[target_idx] = target
+        atomic_write_jsonl(jsonl_path, records)
+        return target
+
+    def ingest_event(
+        self,
+        raw_event: dict[str, Any],
+        embedding: np.ndarray,
+        *,
+        raw_content: str | None = None,
+        skip_semantic_dedup: bool = False,
+        allow_multi_card_source: bool = False,
+        reference_date: date | None = None,
+    ) -> dict[str, Any]:
+        """Dual-track archival ingest with 2-level deduplication (URL hash + 30d cosine similarity) and M:N source support."""
+        event = self._prepare_event_record(raw_event, raw_content=raw_content)
+        norm_vec = _l2_normalize_vec(embedding)
+        u_hash = event["url_hash"]
+        orig_url = event["original_url"]
+
+        # Level 1: Exact normalized URL hash dedup (bypassed only when a multi-topic PDF/report intentionally spawns multiple cards)
+        dedup_index = self.load_url_dedup_index()
+        if orig_url and u_hash in dedup_index and not allow_multi_card_source:
+            existing_meta = dedup_index[u_hash]
+            return {
+                "action": "duplicate_url",
+                "event_id": existing_meta["event_id"],
+                "archive_month": existing_meta.get("archive_month"),
+                "event": event,
+            }
+
+        # Level 2: 30-day semantic cosine similarity dedup -> merge sources into original event
+        if not skip_semantic_dedup and norm_vec.size > 0:
+            recent_events, recent_mat = self._load_recent_vectors_for_dedup(ref_date=reference_date)
+            if len(recent_events) > 0 and recent_mat.size > 0:
+                sims = _cosine_similarities(norm_vec, recent_mat)
+                if sims.size > 0:
+                    best_idx = int(np.argmax(sims))
+                    best_sim = float(sims[best_idx])
+                    if best_sim > self.settings.dedup_similarity_threshold:
+                        matched = recent_events[best_idx]
+                        merged = self._merge_into_existing_event(
+                            matched["event_id"],
+                            matched["archive_month"],
+                            event,
+                        )
+                        if merged is not None:
+                            if orig_url:
+                                prev_eids = list((dedup_index.get(u_hash) or {}).get("event_ids") or [])
+                                if merged["event_id"] not in prev_eids:
+                                    prev_eids.append(merged["event_id"])
+                                dedup_index[u_hash] = {
+                                    "event_id": merged["event_id"],
+                                    "event_ids": prev_eids,
+                                    "source_id": self.make_source_id(u_hash),
+                                    "original_url": orig_url,
+                                    "normalized_url": normalize_url(orig_url),
+                                    "archive_month": merged["archive_month"],
+                                    "added_at": utc_now_iso(),
+                                }
+                                self.save_url_dedup_index(dedup_index)
+                            return {
+                                "action": "merged",
+                                "event_id": merged["event_id"],
+                                "similarity": round(best_sim, 4),
+                                "event": merged,
+                            }
+
+        # New Event: Dual-Track Write
+        event["markdown_path"] = self.write_event_markdown(event)
+
+        ym = event["archive_month"]
+        jsonl_path = self.events_jsonl_path(ym)
+        records = read_jsonl(jsonl_path)
+        records.append(event)
+        atomic_write_jsonl(jsonl_path, records)
+
+        if norm_vec.size > 0:
+            self.append_month_embedding(event, norm_vec)
+
+        if orig_url:
+            prev_eids = list((dedup_index.get(u_hash) or {}).get("event_ids") or [])
+            if event["event_id"] not in prev_eids:
+                prev_eids.append(event["event_id"])
+            dedup_index[u_hash] = {
+                "event_id": prev_eids[0],
+                "event_ids": prev_eids,
+                "source_id": self.make_source_id(u_hash),
+                "original_url": orig_url,
+                "normalized_url": normalize_url(orig_url),
+                "archive_month": ym,
+                "added_at": utc_now_iso(),
+            }
+            self.save_url_dedup_index(dedup_index)
+
+        return {
+            "action": "inserted",
+            "event_id": event["event_id"],
+            "event": event,
+        }
+
+    # -----------------------------------------------------------------------
+    # M:N Source Registry & Cross-Citation Linking
+    # -----------------------------------------------------------------------
+
+    def link_source_to_event(
+        self,
+        event_id: str,
+        source_entry: dict[str, Any],
+        *,
+        role: str = "CROSS_REFERENCE",
+    ) -> dict[str, Any] | None:
+        """Attach an existing high-density source onto another event card (enabling Card <-> Source M:N)."""
+        for ym in self.list_archive_months():
+            jsonl_path = self.events_jsonl_path(ym)
+            records = read_jsonl(jsonl_path)
+            target_idx = next((i for i, r in enumerate(records) if r.get("event_id") == event_id), None)
+            if target_idx is None:
+                continue
+
+            target = records[target_idx]
+            s_copy = dict(source_entry)
+            s_hash = s_copy.get("url_hash") or url_hash(s_copy.get("original_url", ""))
+            s_id = s_copy.get("source_id") or self.make_source_id(s_hash)
+            s_copy["url_hash"] = s_hash
+            s_copy["source_id"] = s_id
+            s_copy["role"] = role
+
+            existing_ids = {
+                (s.get("source_id") or self.make_source_id(s.get("url_hash", "")))
+                for s in (target.get("sources") or [])
+            }
+            if s_id not in existing_ids:
+                target.setdefault("sources", []).append(s_copy)
+                target["source_ids"] = list(
+                    dict.fromkeys((target.get("source_ids") or []) + [s_id])
+                )
+                if len(target["sources"]) >= 2:
+                    target["synthesis_mode"] = "MULTI_SOURCE"
+                    target["needs_multisource_resynthesis"] = True
+                target["markdown_path"] = self.write_event_markdown(target)
+                records[target_idx] = target
+                atomic_write_jsonl(jsonl_path, records)
+            return target
+        return None
+
+    def rebuild_sources_registry(self) -> dict[str, Any]:
+        """Build authoritative M:N Source Registry (data/feed/sources_registry.json) across all archived events."""
+        registry: dict[str, dict[str, Any]] = {}
+        for ym in self.list_archive_months():
+            for ev in read_jsonl(self.events_jsonl_path(ym)):
+                ev_ref = {
+                    "event_id": ev["event_id"],
+                    "title": ev.get("title", ""),
+                    "primary_bu": ev.get("primary_bu", "GROUP"),
+                    "published_date": ev.get("published_date", ""),
+                    "importance": int(ev.get("importance", 3)),
+                }
+                for s_idx, src in enumerate(ev.get("sources") or []):
+                    s_hash = src.get("url_hash") or (
+                        url_hash(src.get("original_url", "")) if src.get("original_url") else short_hash(f"{ev['event_id']}:{s_idx}", 32)
+                    )
+                    s_id = src.get("source_id") or self.make_source_id(s_hash)
+                    if s_id not in registry:
+                        orig_url = src.get("original_url", "")
+                        ct = src.get("content_type") or (
+                            "pdf"
+                            if orig_url.lower().endswith(".pdf")
+                            else ("private" if src.get("source_channel") == "PRIVATE_LOCAL" else "html")
+                        )
+                        registry[s_id] = {
+                            "source_id": s_id,
+                            "source_name": src.get("source_name") or ev.get("source_name", "Unknown"),
+                            "source_channel": src.get("source_channel") or ev.get("source_channel", "MAINSTREAM_MEDIA"),
+                            "content_type": ct,
+                            "page_count": int(src.get("page_count") or ev.get("page_count") or 0),
+                            "original_url": orig_url,
+                            "url_hash": s_hash,
+                            "published_at": src.get("published_at") or ev.get("published_at", ""),
+                            "snapshot_path": src.get("snapshot_path") or ev.get("snapshot_path", ""),
+                            "density_score": int(ev.get("info_density_score", 60)),
+                            "referenced_by_event_ids": [],
+                            "referenced_events": [],
+                        }
+                    entry = registry[s_id]
+                    entry["density_score"] = max(entry["density_score"], int(ev.get("info_density_score", 60)))
+                    if ev["event_id"] not in entry["referenced_by_event_ids"]:
+                        entry["referenced_by_event_ids"].append(ev["event_id"])
+                        entry["referenced_events"].append(ev_ref)
+
+        sources_list = []
+        for entry in registry.values():
+            entry["citation_count"] = len(entry["referenced_by_event_ids"])
+            sources_list.append(entry)
+
+        sources_list.sort(key=lambda x: (x["citation_count"], x["density_score"]), reverse=True)
+        payload = {
+            "generated_at": utc_now_iso(),
+            "total_sources": len(sources_list),
+            "multi_cited_sources_count": sum(1 for x in sources_list if x["citation_count"] >= 2),
+            "pdf_sources_count": sum(1 for x in sources_list if x["content_type"] == "pdf"),
+            "by_id": registry,
+            "sources": sources_list,
+        }
+        atomic_write_json(self.sources_registry_path(), payload)
+        return payload
+
+    def load_sources_registry(self) -> dict[str, Any]:
+        return read_json(
+            self.sources_registry_path(),
+            default={
+                "generated_at": None,
+                "total_sources": 0,
+                "multi_cited_sources_count": 0,
+                "pdf_sources_count": 0,
+                "by_id": {},
+                "sources": [],
+            },
+        )
+
+    # -----------------------------------------------------------------------
+    # Sliding 30-Day Hot/Cold Active Feed Builder
+    # -----------------------------------------------------------------------
+
+    def rebuild_active_feed(self, reference_date: date | None = None) -> dict[str, Any]:
+        """Scan last 2 months' events.jsonl, filter <=30d, tag ACTIVE (0-14d) / COOLING (15-30d), write atomically."""
+        ref = reference_date or today_utc()
+        window_days = self.settings.active_window_days
+        cutoff = ref - timedelta(days=window_days)
+
+        # Scan at least last 2 months (or enough months to cover window_days)
+        months_to_scan = _recent_year_months(ref, max(2, (window_days // 28) + 1))
+
+        filtered_events: list[dict[str, Any]] = []
+        embedding_map: dict[str, np.ndarray] = {}
+
+        for ym in months_to_scan:
+            m_events = read_jsonl(self.events_jsonl_path(ym))
+            if not m_events:
+                continue
+            m_embs = self.read_month_embeddings(ym)
+            embedding_map.update(m_embs)
+            for ev in m_events:
+                pub_d = parse_iso_date(ev.get("published_date") or ev.get("published_at"))
+                if pub_d < cutoff:
+                    continue
+                age_days = max(0, (ref - pub_d).days)
+                if age_days > window_days:
+                    continue
+                enriched = dict(ev)
+                enriched["age_days"] = age_days
+                enriched["heat_status"] = "ACTIVE" if age_days <= 14 else "COOLING"
+                filtered_events.append(enriched)
+
+        # Deduplicate by event_id just in case, keeping latest
+        by_id: dict[str, dict[str, Any]] = {}
+        for ev in filtered_events:
+            by_id[ev["event_id"]] = ev
+        events_sorted = sorted(
+            by_id.values(),
+            key=lambda e: (e.get("published_at", ""), int(e.get("importance", 0))),
+            reverse=True,
+        )
+
+        # Build aligned embeddings matrix (N, D)
+        dim = 0
+        for ev in events_sorted:
+            vec = embedding_map.get(ev["event_id"])
+            if vec is not None and vec.size > 0:
+                dim = vec.shape[0]
+                break
+
+        if events_sorted and dim > 0:
+            rows = []
+            for ev in events_sorted:
+                vec = embedding_map.get(ev["event_id"])
+                if vec is not None and vec.shape[0] == dim:
+                    rows.append(_l2_normalize_vec(vec))
+                else:
+                    rows.append(np.zeros((dim,), dtype=np.float32))
+            emb_matrix = np.vstack(rows).astype(np.float32)
+        else:
+            emb_matrix = np.zeros((0, dim), dtype=np.float32)
+
+        active_count = sum(1 for e in events_sorted if e["heat_status"] == "ACTIVE")
+        cooling_count = sum(1 for e in events_sorted if e["heat_status"] == "COOLING")
+
+        payload = {
+            "generated_at": utc_now_iso(),
+            "reference_date": ref.isoformat(),
+            "window_days": window_days,
+            "total": len(events_sorted),
+            "active_count": active_count,
+            "cooling_count": cooling_count,
+            "event_ids": [e["event_id"] for e in events_sorted],
+            "events": events_sorted,
+        }
+
+        atomic_write_json(self.active_feed_path(), payload)
+        atomic_write_npy(self.active_embeddings_path(), emb_matrix)
+        self.rebuild_sources_registry()
+        return payload
+
+    # -----------------------------------------------------------------------
+    # Query / Lookup Helpers
+    # -----------------------------------------------------------------------
+
+    def load_active_feed(self) -> tuple[dict[str, Any], np.ndarray]:
+        feed = read_json(
+            self.active_feed_path(),
+            default={
+                "generated_at": None,
+                "reference_date": today_utc().isoformat(),
+                "window_days": self.settings.active_window_days,
+                "total": 0,
+                "active_count": 0,
+                "cooling_count": 0,
+                "event_ids": [],
+                "events": [],
+            },
+        )
+        npy_path = self.active_embeddings_path()
+        if npy_path.exists():
+            embs = np.load(npy_path, allow_pickle=False)
+        else:
+            embs = np.zeros((0, 0), dtype=np.float32)
+        return feed, embs
+
+    def list_archive_months(self) -> list[str]:
+        """Return sorted list of YYYY-MM directories containing events.jsonl (newest first)."""
+        months: list[str] = []
+        if not self.settings.archive_dir.exists():
+            return months
+        for jsonl_file in self.settings.archive_dir.glob("*/*/events.jsonl"):
+            ym = jsonl_file.parent.name
+            if re.match(r"^\d{4}-\d{2}$", ym):
+                months.append(ym)
+        return sorted(set(months), reverse=True)
+
+    def find_event_by_id(self, event_id: str) -> dict[str, Any] | None:
+        feed, _ = self.load_active_feed()
+        for ev in feed.get("events", []):
+            if ev.get("event_id") == event_id:
+                return ev
+        for ym in self.list_archive_months():
+            for ev in read_jsonl(self.events_jsonl_path(ym)):
+                if ev.get("event_id") == event_id:
+                    return ev
+        return None
+
+    def get_event_markdown_and_snapshot(self, event_id: str) -> dict[str, Any] | None:
+        event = self.find_event_by_id(event_id)
+        if not event:
+            return None
+
+        md_rel = event.get("markdown_path") or ""
+        md_content = ""
+        if md_rel:
+            md_full = self.settings.base_dir / md_rel
+            if md_full.exists():
+                md_content = md_full.read_text(encoding="utf-8")
+        if not md_content:
+            md_content = self.render_event_markdown(event)
+
+        snap_rel = event.get("snapshot_path") or ""
+        snap_content = ""
+        if snap_rel:
+            snap_full = self.settings.base_dir / snap_rel
+            if snap_full.exists():
+                snap_content = snap_full.read_text(encoding="utf-8")
+
+        registry = self.load_sources_registry().get("by_id") or {}
+        enriched_sources = []
+        for s_idx, src in enumerate(event.get("sources") or []):
+            s_copy = dict(src)
+            s_hash = s_copy.get("url_hash") or (
+                url_hash(s_copy.get("original_url", "")) if s_copy.get("original_url") else ""
+            )
+            s_id = s_copy.get("source_id") or (self.make_source_id(s_hash) if s_hash else f"src_{s_idx}")
+            reg_item = registry.get(s_id) or {}
+            s_copy["source_id"] = s_id
+            s_copy["citation_count"] = int(reg_item.get("citation_count", 1))
+            s_copy["referenced_events"] = reg_item.get("referenced_events") or []
+            # Load per-source snapshot excerpt if available
+            s_snap = s_copy.get("snapshot_path") or ""
+            s_copy["has_snapshot"] = bool(s_snap and (self.settings.base_dir / s_snap).exists())
+            enriched_sources.append(s_copy)
+
+        return {
+            "event_id": event_id,
+            "event": event,
+            "sources_enriched": enriched_sources,
+            "markdown_path": md_rel,
+            "markdown": md_content,
+            "snapshot_path": snap_rel,
+            "snapshot": snap_content,
+        }
+
+    def search_local_similarity(
+        self,
+        query_embedding: np.ndarray,
+        *,
+        top_k: int = 5,
+        months: int = 6,
+    ) -> list[dict[str, Any]]:
+        """Compute cosine similarity against recent archive months for local dedup / private-source inspection."""
+        q = _l2_normalize_vec(query_embedding)
+        if q.size == 0:
+            return []
+
+        scored: list[tuple[float, dict[str, Any]]] = []
+        target_months = self.list_archive_months()[:months]
+        for ym in target_months:
+            events = read_jsonl(self.events_jsonl_path(ym))
+            embs = self.read_month_embeddings(ym)
+            ev_list = []
+            vec_list = []
+            for ev in events:
+                v = embs.get(ev["event_id"])
+                if v is not None and v.shape[0] == q.shape[0]:
+                    ev_list.append(ev)
+                    vec_list.append(v)
+            if not vec_list:
+                continue
+            sims = _cosine_similarities(q, np.vstack(vec_list))
+            for ev, sim in zip(ev_list, sims.tolist()):
+                scored.append((float(sim), ev))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [
+            {
+                "similarity": round(sim, 4),
+                "event_id": ev["event_id"],
+                "title": ev["title"],
+                "published_date": ev["published_date"],
+                "primary_bu": ev["primary_bu"],
+                "source_name": ev.get("source_name", ""),
+                "original_url": ev.get("original_url", ""),
+                "summary": ev.get("summary", ""),
+            }
+            for sim, ev in scored[:top_k]
+        ]

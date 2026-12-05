@@ -1,0 +1,26 @@
+# Python & virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.tmp
+*.tmp.npy
+
+# Secrets (NEVER commit API keys to GitHub)
+.env
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+
+# Local zero-DB runtime data (keep directory .gitkeep skeletons, ignore mutable/binary archive data)
+data/archive/*
+!data/archive/.gitkeep
+data/snapshots/*
+!data/snapshots/.gitkeep
+data/feed/*
+!data/feed/.gitkeep
+data/analytics/*
+!data/analytics/reports/
+data/analytics/reports/*
+!data/analytics/reports/.gitkeep

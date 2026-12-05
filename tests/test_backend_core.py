@@ -1,0 +1,735 @@
+"""Core unit & API integration tests for Orange Group Global Intelligence Hub."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pyarrow.parquet as pq
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+from backend.app import create_app
+from backend.archive_engine import ArchiveEngine
+from backend.collector import (
+    archive_watchlist_item,
+    compute_lookback_hours,
+    enrich_watchlist_item,
+    extend_watchlist_item,
+    reactivate_watchlist_item,
+    update_watchlist_after_check,
+)
+from backend.config_utils import (
+    DEFAULT_BASE_DIR,
+    Settings,
+    atomic_write_json,
+    atomic_write_jsonl,
+    atomic_write_npy,
+    load_settings,
+    normalize_terminology,
+    read_jsonl,
+)
+from backend.llm_search_client import SearchResult
+from backend.retrieval_cluster import RetrievalClusterEngine
+
+
+class DeterministicStubLLM:
+    """Deterministic test double for LLMSearchClient (no external network calls in unit tests)."""
+
+    has_gemini_key = False
+
+    def embed_texts(self, texts: list[str]) -> np.ndarray:
+        vecs = [self.embed_text(t) for t in texts]
+        return np.vstack(vecs).astype(np.float32) if vecs else np.zeros((0, 16), dtype=np.float32)
+
+    def embed_text(self, text: str) -> np.ndarray:
+        lower = text.lower()
+        vec = np.zeros((16,), dtype=np.float32)
+        buckets = [
+            ("sovereign", 0),
+            ("cloud", 1),
+            ("mistral", 2),
+            ("satellite", 3),
+            ("omea", 4),
+            ("solar", 5),
+            ("copper", 6),
+            ("cuivre", 6),
+            ("2g", 7),
+            ("arcep", 8),
+            ("españa", 9),
+            ("masorange", 9),
+            ("5g", 10),
+            ("fiber", 11),
+            ("orange", 12),
+            ("ai", 13),
+        ]
+        for token, idx in buckets:
+            if token in lower:
+                vec[idx] += 1.0
+        # Add deterministic fine hash features in slots 14-15
+        h = abs(hash(lower)) % 1000
+        vec[14] = (h % 31) / 31.0 + 0.1
+        vec[15] = ((h // 31) % 31) / 31.0 + 0.1
+        norm = float(np.linalg.norm(vec))
+        return (vec / norm).astype(np.float32) if norm > 1e-12 else vec
+
+    def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+        return [
+            SearchResult(
+                title="Orange Business Expands Sovereign Cloud in Europe",
+                url="https://newsroom.orange.com/sovereign-cloud-update-2026/",
+                snippet="Orange Business confirmed expansion of Bleu sovereign cloud services across France and Europe.",
+                source_name="newsroom.orange.com",
+                published_at="2026-12-03T10:00:00Z",
+                provider="stub",
+            )
+        ]
+
+    def generate_json(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("LLM generate_json should not be invoked when has_gemini_key=False")
+
+    def generate_text(self, prompt: str, **kwargs: Any) -> str:
+        return "Summary text"
+
+
+@pytest.fixture()
+def isolated_settings(tmp_path: Path) -> Settings:
+    """Create an isolated temporary project root with copied config files."""
+    cfg_dst = tmp_path / "config"
+    shutil.copytree(DEFAULT_BASE_DIR / "config", cfg_dst)
+    (tmp_path / "frontend").mkdir(parents=True, exist_ok=True)
+    return load_settings(base_dir=tmp_path)
+
+
+def _unit_vec(index: int, dim: int = 16, jitter: float = 0.0) -> np.ndarray:
+    v = np.zeros((dim,), dtype=np.float32)
+    v[index % dim] = 1.0
+    if jitter:
+        v[(index + 1) % dim] = jitter
+    return (v / np.linalg.norm(v)).astype(np.float32)
+
+
+# ---------------------------------------------------------------------------
+# 1. Atomic Write & Terminology Normalization Tests
+# ---------------------------------------------------------------------------
+
+
+def test_atomic_writes_and_no_leftover_tmp(tmp_path: Path) -> None:
+    json_file = tmp_path / "state.json"
+    atomic_write_json(json_file, {"ok": True, "count": 42})
+    assert json.loads(json_file.read_text(encoding="utf-8")) == {"ok": True, "count": 42}
+
+    # Existing file stays intact if serialization fails before replace
+    with pytest.raises(TypeError):
+        atomic_write_json(json_file, {"bad": object()})
+    assert json.loads(json_file.read_text(encoding="utf-8")) == {"ok": True, "count": 42}
+
+    jsonl_file = tmp_path / "events.jsonl"
+    atomic_write_jsonl(jsonl_file, [{"id": 1}, {"id": 2}])
+    assert len(read_jsonl(jsonl_file)) == 2
+
+    npy_file = tmp_path / "embs.npy"
+    arr = np.eye(4, dtype=np.float32)
+    atomic_write_npy(npy_file, arr)
+    loaded = np.load(npy_file)
+    assert np.allclose(loaded, arr)
+
+    # Verify zero lingering .tmp files
+    tmp_leftovers = list(tmp_path.glob("*.tmp*"))
+    assert tmp_leftovers == []
+
+
+def test_terminology_normalization_strict() -> None:
+    text = "MasOrange, MASORANGE, OBS and Orange MEA signed a deal; we OBSERVE strong growth."
+    out = normalize_terminology(text)
+    assert "Orange España" in out
+    assert "MasOrange" not in out
+    assert "MASORANGE" not in out
+    assert "Orange Business" in out
+    assert "OMEA" in out
+    assert "OBSERVE" in out  # Must not corrupt substring
+
+
+# ---------------------------------------------------------------------------
+# 2. Dual-Track Archival, 2-Level Dedup & 30-Day Hot/Cold Sliding Window
+# ---------------------------------------------------------------------------
+
+
+def test_dual_track_archival_dedup_and_sliding_window(isolated_settings: Settings) -> None:
+    engine = ArchiveEngine(isolated_settings)
+    ref_date = date(2026, 12, 4)
+
+    # Event 1: 2 days old -> ACTIVE
+    ev1 = {
+        "title": "OBS 与 MasOrange 宣布主权云合作",
+        "title_original": "OBS and MasOrange announce Sovereign Cloud partnership",
+        "published_at": "2026-12-02T09:00:00Z",
+        "published_date": "2026-12-02",
+        "primary_bu": "OB",
+        "related_bus": ["OB", "EUROPE"],
+        "dimensions": ["STRATEGY_TECH", "ECOSYSTEM_VENDOR"],
+        "importance": 4,
+        "summary_points": ["OBS 推进主权云", "覆盖 MasOrange 企业客户", "2027年全面商用"],
+        "evidence_quote": "OBS and MasOrange will deploy sovereign cloud nodes.",
+        "source_channel": "OFFICIAL",
+        "source_name": "Orange Newsroom",
+        "original_url": "https://www.newsroom.orange.com/sovereign-cloud/?utm_source=rss",
+        "entities": {"executives": ["Aliette Mousnier-Lompré"], "vendors_partners": ["Mistral AI"]},
+    }
+    vec1 = _unit_vec(0)
+    res1 = engine.ingest_event(ev1, vec1, raw_content="Full webpage text about sovereign cloud.", reference_date=ref_date)
+    assert res1["action"] == "inserted"
+    stored1 = res1["event"]
+
+    # Terminology normalized in text, original_url preserved untouched
+    assert "Orange Business" in stored1["title"]
+    assert "Orange España" in stored1["title"]
+    assert stored1["original_url"] == "https://www.newsroom.orange.com/sovereign-cloud/?utm_source=rss"
+
+    # Verify all 4 dual-track files exist
+    jsonl_path = engine.events_jsonl_path("2026-12")
+    parquet_path = engine.embeddings_parquet_path("2026-12")
+    md_path = isolated_settings.base_dir / stored1["markdown_path"]
+    snap_path = isolated_settings.base_dir / stored1["snapshot_path"]
+    assert jsonl_path.exists()
+    assert parquet_path.exists()
+    assert md_path.exists()
+    assert snap_path.exists()
+
+    # Verify YAML Frontmatter in Markdown card
+    md_text = md_path.read_text(encoding="utf-8")
+    assert md_text.startswith("---\n")
+    fm_block = md_text.split("---\n")[1]
+    fm = yaml.safe_load(fm_block)
+    assert fm["event_id"] == stored1["event_id"]
+    assert fm["primary_bu"] == "OB"
+
+    # Level 1 Dedup: same normalized URL (without www / utm_source) -> duplicate_url
+    ev1_dup = dict(ev1)
+    ev1_dup["original_url"] = "https://newsroom.orange.com/sovereign-cloud/"
+    res_dup = engine.ingest_event(ev1_dup, vec1, reference_date=ref_date)
+    assert res_dup["action"] == "duplicate_url"
+    assert res_dup["event_id"] == stored1["event_id"]
+
+    # Level 2 Dedup: different URL, cosine similarity > 0.88 -> merged into ev1 sources
+    ev1_second_source = dict(ev1)
+    ev1_second_source["original_url"] = "https://www.lightreading.com/orange-sovereign-cloud-deal"
+    ev1_second_source["source_name"] = "Light Reading"
+    ev1_second_source["source_channel"] = "MAINSTREAM_MEDIA"
+    vec1_near = _unit_vec(0, jitter=0.1)  # cosine ~ 0.995 > 0.88
+    res_merge = engine.ingest_event(ev1_second_source, vec1_near, raw_content="Secondary media coverage.", reference_date=ref_date)
+    assert res_merge["action"] == "merged"
+    assert res_merge["event_id"] == stored1["event_id"]
+    assert len(res_merge["event"]["sources"]) == 2
+    assert len(read_jsonl(jsonl_path)) == 1
+
+    # Event 2: 20 days old (previous month 2026-11-14) -> COOLING
+    ev2 = {
+        "title": "Orange France 铜缆退网批复节点",
+        "published_at": "2026-11-14T10:00:00Z",
+        "published_date": "2026-11-14",
+        "primary_bu": "FRANCE",
+        "dimensions": ["SERVICE_POLICY"],
+        "importance": 4,
+        "summary_points": ["ARCEP 批复铜缆退网批次"],
+        "source_channel": "PARTNER",
+        "source_name": "ARCEP",
+        "original_url": "https://arcep.fr/copper-switch-off-2026",
+    }
+    res2 = engine.ingest_event(ev2, _unit_vec(3), raw_content="ARCEP official release.", reference_date=ref_date)
+    assert res2["action"] == "inserted"
+
+    # Event 3: 45 days old (2026-10-20) -> excluded from 30d active feed
+    ev3 = {
+        "title": "OMEA 太阳能基站历史公告",
+        "published_at": "2026-10-20T10:00:00Z",
+        "published_date": "2026-10-20",
+        "primary_bu": "OMEA",
+        "dimensions": ["STRATEGY_TECH"],
+        "importance": 3,
+        "summary_points": ["OMEA 太阳能基站部署"],
+        "source_channel": "OFFICIAL",
+        "source_name": "Orange OMEA",
+        "original_url": "https://orange.com/omea-solar-oct",
+    }
+    res3 = engine.ingest_event(ev3, _unit_vec(6), raw_content="OMEA solar update.", reference_date=ref_date)
+    assert res3["action"] == "inserted"
+
+    # Rebuild 30-day active feed
+    feed = engine.rebuild_active_feed(reference_date=ref_date)
+    assert feed["total"] == 2
+    assert feed["active_count"] == 1
+    assert feed["cooling_count"] == 1
+
+    by_id = {e["event_id"]: e for e in feed["events"]}
+    assert by_id[stored1["event_id"]]["heat_status"] == "ACTIVE"
+    assert by_id[res2["event_id"]]["heat_status"] == "COOLING"
+    assert res3["event_id"] not in by_id
+
+    # Verify aligned embeddings_30d.npy
+    embs_30d = np.load(engine.active_embeddings_path())
+    assert embs_30d.shape == (2, 16)
+    assert pq.read_table(parquet_path).num_rows == 1
+
+
+# ---------------------------------------------------------------------------
+# 3. Watchlist State Machine (Extend / Sink / Never Auto-Archive) & Lookback
+# ---------------------------------------------------------------------------
+
+
+def test_watchlist_state_machine_and_missed_run_window() -> None:
+    # Missed-run recovery cap at 72 hours
+    now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    assert compute_lookback_hours({"last_run_at": None}, now=now) == 48
+    assert compute_lookback_hours({"last_run_at": "2026-12-03T12:00:00Z"}, now=now) == 26
+    assert compute_lookback_hours({"last_run_at": "2026-11-20T00:00:00Z"}, now=now) == 72
+
+    ref = date(2026, 12, 4)
+    watchlist = [
+        {
+            "id": "wl_hit",
+            "title": "OB Sovereign Cloud",
+            "primary_bu": "OB",
+            "keywords": ["Bleu"],
+            "created_date": "2026-11-20",
+            "last_updated_date": "2026-11-25",
+            "observation_due_date": "2026-12-02",
+            "extended_count": 0,
+            "status": "WATCHING",
+            "linked_event_ids": [],
+            "last_checked_at": None,
+        },
+        {
+            "id": "wl_overdue",
+            "title": "Orange España Integration",
+            "primary_bu": "EUROPE",
+            "keywords": ["Orange España"],
+            "created_date": "2026-11-15",
+            "last_updated_date": "2026-11-24",
+            "observation_due_date": "2026-12-01",
+            "extended_count": 0,
+            "status": "WATCHING",
+            "linked_event_ids": [],
+            "last_checked_at": None,
+        },
+    ]
+
+    updated, hits, expired = update_watchlist_after_check(
+        watchlist,
+        hits_by_id={"wl_hit": ["evt_1001"]},
+        reference_date=ref,
+        expire_days=7,
+    )
+    assert len(hits) == 1
+    assert expired == ["wl_overdue"]
+
+    by_id = {w["id"]: w for w in updated}
+    # Hit item becomes ACTIVE with observation_due_date = today + 7d
+    assert by_id["wl_hit"]["status"] == "ACTIVE"
+    assert by_id["wl_hit"]["last_updated_date"] == "2026-12-04"
+    assert by_id["wl_hit"]["observation_due_date"] == "2026-12-11"
+    assert "evt_1001" in by_id["wl_hit"]["linked_event_ids"]
+
+    # Overdue item moves to EXPIRED_PENDING_ARCHIVE (NEVER ARCHIVED automatically!)
+    assert by_id["wl_overdue"]["status"] == "EXPIRED_PENDING_ARCHIVE"
+    enriched_overdue = enrich_watchlist_item(by_id["wl_overdue"], reference_date=ref)
+    assert enriched_overdue["is_expired_sink"] is True
+    assert enriched_overdue["silent_days"] == 10
+
+    # Extend (+7d) recalls overdue item back to front screen ACTIVE
+    extended = extend_watchlist_item(updated, "wl_overdue", extend_days=7, reference_date=ref)
+    assert extended is not None
+    assert extended["status"] == "ACTIVE"
+    assert extended["is_expired_sink"] is False
+    assert extended["observation_due_date"] == "2026-12-11"
+    assert extended["extended_count"] == 1
+
+    # Only manual archive transitions to ARCHIVED; reactivate restores it
+    archived = archive_watchlist_item(updated, "wl_overdue")
+    assert archived is not None and archived["status"] == "ARCHIVED"
+    restored = reactivate_watchlist_item(updated, "wl_overdue", reference_date=ref)
+    assert restored is not None and restored["status"] == "ACTIVE"
+
+
+# ---------------------------------------------------------------------------
+# 4. DuckDB Hybrid Retrieval & Clustering (Fallback <8 & UMAP+HDBSCAN >=8)
+# ---------------------------------------------------------------------------
+
+
+def test_duckdb_hybrid_query_and_clustering_paths(isolated_settings: Settings) -> None:
+    llm = DeterministicStubLLM()
+    archive = ArchiveEngine(isolated_settings)
+    engine = RetrievalClusterEngine(isolated_settings, archive=archive, llm_client=llm)
+
+    # Seed 4 events across 2 months (<8 -> triggers small-sample PCA+KMeans fallback)
+    samples = [
+        ("2026-12-03", "OB", ["STRATEGY_TECH"], "OFFICIAL", "Orange Business 主权云 Bleu 落地", "Aliette Mousnier-Lompré", "Mistral AI"),
+        ("2026-12-02", "OB", ["ECOSYSTEM_VENDOR"], "VENDOR", "Orange Business 与 Mistral AI 推出 Live Intelligence", "Aliette Mousnier-Lompré", "Mistral AI"),
+        ("2026-11-28", "OMEA", ["STRATEGY_TECH"], "OFFICIAL", "OMEA 低轨卫星回传扩展至西非", "Yasser Shaker", "Telesat"),
+        ("2026-11-25", "FRANCE", ["SERVICE_POLICY"], "PARTNER", "Orange France 铜缆退网与 2G 关停 ARCEP 时间表", "Jérôme Hénique", "ARCEP"),
+    ]
+    for idx, (dt_str, bu, dims, chan, title, exec_name, vendor) in enumerate(samples):
+        ev = {
+            "title": title,
+            "published_at": f"{dt_str}T08:00:00Z",
+            "published_date": dt_str,
+            "primary_bu": bu,
+            "dimensions": dims,
+            "importance": 4,
+            "summary_points": [title],
+            "source_channel": chan,
+            "source_name": "Orange Newsroom",
+            "original_url": f"https://newsroom.orange.com/article-{idx}",
+            "entities": {"executives": [exec_name], "vendors_partners": [vendor]},
+        }
+        archive.ingest_event(ev, llm.embed_text(title), raw_content=title, skip_semantic_dedup=True)
+
+    # Test DuckDB SQL filtering + semantic re-ranking
+    q_res = engine.query_archive(bu="OB", dimension="STRATEGY_TECH", semantic_query="sovereign cloud Bleu")
+    assert q_res["total"] == 1
+    assert "read_json_auto" in q_res["executed_sql"]
+    assert q_res["semantic_reranked"] is True
+    assert q_res["events"][0]["primary_bu"] == "OB"
+    assert "semantic_score" in q_res["events"][0]
+
+    # Test small-sample clustering fallback (N = 4 < 8)
+    small_cluster = engine.run_clustering(months=3, use_llm_insights=False, reference_date=date(2026, 12, 4))
+    assert small_cluster["total_events"] == 4
+    assert small_cluster["algorithm"] == "pca_kmeans_fallback"
+    assert small_cluster["cluster_count"] >= 2
+    assert (isolated_settings.analytics_dir / "clusters_latest.json").exists()
+    assert (isolated_settings.reports_dir / "2026-12_evolution_report.md").exists()
+
+    # Add 6 more distinct events (total N = 10 >= 8 -> triggers UMAP + HDBSCAN path)
+    extra_topics = [
+        ("2026-12-01", "EUROPE", ["INDUSTRY_POLICY"], "Orange España 全资整合协同目标更新"),
+        ("2026-11-30", "EUROPE", ["STRATEGY_TECH"], "Orange Polska 5G SA 核心网招标"),
+        ("2026-11-29", "GROUP", ["LEADERSHIP"], "Christel Heydemann 阐述 Trust the Future CapEx 指引"),
+        ("2026-11-27", "OMEA", ["SERVICE_POLICY"], "Orange Money 与 Max it 超级应用在摩洛哥扩容"),
+        ("2026-11-26", "GROUP", ["ECOSYSTEM_VENDOR"], "TOTEM 铁塔公司欧洲站址共享协议"),
+        ("2026-11-24", "FRANCE", ["INDUSTRY_POLICY"], "ARCEP 发布法国 FTTH 与 Sosh 市场份额报告"),
+    ]
+    for idx, (dt_str, bu, dims, title) in enumerate(extra_topics, start=10):
+        ev = {
+            "title": title,
+            "published_at": f"{dt_str}T09:00:00Z",
+            "published_date": dt_str,
+            "primary_bu": bu,
+            "dimensions": dims,
+            "importance": 4,
+            "summary_points": [title],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "TelecomTV",
+            "original_url": f"https://telecomtv.com/orange-{idx}",
+        }
+        archive.ingest_event(ev, llm.embed_text(title), raw_content=title, skip_semantic_dedup=True)
+
+    full_cluster = engine.run_clustering(months=3, use_llm_insights=False, reference_date=date(2026, 12, 4))
+    assert full_cluster["total_events"] == 10
+    assert full_cluster["algorithm"] in ("umap_hdbscan", "umap_kmeans_fallback")
+    assert len(full_cluster["points"]) == 10
+    assert full_cluster["cluster_count"] >= 1
+
+
+# ---------------------------------------------------------------------------
+# 5. FastAPI REST API End-to-End Integration
+# ---------------------------------------------------------------------------
+
+
+def test_fastapi_endpoints_end_to_end(isolated_settings: Settings) -> None:
+    app = create_app(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    client = TestClient(app)
+
+    # Root & Dashboard
+    assert client.get("/").status_code == 200
+    dash = client.get("/api/dashboard")
+    assert dash.status_code == 200
+    body = dash.json()
+    assert "active_30d" in body
+    assert len(body["dimensions"]) == 5
+    assert len(body["watchlist"]) == 4
+
+    # Watchlist create -> extend -> archive -> reactivate
+    wl_create = client.post(
+        "/api/watchlist",
+        json={"title": "OBS 工业 5G 专网项目", "primary_bu": "OB", "keywords": ["Orange Business 5G private"]},
+    )
+    assert wl_create.status_code == 200
+    wid = wl_create.json()["item"]["id"]
+    assert "Orange Business" in wl_create.json()["item"]["title"]
+
+    wl_ext = client.patch(f"/api/watchlist/{wid}/extend", json={"days": 7})
+    assert wl_ext.status_code == 200
+    assert wl_ext.json()["item"]["extended_count"] == 1
+
+    wl_arch = client.post(f"/api/watchlist/{wid}/archive", json={"confirmed": True})
+    assert wl_arch.status_code == 200
+    assert wl_arch.json()["item"]["status"] == "ARCHIVED"
+
+    wl_react = client.post(f"/api/watchlist/{wid}/reactivate")
+    assert wl_react.status_code == 200
+    assert wl_react.json()["item"]["status"] == "ACTIVE"
+
+    # Dimension overlap analysis & creation
+    dim_analyze = client.post(
+        "/api/dimensions/analyze",
+        json={
+            "code": "GREEN_ESG",
+            "label": "绿色低碳与新能源站点",
+            "description": "太阳能基站、绿电采购协议与碳中和路线图",
+            "keywords": ["solar", "PPA", "carbon neutral", "ESG"],
+        },
+    )
+    assert dim_analyze.status_code == 200
+    assert 0.0 <= dim_analyze.json()["overlap_rate"] <= 100.0
+    assert dim_analyze.json()["tier"] in ("LOW", "MEDIUM", "HIGH")
+
+    dim_create = client.post(
+        "/api/dimensions",
+        json={
+            "code": "GREEN_ESG",
+            "label": "绿色低碳与新能源站点",
+            "description": "太阳能基站与碳中和进展",
+            "keywords": ["solar", "ESG"],
+        },
+    )
+    assert dim_create.status_code == 200
+    assert any(d["code"] == "GREEN_ESG" for d in dim_create.json()["dimensions"])
+
+    # Private source inspect (JSON paste + multipart file) & commit
+    insp = client.post(
+        "/api/private-source/inspect",
+        json={
+            "text": "## OBS 主权云内部访谈纪要\n客户反馈 Orange Business Bleu 主权云将于 Q2 扩大法国政企试点。",
+            "source_label": "客户拜访纪要",
+            "primary_bu": "OB",
+        },
+    )
+    assert insp.status_code == 200
+    insp_data = insp.json()
+    assert insp_data["step_trace"] == ["local_dedup", "web_verify", "conflict_analysis"]
+    assert insp_data["total_items"] == 1
+
+    insp_upload = client.post(
+        "/api/private-source/inspect",
+        files={"file": ("notes.md", b"# OMEA Field Memo\nOrange Money merchant volume grew 22% YoY.", "text/markdown")},
+        data={"source_label": "区域一线周报", "primary_bu": "OMEA"},
+    )
+    assert insp_upload.status_code == 200
+    assert insp_upload.json()["total_items"] == 1
+
+    commit = client.post(
+        "/api/private-source/commit",
+        json={
+            "items": [
+                {
+                    "decision": "approve",
+                    "title": "Orange Business Bleu 主权云政企试点扩大",
+                    "content": "内部纪要确认 Q2 扩大法国政企试点。",
+                    "summary_points": ["法国政企试点扩容"],
+                    "primary_bu": "OB",
+                    "dimensions": ["STRATEGY_TECH"],
+                    "importance": 4,
+                    "source_name": "客户拜访纪要",
+                }
+            ]
+        },
+    )
+    assert commit.status_code == 200
+    committed_id = commit.json()["committed_events"][0]["event_id"]
+    assert commit.json()["committed_events"][0]["source_channel"] == "PRIVATE_LOCAL"
+
+    # Fetch Markdown & Snapshot for committed event
+    md_resp = client.get(f"/api/events/{committed_id}/markdown")
+    assert md_resp.status_code == 200
+    assert committed_id in md_resp.json()["markdown"]
+    assert "法国政企试点扩容" in md_resp.json()["markdown"]
+
+    # Archive query + export brief + cluster API
+    aq = client.post("/api/archive/query", json={"source_channel": "PRIVATE_LOCAL"})
+    assert aq.status_code == 200
+    assert aq.json()["total"] == 1
+
+    brief = client.post("/api/archive/export-brief", json={"event_ids": [committed_id], "use_llm": False})
+    assert brief.status_code == 200
+    assert brief.json()["event_count"] == 1
+
+    cl = client.post("/api/analytics/cluster", json={"months": 3, "use_llm_insights": False})
+    assert cl.status_code == 200
+    assert cl.json()["total_events"] == 1
+
+
+def test_tavily_brave_ensemble_merge_preserves_raw_content() -> None:
+    from backend.llm_search_client import LLMSearchClient
+
+    tavily_res = [
+        SearchResult(
+            title="Orange Business Alternative WAN",
+            url="https://www.orange.com/en/press-release/alt-wan?utm_source=tavily",
+            snippet="Short snippet",
+            source_name="orange.com",
+            published_at="2026-12-03",
+            provider="tavily",
+            raw_content="Full cloud-extracted markdown press release content...",
+        ),
+        SearchResult(
+            title="Orange España 5G SA",
+            url="https://lightreading.com/orange-spain-5g",
+            snippet="LR snippet",
+            source_name="lightreading.com",
+            provider="tavily",
+            raw_content="Full LR body",
+        ),
+    ]
+    brave_res = [
+        SearchResult(
+            title="Orange Business Alternative WAN (Brave)",
+            url="https://orange.com/en/press-release/alt-wan/",
+            snippet="Brave description",
+            source_name="orange.com",
+            provider="brave_news",
+        ),
+        SearchResult(
+            title="Orange France ARCEP 2G",
+            url="https://degrouptest.com/actualite/orange-2g",
+            snippet="French news",
+            source_name="degrouptest.com",
+            provider="brave_news",
+        ),
+    ]
+    merged = LLMSearchClient._merge_ensemble_results(tavily_res, brave_res, max_results=5)
+    assert len(merged) == 3
+    first = merged[0]
+    assert first.provider == "tavily+brave"
+    assert "Full cloud-extracted" in first.raw_content
+    assert any("degrouptest.com" in r.url for r in merged)
+
+
+def test_source_quality_density_gate() -> None:
+    from backend.collector import evaluate_source_quality
+    from backend.config_utils import load_taxonomy
+
+    policy = load_taxonomy(load_settings()).get("quality_policy") or {}
+
+    # Retail promo / blocked domain should be rejected
+    bad_promo = evaluate_source_quality(
+        url="https://www.sosh.fr/forfait-mobile-sans-engagement",
+        title="Sosh forfait sans engagement : mobile et fibre",
+        text="Découvrez nos forfaits sans engagement dès 9,99€ par mois.",
+        source_name="sosh.fr",
+        quality_policy=policy,
+    )
+    assert bad_promo["passed"] is False
+
+    bad_stock = evaluate_source_quality(
+        url="https://simplywall.st/stocks/pl/orange-polska-bull-call",
+        title="Orange Polska Bull Call Lands Before 89% Stock Surge",
+        text="Short stock tip blurb.",
+        source_name="Simply Wall St",
+        quality_policy=policy,
+    )
+    assert bad_stock["passed"] is False
+
+    # High-density Tier-1 telecom strategic article should pass with high density score
+    good_intel = evaluate_source_quality(
+        url="https://www.lightreading.com/5g/orange-spain-ericsson-ai-ran-5g-sa",
+        title="Orange España and Ericsson complete Europe's first commercial AI-RAN trial on 5G SA",
+        text=(
+            "Orange España and Ericsson have completed mainland Europe's first live commercial deployment "
+            "of AI-Native Scheduler software across 5G SA sites in Madrid, achieving a 20% downlink throughput "
+            "improvement without additional RAN hardware CapEx. The partnership reflects Orange Group's Trust "
+            "the Future strategy to scale AI-native networks across Europe and OMEA while reducing energy OPEX. "
+            * 3
+        ),
+        source_name="Light Reading",
+        quality_policy=policy,
+    )
+    assert good_intel["passed"] is True
+    assert good_intel["density_score"] >= 75
+
+
+def test_pdf_extractor_and_mn_source_registry(isolated_settings: Settings) -> None:
+    from backend.pdf_extractor import extract_pdf_bytes, is_pdf_response
+
+    # Minimal valid 1-page PDF containing readable text
+    minimal_pdf = (
+        b"%PDF-1.4\n"
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+        b"4 0 obj << /Length 68 >> stream\nBT /F1 12 Tf 72 720 Td (Orange Group Q4 CapEx and ARCEP 2G Shutdown Report) Tj ET\nendstream endobj\n"
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+        b"xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000359 00000 n \n"
+        b"trailer << /Size 6 /Root 1 0 R >>\nstartxref\n429\n%%EOF\n"
+    )
+    assert is_pdf_response("https://orange.com/report.pdf", "application/pdf", minimal_pdf) is True
+    parsed = extract_pdf_bytes(minimal_pdf)
+    assert parsed["is_pdf"] is True
+    assert parsed["page_count"] == 1
+    assert "Orange Group Q4 CapEx" in parsed["text"]
+
+    # Test M:N Card <-> Source relationship: 1 high-density PDF cited by 2 cards + 1 card citing 2 sources
+    engine = ArchiveEngine(isolated_settings)
+    pdf_url = "https://orange.com/reports/2026-annual-strategy.pdf"
+    card_a = {
+        "title": "Orange 集团 2026 资本开支与全光战略更新",
+        "published_date": "2026-12-03",
+        "primary_bu": "GROUP",
+        "dimensions": ["STRATEGY_TECH"],
+        "importance": 5,
+        "info_density_score": 92,
+        "content_type": "pdf",
+        "page_count": 28,
+        "summary_points": ["集团公布 2026 CapEx 指引"],
+        "source_channel": "OFFICIAL",
+        "source_name": "Orange Official Report",
+        "original_url": pdf_url,
+    }
+    card_b = {
+        "title": "Orange France 铜网退网与 2G 清退进展",
+        "published_date": "2026-12-03",
+        "primary_bu": "FRANCE",
+        "dimensions": ["SERVICE_POLICY"],
+        "importance": 4,
+        "info_density_score": 88,
+        "content_type": "pdf",
+        "page_count": 28,
+        "summary_points": ["法国铜网与 2G 清退节点披露"],
+        "source_channel": "OFFICIAL",
+        "source_name": "Orange Official Report",
+        "original_url": pdf_url,
+    }
+    res_a = engine.ingest_event(card_a, _unit_vec(1), raw_content=parsed["text"], allow_multi_card_source=True, skip_semantic_dedup=True)
+    res_b = engine.ingest_event(card_b, _unit_vec(7), raw_content=parsed["text"], allow_multi_card_source=True, skip_semantic_dedup=True)
+    assert res_a["action"] == "inserted"
+    assert res_b["action"] == "inserted"
+
+    # Link a 2nd corroborating source onto card_b (1 Card -> 2 Sources)
+    second_src = {
+        "source_name": "ARCEP",
+        "source_channel": "PARTNER",
+        "content_type": "pdf",
+        "original_url": "https://arcep.fr/uploads/2g-shutdown-2026.pdf",
+        "published_at": "2026-12-03T10:00:00Z",
+    }
+    linked = engine.link_source_to_event(res_b["event_id"], second_src, role="CROSS_REFERENCE")
+    assert linked is not None
+    assert len(linked["sources"]) == 2
+    assert linked["synthesis_mode"] == "MULTI_SOURCE"
+
+    # Rebuild Source Registry & verify M:N counts
+    reg = engine.rebuild_sources_registry()
+    assert reg["total_sources"] == 2
+    assert reg["multi_cited_sources_count"] == 1
+    assert reg["pdf_sources_count"] == 2
+    top_src = reg["sources"][0]
+    assert top_src["citation_count"] == 2
+    assert set(top_src["referenced_by_event_ids"]) == {res_a["event_id"], res_b["event_id"]}
+
+
+

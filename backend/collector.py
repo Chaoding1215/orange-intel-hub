@@ -1,0 +1,1937 @@
+"""Orange Group intelligence collector: missed-run recovery, Watchlist-first search, multilingual ensemble RSS+Web search, and Round-2 follow-up fan-out."""
+
+from __future__ import annotations
+
+import argparse
+import calendar
+import logging
+import math
+import re
+import sys
+import threading
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import feedparser
+import httpx
+import pyarrow as pa
+import pyarrow.parquet as pq
+import trafilatura
+from pydantic import BaseModel, Field
+
+# Allow running directly as `python backend/collector.py`
+if str(Path(__file__).resolve().parent.parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from backend.archive_engine import ArchiveEngine, VALID_BUS, _cosine_similarities
+from backend.config_utils import (
+    Settings,
+    atomic_write_jsonl,
+    atomic_write_parquet,
+    load_dimensions,
+    load_settings,
+    load_state,
+    load_taxonomy,
+    load_watchlist,
+    normalize_terminology,
+    parse_iso_date,
+    parse_iso_datetime,
+    read_jsonl,
+    save_state,
+    save_watchlist,
+    today_utc,
+    url_hash,
+    utc_now,
+    utc_now_iso,
+)
+from backend.llm_search_client import LLMSearchClient, SearchResult
+from backend.pdf_extractor import extract_pdf_bytes, is_pdf_response, is_pdf_url
+
+logger = logging.getLogger(__name__)
+
+_COLLECTOR_LOCK = threading.Lock()
+
+OFFICIAL_DOMAINS = {
+    "orange.com",
+    "newsroom.orange.com",
+    "orange-business.com",
+    "orangecyberdefense.com",
+    "totem-towers.com",
+    "sonatel.sn",
+    "orange.fr",
+    "orange.es",
+    "orange.pl",
+    "orange.be",
+    "orange.ro",
+    "orange.ma",
+    "orange.eg",
+    "orange.ci",
+    "masorange.es",
+}
+
+VENDOR_PARTNER_DOMAINS = {
+    "ericsson.com",
+    "nokia.com",
+    "huawei.com",
+    "cisco.com",
+    "aws.amazon.com",
+    "aboutamazon.com",
+    "news.microsoft.com",
+    "cloud.google.com",
+    "mistral.ai",
+    "telesat.com",
+    "eutelsat.com",
+    "capgemini.com",
+    "bleucloud.fr",
+}
+
+# Domains known to block plain httpx crawlers or require JS; prefer Tavily cloud raw_content when available
+SKIP_LOCAL_FETCH_DOMAINS = {
+    "linkedin.com",
+    "news.google.com",
+    "x.com",
+    "twitter.com",
+    "ft.com",
+}
+
+
+class ExtractedEntities(BaseModel):
+    executives: list[str] = Field(default_factory=list)
+    vendors_partners: list[str] = Field(default_factory=list)
+    regulators: list[str] = Field(default_factory=list)
+    competitors: list[str] = Field(default_factory=list)
+
+
+class ExtractedEventSchema(BaseModel):
+    is_relevant_to_orange: bool = True
+    is_relevant_to_watchlist: bool = False
+    is_high_signal_intelligence: bool = True
+    title: str
+    primary_bu: str = "GROUP"
+    related_bus: list[str] = Field(default_factory=list)
+    dimensions: list[str] = Field(default_factory=list)
+    importance: int = 3
+    summary_points: list[str] = Field(default_factory=list)
+    strategic_significance: str = ""
+    future_impact: str = ""
+    evidence_quote: str = ""
+    evidence_quote_zh: str = ""
+    language: str = "en"
+    published_date: str | None = None
+    entities: ExtractedEntities = Field(default_factory=ExtractedEntities)
+
+
+class LocalizedEventItem(BaseModel):
+    event_id: str
+    title_zh: str
+    summary_points_zh: list[str] = Field(default_factory=list)
+    evidence_quote_zh: str = ""
+
+
+class LocalizedBatchSchema(BaseModel):
+    items: list[LocalizedEventItem] = Field(default_factory=list)
+
+
+class StrategicEnrichItem(BaseModel):
+    event_id: str
+    keep: bool = True
+    drop_reason: str = ""
+    title_zh: str = ""
+    summary_points_zh: list[str] = Field(default_factory=list)
+    strategic_significance: str = ""
+    future_impact: str = ""
+    importance: int = 3
+    info_density_score: int = 70
+
+
+class StrategicEnrichBatchSchema(BaseModel):
+    items: list[StrategicEnrichItem] = Field(default_factory=list)
+
+
+class MultiSourceSynthesisSchema(BaseModel):
+    title_zh: str = ""
+    summary_points_zh: list[str] = Field(default_factory=list)
+    strategic_significance: str = ""
+    future_impact: str = ""
+    cross_source_synthesis: str = ""
+    importance: int = 4
+    info_density_score: int = 85
+
+
+class FollowupQueryItem(BaseModel):
+    query: str
+    language: str = "en"
+    primary_bu: str = "GROUP"
+
+
+class FollowupQueriesSchema(BaseModel):
+    queries: list[FollowupQueryItem] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Watchlist State Machine (Strict: NEVER auto-archive)
+# ---------------------------------------------------------------------------
+
+
+def enrich_watchlist_item(
+    item: dict[str, Any],
+    *,
+    reference_date: date | None = None,
+    expire_days: int = 7,
+) -> dict[str, Any]:
+    """Compute live silent_days, days_until_due, and sink flag without mutating ARCHIVED items."""
+    ref = reference_date or today_utc()
+    out = dict(item)
+    last_upd = parse_iso_date(out.get("last_updated_date") or out.get("created_date"))
+    due_raw = out.get("observation_due_date")
+    due_d = parse_iso_date(due_raw) if due_raw else (last_upd + timedelta(days=expire_days))
+    out["observation_due_date"] = due_d.isoformat()
+
+    silent_days = max(0, (ref - last_upd).days)
+    days_until_due = (due_d - ref).days
+    out["silent_days"] = silent_days
+    out["days_until_due"] = days_until_due
+
+    status = str(out.get("status") or "WATCHING").upper()
+    if status != "ARCHIVED":
+        if ref > due_d:
+            status = "EXPIRED_PENDING_ARCHIVE"
+        elif status == "EXPIRED_PENDING_ARCHIVE" and ref <= due_d:
+            status = "ACTIVE"
+    out["status"] = status
+    out["is_expired_sink"] = status == "EXPIRED_PENDING_ARCHIVE"
+    return out
+
+
+def update_watchlist_after_check(
+    watchlist: list[dict[str, Any]],
+    hits_by_id: dict[str, list[str]],
+    *,
+    checked_ids: set[str] | None = None,
+    reference_date: date | None = None,
+    expire_days: int = 7,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """Apply post-refresh Watchlist state transitions. Never auto-archives."""
+    ref = reference_date or today_utc()
+    now_iso = utc_now_iso()
+    updated: list[dict[str, Any]] = []
+    hit_details: list[dict[str, Any]] = []
+    expired_ids: list[str] = []
+
+    for raw in watchlist:
+        item = dict(raw)
+        wid = item["id"]
+        status = str(item.get("status") or "WATCHING").upper()
+
+        if status == "ARCHIVED":
+            updated.append(item)
+            continue
+
+        if checked_ids is None or wid in checked_ids:
+            item["last_checked_at"] = now_iso
+
+        new_event_ids = hits_by_id.get(wid) or []
+        if new_event_ids:
+            existing_links = list(item.get("linked_event_ids") or [])
+            for eid in new_event_ids:
+                if eid not in existing_links:
+                    existing_links.append(eid)
+            item["linked_event_ids"] = existing_links
+            item["last_updated_date"] = ref.isoformat()
+            item["observation_due_date"] = (ref + timedelta(days=expire_days)).isoformat()
+            item["status"] = "ACTIVE"
+            hit_details.append(
+                {
+                    "watchlist_id": wid,
+                    "title": item.get("title", ""),
+                    "new_event_ids": new_event_ids,
+                }
+            )
+        else:
+            last_upd = parse_iso_date(item.get("last_updated_date") or item.get("created_date"))
+            due_raw = item.get("observation_due_date")
+            due_d = parse_iso_date(due_raw) if due_raw else (last_upd + timedelta(days=expire_days))
+            item["observation_due_date"] = due_d.isoformat()
+            if ref > due_d:
+                item["status"] = "EXPIRED_PENDING_ARCHIVE"
+                expired_ids.append(wid)
+            elif status == "ACTIVE" and (ref - last_upd).days >= 2:
+                item["status"] = "WATCHING"
+
+        updated.append(item)
+
+    return updated, hit_details, expired_ids
+
+
+def extend_watchlist_item(
+    watchlist: list[dict[str, Any]],
+    item_id: str,
+    *,
+    extend_days: int = 7,
+    reference_date: date | None = None,
+) -> dict[str, Any] | None:
+    """Extend observation_due_date by +7d and immediately recall item to front screen as ACTIVE."""
+    ref = reference_date or today_utc()
+    for item in watchlist:
+        if item.get("id") == item_id:
+            current_due = parse_iso_date(item.get("observation_due_date")) if item.get("observation_due_date") else ref
+            base_date = max(ref, current_due)
+            item["observation_due_date"] = (base_date + timedelta(days=extend_days)).isoformat()
+            item["extended_count"] = int(item.get("extended_count", 0)) + 1
+            item["status"] = "ACTIVE"
+            item["last_checked_at"] = utc_now_iso()
+            return enrich_watchlist_item(item, reference_date=ref, expire_days=extend_days)
+    return None
+
+
+def archive_watchlist_item(watchlist: list[dict[str, Any]], item_id: str) -> dict[str, Any] | None:
+    """Manual confirmation archive ONLY."""
+    for item in watchlist:
+        if item.get("id") == item_id:
+            item["status"] = "ARCHIVED"
+            item["archived_at"] = utc_now_iso()
+            return item
+    return None
+
+
+def reactivate_watchlist_item(
+    watchlist: list[dict[str, Any]],
+    item_id: str,
+    *,
+    expire_days: int = 7,
+    reference_date: date | None = None,
+) -> dict[str, Any] | None:
+    """Restore an ARCHIVED watchlist item back to ACTIVE monitoring."""
+    ref = reference_date or today_utc()
+    for item in watchlist:
+        if item.get("id") == item_id:
+            item["status"] = "ACTIVE"
+            item["last_updated_date"] = ref.isoformat()
+            item["observation_due_date"] = (ref + timedelta(days=expire_days)).isoformat()
+            item["last_checked_at"] = utc_now_iso()
+            item.pop("archived_at", None)
+            return enrich_watchlist_item(item, reference_date=ref, expire_days=expire_days)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Missed-Run Window Self-Healing
+# ---------------------------------------------------------------------------
+
+
+def compute_lookback_hours(state: dict[str, Any], now: datetime | None = None, max_hours: int = 72) -> int:
+    """Calculate recovery lookback window in hours from state.last_run_at (capped at 72h)."""
+    current = now or utc_now()
+    last_run_raw = state.get("last_run_at")
+    if not last_run_raw:
+        return min(48, max_hours)
+    try:
+        last_dt = parse_iso_datetime(last_run_raw)
+        elapsed_hours = (current - last_dt).total_seconds() / 3600.0
+        if elapsed_hours <= 0:
+            return 24
+        return int(min(max_hours, max(24, math.ceil(elapsed_hours + 2.0))))
+    except Exception:
+        return min(48, max_hours)
+
+
+# ---------------------------------------------------------------------------
+# Source Classification & Webpage Content Extraction (Cloud Raw + trafilatura)
+# ---------------------------------------------------------------------------
+
+
+def infer_source_channel(url: str, source_name: str = "") -> str:
+    host = urlparse(url).netloc.lower() if url else ""
+    if host.startswith("www."):
+        host = host[4:]
+    if any(host == d or host.endswith("." + d) for d in OFFICIAL_DOMAINS):
+        return "OFFICIAL"
+    if any(host == d or host.endswith("." + d) for d in VENDOR_PARTNER_DOMAINS):
+        return "VENDOR"
+    lower_name = source_name.lower()
+    if "orange" in lower_name and ("newsroom" in lower_name or "official" in lower_name or "press" in lower_name or "business" in lower_name):
+        return "OFFICIAL"
+    if "arcep" in host or "europa.eu" in host or "arcep" in lower_name or "anfr" in lower_name:
+        return "PARTNER"
+    return "MAINSTREAM_MEDIA"
+
+
+def fetch_article_document(
+    url: str,
+    fallback_text: str = "",
+    *,
+    raw_content_hint: str = "",
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Fetch HTML or PDF document text: supports official/regulatory PDFs via pypdf + HTML via Tavily/trafilatura."""
+    cloud_text = (raw_content_hint or "").strip()
+    if not url or not url.startswith(("http://", "https://")):
+        return {"text": cloud_text or fallback_text.strip(), "content_type": "html", "page_count": 0}
+
+    host = urlparse(url).netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+
+    url_looks_pdf = is_pdf_url(url)
+    if not url_looks_pdf:
+        if len(cloud_text) >= 450:
+            return {"text": cloud_text, "content_type": "html", "page_count": 0}
+        if any(host == d or host.endswith("." + d) for d in SKIP_LOCAL_FETCH_DOMAINS):
+            return {"text": cloud_text or fallback_text.strip(), "content_type": "html", "page_count": 0}
+
+    try:
+        with httpx.Client(
+            timeout=httpx.Timeout(timeout, connect=8.0),
+            follow_redirects=True,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                )
+            },
+        ) as client:
+            resp = client.get(url)
+            if resp.status_code == 200 and resp.content:
+                ct = resp.headers.get("content-type", "")
+                if is_pdf_response(url, ct, resp.content):
+                    pdf_info = extract_pdf_bytes(resp.content)
+                    if pdf_info["text"]:
+                        return {
+                            "text": pdf_info["text"],
+                            "content_type": "pdf",
+                            "page_count": pdf_info["page_count"],
+                        }
+                elif resp.text:
+                    extracted = trafilatura.extract(
+                        resp.text,
+                        url=url,
+                        output_format="markdown",
+                        include_comments=False,
+                        include_tables=True,
+                    )
+                    if extracted and len(extracted.strip()) >= max(80, len(cloud_text)):
+                        return {"text": extracted.strip(), "content_type": "html", "page_count": 0}
+    except Exception as exc:
+        logger.debug("fetch_article_document failed for %s: %s", url, exc)
+
+    return {
+        "text": cloud_text or fallback_text.strip(),
+        "content_type": "pdf" if url_looks_pdf else "html",
+        "page_count": 0,
+    }
+
+
+def fetch_article_text(
+    url: str,
+    fallback_text: str = "",
+    *,
+    raw_content_hint: str = "",
+    timeout: float = 12.0,
+) -> str:
+    """Backward-compatible wrapper returning extracted text for HTML or PDF URLs."""
+    return fetch_article_document(
+        url,
+        fallback_text=fallback_text,
+        raw_content_hint=raw_content_hint,
+        timeout=timeout,
+    )["text"]
+
+
+def _is_orange_keyword_hit(text: str, bu_keywords: list[str], executives: list[str]) -> bool:
+    lowered = text.lower()
+    core_terms = ["orange", "masorange", "sonatel", "sosh", "totem", "bleu cloud", "أورنج"]
+    if any(t in lowered for t in core_terms):
+        return True
+    for kw in bu_keywords + executives:
+        if kw and kw.lower() in lowered:
+            return True
+    return False
+
+
+NOISE_TITLE_OR_URL_PATTERNS = [
+    r"forfait\s+sans\s+engagement",
+    r"\bbon(?:s)?\s+plan(?:s)?\b",
+    r"\bblack\s+friday\b",
+    r"\bcode\s+promo\b",
+    r"\bpromo(?:tion)?\s+mobile\b",
+    r"\bbull\s+call\b",
+    r"\bstock\s+(?:surge|rally|soars|jumps)\b",
+    r"\bprice\s+target\b",
+    r"\bbuy\s+or\s+sell\b",
+    r"\bhow\s+to\s+(?:cancel|activate|reset)\b",
+    r"无合约套餐",
+    r"终端优惠活动",
+    r"手机套餐.*优惠",
+    r"股票看涨",
+    r"看涨呼吁",
+    r"优惠促销",
+    r"套餐推荐",
+    r"/cartes-de-couverture",
+    r"/boutique/",
+    r"/shop/",
+    r"/assistance/",
+    r"/aide/",
+    r"/tarifs/",
+    r"/forfait",
+    r"/knowledge/company/",
+    r"/login",
+    r"/signup",
+]
+
+STRATEGIC_SIGNAL_TERMS = [
+    "strategy", "stratégie", "estrategia", "trust the future", "capex", "ebitda",
+    "revenue", "chiffre d'affaires", "m&a", "acquisition", "buyout", "consolidation",
+    "synerg", "sovereign cloud", "cloud souverain", "bleu", "live intelligence",
+    "alternative wan", "evolution platform", "cyberdefense", "5g sa", "ai-ran",
+    "open ran", "ai-native", "cuivre", "copper", "extinction 2g", "2g shutdown",
+    "arcep", "anfr", "cnmc", "anrt", "uke", "digital networks act", "european commission",
+    "regulator", "spectrum", "fréquences", "satellite", "leo", "telesat", "eutelsat",
+    "starlink", "subsea", "câble sous-marin", "totem", "fiberco", "ftth",
+    "orange money", "max it", "sonatel", "contract", "partnership", "consortium",
+    "joint venture", "investment", "investissement", "inversión", "ceo", "heydemann",
+    "mousnier-lompré", "hénique", "spenger", "shaker", "ericsson", "nokia", "huawei",
+    "mistral", "aws", "microsoft", "google cloud", "quantum", "data center",
+]
+
+
+def _is_low_value_page(url: str, title: str, blocked_domains: list[str] | None = None) -> bool:
+    """Reject consumer retail promo pages, static catalogs, stock-tip clickbait, and blocked domains."""
+    lower_u = (url or "").lower()
+    lower_t = (title or "").lower()
+    host = urlparse(lower_u).netloc
+    if host.startswith("www."):
+        host = host[4:]
+
+    for bd in (blocked_domains or []):
+        bd_l = bd.lower()
+        if host == bd_l or host.endswith("." + bd_l):
+            return True
+
+    combined = f"{lower_u} {lower_t}"
+    for pat in NOISE_TITLE_OR_URL_PATTERNS:
+        if re.search(pat, combined, flags=re.IGNORECASE):
+            return True
+
+    parsed = urlparse(lower_u)
+    if parsed.path in ("", "/") and len(title or "") < 35:
+        return True
+    return False
+
+
+def evaluate_source_quality(
+    *,
+    url: str,
+    title: str,
+    text: str,
+    source_name: str = "",
+    quality_policy: dict[str, Any] | None = None,
+    is_watchlist_hit: bool = False,
+) -> dict[str, Any]:
+    """Score source information density (0-100) and reject thin/retail/clickbait noise."""
+    policy = quality_policy or {}
+    min_score = int(policy.get("min_density_score", 45))
+    blocked = policy.get("blocked_domains") or []
+    tier1_domains = [d.lower() for d in (policy.get("tier1_authority_domains") or [])]
+
+    if _is_low_value_page(url, title, blocked_domains=blocked):
+        return {
+            "passed": False,
+            "density_score": 10,
+            "authority_tier": "BLOCKED",
+            "reason": "blocked_domain_or_retail_promo_pattern",
+        }
+
+    host = urlparse((url or "").lower()).netloc
+    if host.startswith("www."):
+        host = host[4:]
+    lower_src = (source_name or "").lower()
+
+    score = 22
+    is_tier1 = any(host == d or host.endswith("." + d) for d in tier1_domains) or any(
+        brand in lower_src
+        for brand in (
+            "orange newsroom", "orange business", "reuters", "bloomberg", "financial times",
+            "les echos", "les échos", "light reading", "mobile world live", "telecomtv",
+            "capacity", "total telecom", "euractiv", "agence ecofin", "cinco días",
+            "developing telecoms", "arcep", "anfr", "isg",
+        )
+    )
+    channel = infer_source_channel(url, source_name)
+    if is_tier1 or channel == "OFFICIAL":
+        score += 30
+        authority_tier = "TIER1"
+    elif channel in ("VENDOR", "PARTNER"):
+        score += 22
+        authority_tier = "TIER1_5"
+    else:
+        score += 10
+        authority_tier = "TIER2"
+
+    # Body depth check
+    body_len = len((text or "").strip())
+    if body_len >= 1500:
+        score += 22
+    elif body_len >= 700:
+        score += 16
+    elif body_len >= 320:
+        score += 10
+    elif body_len >= 160:
+        score += 3
+    else:
+        score -= 15
+
+    # Quantitative evidence density (EUR/USD/millions/billions/percentages/years)
+    combined = f"{title} {text[:4000]}"
+    quant_hits = len(
+        re.findall(
+            r"(?:\d+(?:[\.,]\d+)?\s*(?:%|€|\$|million|billion|milliard|M€|B€|GHz|Gbps|sites|abonnés|clients|万|亿))",
+            combined,
+            flags=re.IGNORECASE,
+        )
+    )
+    score += min(12, quant_hits * 3)
+
+    # Strategic telecom signal richness
+    lower_comb = combined.lower()
+    strat_hits = sum(1 for term in STRATEGIC_SIGNAL_TERMS if term in lower_comb)
+    score += min(16, strat_hits * 3)
+
+    if is_watchlist_hit:
+        score += 8
+
+    density_score = max(0, min(100, int(score)))
+    # Reject very thin non-Tier1 blurbs even if keywords match
+    if body_len < 140 and authority_tier == "TIER2" and not is_watchlist_hit:
+        return {
+            "passed": False,
+            "density_score": min(density_score, 35),
+            "authority_tier": authority_tier,
+            "reason": "too_thin_non_authoritative_blurb",
+        }
+
+    passed = density_score >= min_score
+    return {
+        "passed": passed,
+        "density_score": density_score,
+        "authority_tier": authority_tier,
+        "reason": "ok" if passed else f"density_below_threshold({density_score}<{min_score})",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Collector Engine
+# ---------------------------------------------------------------------------
+
+
+class IntelCollector:
+    """Runs Watchlist-first search, 5-BU RSS + Tavily/Brave multilingual ensemble search, Round-2 fan-out, and archival."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        archive: ArchiveEngine | None = None,
+        llm_client: LLMSearchClient | None = None,
+    ) -> None:
+        self.settings = settings or load_settings()
+        self.archive = archive or ArchiveEngine(self.settings)
+        self.llm = llm_client or LLMSearchClient(self.settings)
+        self.taxonomy = load_taxonomy(self.settings)
+        self.terminology_map: dict[str, str] = self.taxonomy.get("terminology_map") or {}
+        self.quality_policy: dict[str, Any] = self.taxonomy.get("quality_policy") or {}
+
+    def _extract_structured_event(
+        self,
+        *,
+        raw_title: str,
+        raw_text: str,
+        source_name: str,
+        original_url: str,
+        published_at_hint: str | None,
+        hint_bu: str,
+        dimensions: list[dict[str, Any]],
+        watchlist_item: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Call Gemini structured JSON output to normalize, summarize (3 CN bullets), tag, and extract quote."""
+        dim_desc = "\n".join(
+            f"- {d['code']} ({d['label']}): {d.get('description', '')} | keywords: {', '.join(d.get('keywords', []))}"
+            for d in dimensions
+        )
+        bu_desc = "\n".join(
+            f"- {code}: {cfg.get('label')} (executives: {', '.join(cfg.get('executives', []))})"
+            for code, cfg in (self.taxonomy.get("business_units") or {}).items()
+        )
+        wl_context = ""
+        if watchlist_item:
+            wl_context = (
+                f"\nTARGET WATCHLIST TOPIC:\n"
+                f"- ID: {watchlist_item['id']}\n"
+                f"- Title: {watchlist_item['title']}\n"
+                f"- Keywords: {', '.join(watchlist_item.get('keywords', []))}\n"
+                "Set is_relevant_to_watchlist=true ONLY if this article genuinely reports on or advances this topic.\n"
+            )
+
+        system_instruction = (
+            "You are a Chief Telecom Strategy Analyst advising Orange Group leadership (strategy cycle: Trust the Future 2026-2028).\n"
+            "STRICT RULES:\n"
+            "1. Set is_relevant_to_orange=false if NOT about Orange telecom group.\n"
+            "2. Set is_high_signal_intelligence=false for consumer mobile/broadband retail promos, handset discounts, generic product/tariff landing pages, stock-tip clickbait blogs, or bare one-line fluff with no strategic/business/regulatory/technical significance.\n"
+            "3. Terminology normalization MUST replace: MasOrange/MASORANGE -> Orange España; OBS/Orange Business Services -> Orange Business; Orange MEA -> OMEA.\n"
+            "4. `title` MUST be in fluent Simplified Chinese (简体中文).\n"
+            "5. `summary_points` MUST contain 3 high-density Simplified Chinese bullet points: [1] 核心事实与量化数据; [2] 背后动因与关键参与方; [3] 执行节奏或边界条件.\n"
+            "6. `strategic_significance` (简体中文, 60-110字): 深度剖析该事件本身的战略意义——为何重要？反映了 Orange 在商业模式、区域布局、技术路线或竞争格局中的什么深层动向？（严禁简单复述标题或事实！）\n"
+            "7. `future_impact` (简体中文, 60-110字): 前瞻研判未来 6-18 个月对 Orange 营收/CapEx、竞品策略、监管走势、供应商生态或跨板块复制的具体影响，并点明 1 个关键观察指标。\n"
+            "8. `evidence_quote` MUST be a verbatim excerpt (1-2 sentences) copied directly from the original-language article text, AND `evidence_quote_zh` MUST be its accurate Simplified Chinese translation.\n"
+            "9. Tag `dimensions` strictly from the allowed dimension codes below and score `importance` 1-5.\n"
+            "10. NEVER output or modify URLs.\n"
+        )
+
+        clipped_text = raw_text[:7000]
+        prompt = (
+            f"BUSINESS UNITS:\n{bu_desc}\n\n"
+            f"ALLOWED DIMENSIONS:\n{dim_desc}\n"
+            f"{wl_context}\n"
+            f"ARTICLE METADATA:\n"
+            f"- Source: {source_name}\n"
+            f"- Hint BU: {hint_bu}\n"
+            f"- Published hint: {published_at_hint or 'unknown'}\n"
+            f"- Original Title: {raw_title}\n\n"
+            f"ARTICLE CONTENT:\n{clipped_text}\n"
+        )
+
+        try:
+            parsed = self.llm.generate_json(
+                prompt,
+                system_instruction=system_instruction,
+                response_schema=ExtractedEventSchema,
+                deep=False,
+                temperature=0.1,
+            )
+        except Exception as exc:
+            err_s = str(exc)
+            if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s or "daily quota" in err_s.lower():
+                logger.info("Gemini quota exhausted, using deterministic rule extractor for %s", original_url)
+                return self._fallback_rule_extract(
+                    raw_title=raw_title,
+                    raw_text=raw_text,
+                    source_name=source_name,
+                    original_url=original_url,
+                    published_at_hint=published_at_hint,
+                    hint_bu=hint_bu,
+                    dimensions=dimensions,
+                    watchlist_item=watchlist_item,
+                )
+            raise
+        if not parsed.get("is_relevant_to_orange", True):
+            return None
+        if not parsed.get("is_high_signal_intelligence", True):
+            logger.info("LLM filtered out low-signal noise: %s", original_url)
+            return None
+        if watchlist_item and not parsed.get("is_relevant_to_watchlist", False):
+            return None
+
+        allowed_dim_codes = {d["code"] for d in dimensions}
+        valid_dims = [c for c in (parsed.get("dimensions") or []) if c in allowed_dim_codes]
+        if not valid_dims and dimensions:
+            valid_dims = ["STRATEGY_TECH" if "STRATEGY_TECH" in allowed_dim_codes else dimensions[0]["code"]]
+
+        primary_bu = str(parsed.get("primary_bu") or hint_bu or "GROUP").upper()
+        if primary_bu not in VALID_BUS:
+            primary_bu = hint_bu if hint_bu in VALID_BUS else "GROUP"
+
+        related_bus = [b.upper() for b in (parsed.get("related_bus") or []) if b.upper() in VALID_BUS]
+        if primary_bu not in related_bus:
+            related_bus.insert(0, primary_bu)
+
+        pub_at_final = published_at_hint
+        pub_date_str = (
+            parse_iso_date(published_at_hint).isoformat()
+            if published_at_hint
+            else parse_iso_date(parsed.get("published_date")).isoformat()
+        )
+        if not pub_at_final:
+            pub_at_final = f"{pub_date_str}T00:00:00Z"
+
+        summary_points = [
+            normalize_terminology(str(p).strip(), self.terminology_map)
+            for p in (parsed.get("summary_points") or [])
+            if str(p).strip()
+        ][:3]
+
+        return {
+            "title": normalize_terminology(parsed.get("title") or raw_title, self.terminology_map),
+            "title_original": raw_title,
+            "published_at": pub_at_final,
+            "published_date": pub_date_str,
+            "primary_bu": primary_bu,
+            "related_bus": related_bus,
+            "dimensions": valid_dims,
+            "importance": max(1, min(5, int(parsed.get("importance") or 3))),
+            "summary_points": summary_points,
+            "summary": "；".join(summary_points),
+            "strategic_significance": normalize_terminology(parsed.get("strategic_significance") or "", self.terminology_map),
+            "future_impact": normalize_terminology(parsed.get("future_impact") or "", self.terminology_map),
+            "entities": parsed.get("entities") or {},
+            "evidence_quote": normalize_terminology(parsed.get("evidence_quote") or "", self.terminology_map),
+            "evidence_quote_zh": normalize_terminology(parsed.get("evidence_quote_zh") or "", self.terminology_map),
+            "language": (parsed.get("language") or "en").lower(),
+            # Strictly hardcode provenance from fetcher/search API (NEVER from LLM!)
+            "source_channel": infer_source_channel(original_url, source_name),
+            "source_name": source_name,
+            "original_url": original_url,
+            "watchlist_id": watchlist_item["id"] if watchlist_item else None,
+            "watchlist_ids": [watchlist_item["id"]] if watchlist_item else [],
+            "verification_status": "VERIFIED",
+        }
+
+    def _fallback_rule_extract(
+        self,
+        *,
+        raw_title: str,
+        raw_text: str,
+        source_name: str,
+        original_url: str,
+        published_at_hint: str | None,
+        hint_bu: str,
+        dimensions: list[dict[str, Any]],
+        watchlist_item: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Quota-resilient deterministic extractor when Gemini daily free-tier RPD is exhausted."""
+        combined_lower = f"{raw_title} {raw_text[:2500]}".lower()
+        if not any(t in combined_lower for t in ("orange", "masorange", "sonatel", "sosh", "totem", "أورنج")):
+            return None
+
+        if watchlist_item:
+            wl_kws = [k.lower() for k in (watchlist_item.get("keywords") or []) if k]
+            if wl_kws and not any(
+                all(tok in combined_lower for tok in kw.split()[:2]) for kw in wl_kws
+            ):
+                return None
+
+        # Match dimensions from config/dimensions.json keywords
+        matched_dims: list[str] = []
+        for dim in dimensions:
+            d_kws = [k.lower() for k in (dim.get("keywords") or []) if k]
+            if any(kw in combined_lower for kw in d_kws):
+                matched_dims.append(dim["code"])
+        if not matched_dims and dimensions:
+            matched_dims = ["STRATEGY_TECH"]
+
+        # Extract known executives / vendors / regulators
+        all_execs = [
+            ex
+            for cfg in (self.taxonomy.get("business_units") or {}).values()
+            for ex in (cfg.get("executives") or [])
+        ]
+        known_vendors = [
+            "Ericsson", "Nokia", "Huawei", "Cisco", "AWS", "Microsoft",
+            "Google Cloud", "Mistral AI", "Telesat", "Eutelsat", "Capgemini", "Equitix",
+        ]
+        known_regs = ["ARCEP", "ANFR", "European Commission", "CNMC", "ANRT", "UKE"]
+
+        found_execs = [e for e in all_execs if e.lower() in combined_lower]
+        found_vendors = [v for v in known_vendors if v.lower() in combined_lower]
+        found_regs = [r for r in known_regs if r.lower() in combined_lower]
+
+        # Extract 3 clean sentences as summary points + verbatim evidence quote
+        cleaned_lines = [
+            re.sub(r"\s+", " ", ln).strip()
+            for ln in re.split(r"(?<=[\.\!\?。！？])\s+|\n+", raw_text[:2500])
+            if 35 <= len(ln.strip()) <= 320 and not ln.strip().startswith(("#", "http", "![", "[", "|"))
+        ]
+        points = [normalize_terminology(s, self.terminology_map) for s in cleaned_lines[:3]]
+        if not points:
+            points = [normalize_terminology(raw_title, self.terminology_map)]
+        quote = next((s for s in cleaned_lines if "orange" in s.lower() or "masorange" in s.lower()), points[0])
+
+        pub_date_str = parse_iso_date(published_at_hint).isoformat() if published_at_hint else today_utc().isoformat()
+        pub_at_final = published_at_hint or f"{pub_date_str}T00:00:00Z"
+        primary_bu = hint_bu if hint_bu in VALID_BUS else "GROUP"
+        source_channel = infer_source_channel(original_url, source_name)
+        importance = 4 if (source_channel == "OFFICIAL" or found_execs or watchlist_item) else 3
+
+        return {
+            "title": normalize_terminology(raw_title, self.terminology_map),
+            "title_original": raw_title,
+            "published_at": pub_at_final,
+            "published_date": pub_date_str,
+            "primary_bu": primary_bu,
+            "related_bus": [primary_bu],
+            "dimensions": matched_dims[:3],
+            "importance": importance,
+            "summary_points": points,
+            "summary": "；".join(points),
+            "entities": {
+                "executives": list(dict.fromkeys(found_execs)),
+                "vendors_partners": list(dict.fromkeys(found_vendors)),
+                "regulators": list(dict.fromkeys(found_regs)),
+                "competitors": [],
+            },
+            "evidence_quote": normalize_terminology(quote, self.terminology_map),
+            "evidence_quote_zh": "",
+            "language": "fr" if primary_bu == "FRANCE" else ("es" if "españa" in combined_lower else "en"),
+            "source_channel": source_channel,
+            "source_name": source_name,
+            "original_url": original_url,
+            "watchlist_id": watchlist_item["id"] if watchlist_item else None,
+            "watchlist_ids": [watchlist_item["id"]] if watchlist_item else [],
+            "verification_status": "VERIFIED_QUOTA_FALLBACK",
+        }
+
+    @staticmethod
+    def _needs_chinese(text: str | None) -> bool:
+        if not text or not text.strip():
+            return False
+        cjk_count = len(re.findall(r"[\u4e00-\u9fff]", text))
+        return cjk_count < 2
+
+    def localize_archive_to_chinese(self, *, months: int = 2, batch_size: int = 8) -> dict[str, Any]:
+        """Batch-translate all non-Chinese titles/summaries/evidence quotes into Simplified Chinese while preserving original-language raw content & snapshots."""
+        if not self.llm.has_gemini_key:
+            return {"translated_count": 0, "skipped_reason": "no_gemini_key"}
+
+        translated_total = 0
+        target_months = self.archive.list_archive_months()[: max(1, int(months))]
+
+        for ym in target_months:
+            jsonl_path = self.archive.events_jsonl_path(ym)
+            records = read_jsonl(jsonl_path)
+            if not records:
+                continue
+
+            pending_indices: list[int] = []
+            for idx, ev in enumerate(records):
+                needs_title = self._needs_chinese(ev.get("title"))
+                needs_summary = self._needs_chinese(ev.get("summary"))
+                ev_quote = (ev.get("evidence_quote") or "").strip()
+                ev_quote_zh = (ev.get("evidence_quote_zh") or "").strip()
+                needs_quote = bool(ev_quote) and (not ev_quote_zh or self._needs_chinese(ev_quote_zh))
+                if needs_title or needs_summary or needs_quote:
+                    pending_indices.append(idx)
+
+            if not pending_indices:
+                continue
+
+            modified = False
+            for start in range(0, len(pending_indices), batch_size):
+                batch_idxs = pending_indices[start : start + batch_size]
+                batch_payload = []
+                for idx in batch_idxs:
+                    ev = records[idx]
+                    batch_payload.append(
+                        {
+                            "event_id": ev["event_id"],
+                            "primary_bu": ev.get("primary_bu", "GROUP"),
+                            "title_original": ev.get("title_original") or ev.get("title", ""),
+                            "summary_points": ev.get("summary_points") or [ev.get("summary", "")],
+                            "evidence_quote": (ev.get("evidence_quote") or "")[:500],
+                        }
+                    )
+
+                prompt = (
+                    "你是一位资深通信行业双语情报编辑。请将下方每条 Orange Group 情报的标题、要点和原文引句全部翻译/改写为流畅、专业、简洁的【简体中文】。\n"
+                    "严格要求：\n"
+                    "1. 每条返回对应的 `event_id`；\n"
+                    "2. `title_zh`：精准新闻风格简体中文标题（保留品牌名如 Orange España / Orange Business / OMEA / 5G SA / AI-RAN，禁止留存整句外文）；\n"
+                    "3. `summary_points_zh`：2-3 条高信息密度简体中文核心要点（客观还原事实，不编造数据）；\n"
+                    "4. `evidence_quote_zh`：将 `evidence_quote` 忠实直译为自然流畅的简体中文；\n"
+                    "5. 术语强制规范：MasOrange -> Orange España，OBS -> Orange Business，Orange MEA -> OMEA。\n\n"
+                    f"待翻译条目 JSON：\n{batch_payload}"
+                )
+                try:
+                    res = self.llm.generate_json(
+                        prompt,
+                        response_schema=LocalizedBatchSchema,
+                        deep=False,
+                        temperature=0.1,
+                    )
+                    by_id = {it["event_id"]: it for it in (res.get("items") or []) if it.get("event_id")}
+                    for idx in batch_idxs:
+                        ev = records[idx]
+                        loc = by_id.get(ev["event_id"])
+                        if not loc:
+                            continue
+                        if loc.get("title_zh"):
+                            ev["title"] = normalize_terminology(loc["title_zh"].strip(), self.terminology_map)
+                        pts = [
+                            normalize_terminology(str(p).strip(), self.terminology_map)
+                            for p in (loc.get("summary_points_zh") or [])
+                            if str(p).strip()
+                        ][:3]
+                        if pts:
+                            ev["summary_points"] = pts
+                            ev["summary"] = "；".join(pts)
+                        if loc.get("evidence_quote_zh"):
+                            ev["evidence_quote_zh"] = normalize_terminology(
+                                loc["evidence_quote_zh"].strip(), self.terminology_map
+                            )
+                        ev["markdown_path"] = self.archive.write_event_markdown(ev)
+                        records[idx] = ev
+                        translated_total += 1
+                        modified = True
+                except Exception as exc:
+                    logger.warning("Batch Chinese localization failed for month %s batch %d: %s", ym, start, exc)
+                    break
+
+            if modified:
+                atomic_write_jsonl(jsonl_path, records)
+
+        if translated_total > 0:
+            self.archive.rebuild_active_feed()
+
+        return {"translated_count": translated_total}
+
+    def audit_and_enrich_archive(self, *, months: int = 3, batch_size: int = 6) -> dict[str, Any]:
+        """Filter out low-density/promo/clickbait entries and enrich surviving events with strategic significance & future impact."""
+        pruned_ids: list[str] = []
+        pruned_reasons: list[dict[str, str]] = []
+        enriched_count = 0
+        target_months = self.archive.list_archive_months()[: max(1, int(months))]
+
+        for ym in target_months:
+            jsonl_path = self.archive.events_jsonl_path(ym)
+            records = read_jsonl(jsonl_path)
+            if not records:
+                continue
+
+            # Phase A: Deterministic source-quality & noise gate
+            kept: list[dict[str, Any]] = []
+            month_pruned_ids: set[str] = set()
+            for ev in records:
+                if ev.get("source_channel") == "PRIVATE_LOCAL":
+                    ev.setdefault("info_density_score", 80)
+                    kept.append(ev)
+                    continue
+
+                snap_text = ""
+                snap_rel = ev.get("snapshot_path") or ""
+                if snap_rel:
+                    sp = self.settings.base_dir / snap_rel
+                    if sp.exists():
+                        snap_text = sp.read_text(encoding="utf-8", errors="replace")
+                combined_body = snap_text or f"{ev.get('summary', '')}\n{ev.get('evidence_quote', '')}"
+
+                q = evaluate_source_quality(
+                    url=ev.get("original_url", ""),
+                    title=f"{ev.get('title_original', '')} {ev.get('title', '')}",
+                    text=combined_body,
+                    source_name=ev.get("source_name", ""),
+                    quality_policy=self.quality_policy,
+                    is_watchlist_hit=bool(ev.get("watchlist_id")),
+                )
+                ev["info_density_score"] = q["density_score"]
+                if not q["passed"]:
+                    month_pruned_ids.add(ev["event_id"])
+                    pruned_ids.append(ev["event_id"])
+                    pruned_reasons.append(
+                        {"event_id": ev["event_id"], "title": ev.get("title", ""), "reason": q["reason"]}
+                    )
+                    md_rel = ev.get("markdown_path") or ""
+                    if md_rel:
+                        (self.settings.base_dir / md_rel).unlink(missing_ok=True)
+                else:
+                    kept.append(ev)
+
+            # Phase B: Batched LLM strategic audit (prune shallow fluff + generate strategic_significance & future_impact)
+            if self.llm.has_gemini_key and kept:
+                needs_enrich = [
+                    i
+                    for i, ev in enumerate(kept)
+                    if not (ev.get("strategic_significance") or "").strip()
+                    or not (ev.get("future_impact") or "").strip()
+                ]
+                llm_drop_indices: set[int] = set()
+                for start in range(0, len(needs_enrich), batch_size):
+                    batch_idxs = needs_enrich[start : start + batch_size]
+                    batch_items = []
+                    for idx in batch_idxs:
+                        ev = kept[idx]
+                        snap_excerpt = ""
+                        if ev.get("snapshot_path"):
+                            sp = self.settings.base_dir / ev["snapshot_path"]
+                            if sp.exists():
+                                snap_excerpt = sp.read_text(encoding="utf-8", errors="replace")[:1600]
+                        batch_items.append(
+                            {
+                                "event_id": ev["event_id"],
+                                "bu": ev.get("primary_bu", "GROUP"),
+                                "source_name": ev.get("source_name", ""),
+                                "published_date": ev.get("published_date", ""),
+                                "title": ev.get("title", ""),
+                                "title_original": ev.get("title_original", ""),
+                                "summary": ev.get("summary", ""),
+                                "rule_density_score": ev.get("info_density_score", 60),
+                                "raw_excerpt": snap_excerpt[:1000],
+                            }
+                        )
+
+                    prompt = (
+                        "你是 Orange Group 集团战略与产业竞争首席分析师（战略周期：Trust the Future 2026-2028）。\n"
+                        "请逐条审查以下待入库情报，完成两项核心任务：\n"
+                        "1. **高信息密度筛选（`keep`）**：若条目属于消费级套餐广告、手机促销、静态产品/资费介绍页、纯股市行情噱头贴、或毫无战略/商业/技术/监管分析价值的单薄水文，将 `keep=false` 并写明 `drop_reason`；\n"
+                        "2. **深度战略意义与未来影响研判（`keep=true` 时必填，全部简体中文）**：\n"
+                        "   - `title_zh`：精准新闻风格简体中文标题（如原中文标题已佳可优化润色）；\n"
+                        "   - `summary_points_zh`：3 条高信息密度简体中文要点（① 核心事实与量化数据；② 动因与关键合作/监管方；③ 落地节奏或竞争要点）；\n"
+                        "   - `strategic_significance`（70-120字）：深刻剖析事件本身的战略意义——为何重要？反映了 Orange 在商业模式、CapEx、区域格局、技术选型或监管博弈中的什么深层信号？（严禁复述标题！）\n"
+                        "   - `future_impact`（70-120字）：前瞻研判未来 6-18 个月对 Orange 营收/成本、竞品动向、监管走势、供应商生态或跨板块复制的具体影响，并点出 1 个关键观察指标；\n"
+                        "   - `importance`（1-5 整数）与 `info_density_score`（0-100 整数，结合信息量与战略价值重新校准）。\n"
+                        "术语强制规范：MasOrange -> Orange España，OBS -> Orange Business，Orange MEA -> OMEA。\n\n"
+                        f"待审查条目：\n{batch_items}"
+                    )
+                    try:
+                        res = self.llm.generate_json(
+                            prompt,
+                            response_schema=StrategicEnrichBatchSchema,
+                            deep=False,
+                            temperature=0.2,
+                        )
+                        by_id = {it["event_id"]: it for it in (res.get("items") or []) if it.get("event_id")}
+                        for idx in batch_idxs:
+                            ev = kept[idx]
+                            item = by_id.get(ev["event_id"])
+                            if not item:
+                                continue
+                            if not item.get("keep", True) and ev.get("source_channel") != "PRIVATE_LOCAL":
+                                llm_drop_indices.add(idx)
+                                month_pruned_ids.add(ev["event_id"])
+                                pruned_ids.append(ev["event_id"])
+                                pruned_reasons.append(
+                                    {
+                                        "event_id": ev["event_id"],
+                                        "title": ev.get("title", ""),
+                                        "reason": f"llm_low_signal: {item.get('drop_reason', 'thin_content')}",
+                                    }
+                                )
+                                md_rel = ev.get("markdown_path") or ""
+                                if md_rel:
+                                    (self.settings.base_dir / md_rel).unlink(missing_ok=True)
+                                continue
+
+                            if item.get("title_zh"):
+                                ev["title"] = normalize_terminology(item["title_zh"].strip(), self.terminology_map)
+                            pts = [
+                                normalize_terminology(str(p).strip(), self.terminology_map)
+                                for p in (item.get("summary_points_zh") or [])
+                                if str(p).strip()
+                            ][:3]
+                            if pts:
+                                ev["summary_points"] = pts
+                                ev["summary"] = "；".join(pts)
+                            if item.get("strategic_significance"):
+                                ev["strategic_significance"] = normalize_terminology(
+                                    item["strategic_significance"].strip(), self.terminology_map
+                                )
+                            if item.get("future_impact"):
+                                ev["future_impact"] = normalize_terminology(
+                                    item["future_impact"].strip(), self.terminology_map
+                                )
+                            if item.get("importance"):
+                                ev["importance"] = max(1, min(5, int(item["importance"])))
+                            if item.get("info_density_score"):
+                                ev["info_density_score"] = max(0, min(100, int(item["info_density_score"])))
+                            ev["verification_status"] = "VERIFIED"
+                            ev["markdown_path"] = self.archive.write_event_markdown(ev)
+                            kept[idx] = ev
+                            enriched_count += 1
+                    except Exception as exc:
+                        logger.warning("Strategic enrichment batch failed (%s batch %d): %s", ym, start, exc)
+                        break
+
+                if llm_drop_indices:
+                    kept = [ev for i, ev in enumerate(kept) if i not in llm_drop_indices]
+
+            # Persist cleaned events.jsonl + embeddings.parquet atomically
+            atomic_write_jsonl(jsonl_path, kept)
+            if month_pruned_ids:
+                p_path = self.archive.embeddings_parquet_path(ym)
+                if p_path.exists():
+                    tbl = pq.read_table(p_path)
+                    eids = tbl["event_id"].to_pylist()
+                    mask = pa.array([eid not in month_pruned_ids for eid in eids])
+                    atomic_write_parquet(p_path, tbl.filter(mask))
+
+        # Clean pruned IDs from watchlist linked_event_ids
+        if pruned_ids:
+            pruned_set = set(pruned_ids)
+            wl = load_watchlist(self.settings)
+            wl_changed = False
+            for item in wl:
+                links = item.get("linked_event_ids") or []
+                new_links = [eid for eid in links if eid not in pruned_set]
+                if len(new_links) != len(links):
+                    item["linked_event_ids"] = new_links
+                    wl_changed = True
+            if wl_changed:
+                save_watchlist(self.settings, wl)
+
+        active_payload = self.archive.rebuild_active_feed()
+        return {
+            "pruned_count": len(pruned_ids),
+            "pruned_samples": pruned_reasons[:20],
+            "enriched_count": enriched_count,
+            "remaining_active_30d": active_payload["total"],
+        }
+
+    def cross_link_and_resynthesize(
+        self,
+        *,
+        months: int = 2,
+        sim_threshold: float = 0.76,
+        max_sources_per_card: int = 4,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Build M:N Card<->Source cross-citations and run event-level multi-source synthesis across linked sources."""
+        import numpy as np
+
+        target_months = self.archive.list_archive_months()[: max(1, int(months))]
+        month_records: dict[str, list[dict[str, Any]]] = {}
+        emb_by_id: dict[str, np.ndarray] = {}
+        all_refs: list[tuple[str, int, dict[str, Any]]] = []
+
+        for ym in target_months:
+            recs = read_jsonl(self.archive.events_jsonl_path(ym))
+            month_records[ym] = recs
+            emb_by_id.update(self.archive.read_month_embeddings(ym))
+            for idx, ev in enumerate(recs):
+                all_refs.append((ym, idx, ev))
+
+        # Phase 1: Semantic M:N cross-linking of high-density sources across related cards
+        links_added = 0
+        modified_months: set[str] = set()
+
+        embedded_refs = [
+            (ym, idx, ev, emb_by_id[ev["event_id"]])
+            for ym, idx, ev in all_refs
+            if ev["event_id"] in emb_by_id and emb_by_id[ev["event_id"]].size > 0
+        ]
+        if len(embedded_refs) >= 2:
+            mat = np.vstack([x[3] for x in embedded_refs]).astype(np.float32)
+            for i, (ym_i, idx_i, ev_i, vec_i) in enumerate(embedded_refs):
+                if len(ev_i.get("sources") or []) >= max_sources_per_card:
+                    continue
+                sims = _cosine_similarities(vec_i, mat)
+                # Rank semantically related neighbor cards (excluding self)
+                neighbor_order = sorted(
+                    [
+                        (float(sims[j]), j)
+                        for j in range(len(embedded_refs))
+                        if j != i and float(sims[j]) >= sim_threshold
+                    ],
+                    reverse=True,
+                )
+                existing_sids = {
+                    s.get("source_id") or self.archive.make_source_id(s.get("url_hash", ""))
+                    for s in (ev_i.get("sources") or [])
+                }
+                for sim_val, j in neighbor_order:
+                    if len(ev_i.get("sources") or []) >= max_sources_per_card:
+                        break
+                    _, _, ev_j, _ = embedded_refs[j]
+                    # Only cross-cite high-density / authoritative / PDF sources
+                    j_density = int(ev_j.get("info_density_score", 60))
+                    j_is_high = (
+                        j_density >= 74
+                        or ev_j.get("content_type") == "pdf"
+                        or ev_j.get("source_channel") in ("OFFICIAL", "PARTNER", "VENDOR")
+                    )
+                    if not j_is_high:
+                        continue
+                    j_primary = (ev_j.get("sources") or [None])[0]
+                    if not j_primary:
+                        continue
+                    s_hash = j_primary.get("url_hash") or url_hash(j_primary.get("original_url", ""))
+                    s_id = j_primary.get("source_id") or self.archive.make_source_id(s_hash)
+                    if s_id in existing_sids:
+                        continue
+
+                    cross_src = dict(j_primary)
+                    cross_src["source_id"] = s_id
+                    cross_src["url_hash"] = s_hash
+                    cross_src["role"] = "CROSS_REFERENCE"
+                    cross_src["cross_similarity"] = round(sim_val, 3)
+                    cross_src["cited_from_event_id"] = ev_j["event_id"]
+
+                    ev_i.setdefault("sources", []).append(cross_src)
+                    ev_i["source_ids"] = list(dict.fromkeys((ev_i.get("source_ids") or []) + [s_id]))
+                    ev_i["synthesis_mode"] = "MULTI_SOURCE"
+                    ev_i["needs_multisource_resynthesis"] = True
+                    existing_sids.add(s_id)
+                    links_added += 1
+                    modified_months.add(ym_i)
+
+        # Phase 2: Event-level Multi-Source Re-Synthesis (4-thread concurrent LLM calls, incremental atomic disk write)
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        resynthesized_count = 0
+        pending_tasks: list[tuple[str, int, dict[str, Any], str]] = []
+        for ym, recs in month_records.items():
+            for idx, ev in enumerate(recs):
+                sources = ev.get("sources") or []
+                if len(sources) < 2:
+                    continue
+                already_deep = ev.get("synthesized_by_model") == self.settings.gemini_model_deep
+                needs_syn = (
+                    (force and not already_deep)
+                    or ev.get("needs_multisource_resynthesis")
+                    or not (ev.get("cross_source_synthesis") or "").strip()
+                )
+                if not needs_syn or not self.llm.has_gemini_key:
+                    continue
+
+                source_blocks = []
+                for s_i, src in enumerate(sources[:4], start=1):
+                    s_text = ""
+                    s_snap = src.get("snapshot_path") or ""
+                    if s_snap:
+                        sp = self.settings.base_dir / s_snap
+                        if sp.exists():
+                            s_text = sp.read_text(encoding="utf-8", errors="replace")[:1600]
+                    if not s_text:
+                        s_text = src.get("evidence_quote") or ""
+                    source_blocks.append(
+                        f"【信源 {s_i}】名称: {src.get('source_name')} | 渠道: {src.get('source_channel')} | "
+                        f"类型: {src.get('content_type', 'html')} | 角色: {src.get('role', 'PRIMARY')}\n"
+                        f"URL: {src.get('original_url')}\n内容节选:\n{s_text}"
+                    )
+
+                prompt = (
+                    "你是 Orange Group 集团战略首席情报官。以下同一事件/议题已汇聚多个独立信源（包含一手通稿/监管文件/权威媒体交叉印证）。\n"
+                    "请融合全部信源全文，输出更深、更定量的【事件级多源交叉综合研判】（全部简体中文）：\n"
+                    "1. `title_zh`：精准新闻标题；\n"
+                    "2. `summary_points_zh`：3 条融合多方事实与量化数据的核心要点；\n"
+                    "3. `strategic_significance`（80-130字）：深度战略意义剖析；\n"
+                    "4. `future_impact`（80-130字）：未来 6-18 个月影响与关键观察指标；\n"
+                    "5. `cross_source_synthesis`（60-110字）：明确指出多个信源之间的【相互印证点、数据互补或视角张力】（例如监管口径 vs 市场媒体评论、官方愿景 vs 执行痛点）；\n"
+                    "6. `importance`（1-5）与 `info_density_score`（0-100，多源交叉印证应给予更高密度校准）。\n"
+                    "术语规范：MasOrange -> Orange España，OBS -> Orange Business，Orange MEA -> OMEA。严禁编造 URL。\n\n"
+                    f"当前卡片标题: {ev.get('title')}\n所属板块: {ev.get('primary_bu')}\n\n"
+                    + "\n\n---\n\n".join(source_blocks)
+                )
+                pending_tasks.append((ym, idx, ev, prompt))
+
+        def _call_syn(task: tuple[str, int, dict[str, Any], str]) -> tuple[str, int, dict[str, Any] | None]:
+            ym_t, idx_t, ev_t, pr_t = task
+            try:
+                syn = self.llm.generate_json(
+                    pr_t,
+                    response_schema=MultiSourceSynthesisSchema,
+                    deep=True,
+                    temperature=0.2,
+                )
+                return ym_t, idx_t, syn
+            except Exception as exc:
+                logger.warning("Multi-source synthesis failed for %s: %s", ev_t["event_id"], exc)
+                return ym_t, idx_t, None
+
+        if pending_tasks:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futs = [pool.submit(_call_syn, t) for t in pending_tasks]
+                for fut in as_completed(futs):
+                    ym, idx, syn = fut.result()
+                    if not syn:
+                        continue
+                    ev = month_records[ym][idx]
+                    if syn.get("title_zh"):
+                        ev["title"] = normalize_terminology(syn["title_zh"].strip(), self.terminology_map)
+                    pts = [
+                        normalize_terminology(str(p).strip(), self.terminology_map)
+                        for p in (syn.get("summary_points_zh") or [])
+                        if str(p).strip()
+                    ][:3]
+                    if pts:
+                        ev["summary_points"] = pts
+                        ev["summary"] = "；".join(pts)
+                    if syn.get("strategic_significance"):
+                        ev["strategic_significance"] = normalize_terminology(
+                            syn["strategic_significance"].strip(), self.terminology_map
+                        )
+                    if syn.get("future_impact"):
+                        ev["future_impact"] = normalize_terminology(
+                            syn["future_impact"].strip(), self.terminology_map
+                        )
+                    if syn.get("cross_source_synthesis"):
+                        ev["cross_source_synthesis"] = normalize_terminology(
+                            syn["cross_source_synthesis"].strip(), self.terminology_map
+                        )
+                    if syn.get("importance"):
+                        ev["importance"] = max(int(ev.get("importance", 3)), min(5, int(syn["importance"])))
+                    if syn.get("info_density_score"):
+                        ev["info_density_score"] = max(
+                            int(ev.get("info_density_score", 75)), min(100, int(syn["info_density_score"]))
+                        )
+                    ev["synthesis_mode"] = "MULTI_SOURCE"
+                    ev["synthesized_by_model"] = self.settings.gemini_model_deep
+                    ev.pop("needs_multisource_resynthesis", None)
+                    ev["markdown_path"] = self.archive.write_event_markdown(ev)
+                    month_records[ym][idx] = ev
+                    resynthesized_count += 1
+                    modified_months.add(ym)
+                    # Incremental atomic flush so completed deep cards are never lost
+                    atomic_write_jsonl(self.archive.events_jsonl_path(ym), month_records[ym])
+
+        for ym in modified_months:
+            atomic_write_jsonl(self.archive.events_jsonl_path(ym), month_records[ym])
+
+        active_payload = self.archive.rebuild_active_feed()
+        registry = self.archive.load_sources_registry()
+        return {
+            "cross_links_added": links_added,
+            "resynthesized_events": resynthesized_count,
+            "total_active_30d": active_payload["total"],
+            "total_sources": registry.get("total_sources", 0),
+            "multi_cited_sources_count": registry.get("multi_cited_sources_count", 0),
+            "pdf_sources_count": registry.get("pdf_sources_count", 0),
+        }
+
+    def _process_candidate(
+        self,
+        *,
+        title: str,
+        url: str,
+        snippet: str,
+        source_name: str,
+        published_at: str | None,
+        hint_bu: str,
+        dimensions: list[dict[str, Any]],
+        dedup_seen_hashes: set[str],
+        raw_content_hint: str = "",
+        watchlist_item: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        if not url or not url.startswith(("http://", "https://")):
+            return None
+        blocked = self.quality_policy.get("blocked_domains") or []
+        if _is_low_value_page(url, title, blocked_domains=blocked):
+            return None
+        u_hash = url_hash(url)
+        if u_hash in dedup_seen_hashes:
+            return None
+
+        doc = fetch_article_document(url, fallback_text=snippet, raw_content_hint=raw_content_hint)
+        full_text = doc["text"]
+        if len(full_text) < 40:
+            full_text = f"{title}\n\n{snippet}".strip()
+
+        # Pre-LLM information density & source authority gate
+        quality = evaluate_source_quality(
+            url=url,
+            title=title,
+            text=full_text,
+            source_name=source_name,
+            quality_policy=self.quality_policy,
+            is_watchlist_hit=bool(watchlist_item),
+        )
+        if doc["content_type"] == "pdf" and quality["authority_tier"] in ("TIER1", "TIER1_5"):
+            quality["density_score"] = min(100, quality["density_score"] + 12)
+            quality["passed"] = True
+        if not quality["passed"]:
+            logger.info("Filtered low-density source (%s, score=%d): %s", quality["reason"], quality["density_score"], url)
+            dedup_seen_hashes.add(u_hash)
+            return None
+
+        structured = self._extract_structured_event(
+            raw_title=title,
+            raw_text=full_text,
+            source_name=source_name,
+            original_url=url,
+            published_at_hint=published_at,
+            hint_bu=hint_bu,
+            dimensions=dimensions,
+            watchlist_item=watchlist_item,
+        )
+        if not structured:
+            dedup_seen_hashes.add(u_hash)
+            return None
+
+        structured["info_density_score"] = quality["density_score"]
+        structured["content_type"] = doc["content_type"]
+        structured["page_count"] = doc["page_count"]
+        snap_path = self.archive.write_snapshot(
+            full_text,
+            source_name=source_name,
+            original_url=url,
+            published_date=structured["published_date"],
+            title=structured["title"],
+        )
+        structured["snapshot_path"] = snap_path
+
+        embed_input = f"{structured['title']}\n{structured['summary']}\n{structured.get('strategic_significance', '')}\n{structured['evidence_quote']}"
+        embedding = self.llm.embed_text(embed_input)
+
+        res = self.archive.ingest_event(structured, embedding, raw_content=full_text)
+        dedup_seen_hashes.add(u_hash)
+        return res
+
+    def _fetch_rss_candidates(
+        self,
+        bu_code: str,
+        bu_cfg: dict[str, Any],
+        cutoff_dt: datetime,
+        *,
+        max_per_feed: int = 5,
+    ) -> list[SearchResult]:
+        candidates: list[SearchResult] = []
+        keywords = bu_cfg.get("keywords") or []
+        executives = bu_cfg.get("executives") or []
+
+        with httpx.Client(
+            timeout=httpx.Timeout(15.0, connect=8.0),
+            follow_redirects=True,
+            headers={"User-Agent": "OrangeIntelHub/1.0 (+local-collector)"},
+        ) as client:
+            for feed_url in bu_cfg.get("rss_seeds") or []:
+                is_gnews = "news.google.com/rss" in feed_url
+                try:
+                    resp = client.get(feed_url)
+                    if resp.status_code != 200:
+                        logger.warning("RSS %s returned status %d", feed_url, resp.status_code)
+                        continue
+                    parsed = feedparser.parse(resp.content)
+                    feed_title = (parsed.feed.get("title") or urlparse(feed_url).netloc).strip()
+                    taken = 0
+                    for entry in parsed.entries[:20]:
+                        link = (entry.get("link") or "").strip()
+                        title = (entry.get("title") or "").strip()
+                        summary_html = (entry.get("summary") or entry.get("description") or "").strip()
+                        summary_clean = re.sub(r"<[^>]+>", " ", summary_html)
+                        summary_clean = re.sub(r"\s+", " ", summary_clean).strip()
+
+                        if not link or not title:
+                            continue
+
+                        # Extract real publisher name from Google News <source> tag
+                        source_name = feed_title
+                        if is_gnews:
+                            src_obj = entry.get("source")
+                            if isinstance(src_obj, dict) and src_obj.get("title"):
+                                source_name = str(src_obj["title"]).strip()
+                            elif " - " in title:
+                                parts = title.rsplit(" - ", 1)
+                                title, source_name = parts[0].strip(), parts[1].strip()
+
+                        pub_iso: str | None = None
+                        tm = entry.get("published_parsed") or entry.get("updated_parsed")
+                        if tm:
+                            pub_dt = datetime.fromtimestamp(calendar.timegm(tm), tz=timezone.utc)
+                            if pub_dt < cutoff_dt:
+                                continue
+                            pub_iso = pub_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+                        if not _is_orange_keyword_hit(f"{title} {summary_clean}", keywords, executives):
+                            continue
+
+                        candidates.append(
+                            SearchResult(
+                                title=title,
+                                url=link,
+                                snippet=summary_clean[:1000],
+                                source_name=source_name,
+                                published_at=pub_iso,
+                                provider="google_news_rss" if is_gnews else "rss",
+                            )
+                        )
+                        taken += 1
+                        if taken >= max_per_feed:
+                            break
+                except Exception as exc:
+                    logger.warning("Failed fetching RSS %s for BU %s: %s", feed_url, bu_code, exc)
+        return candidates
+
+    def _run_followup_fanout(
+        self,
+        seed_events: list[dict[str, Any]],
+        *,
+        lookback_days: int,
+        dimensions: list[dict[str, Any]],
+        dedup_seen_hashes: set[str],
+        inserted_events: list[dict[str, Any]],
+        merged_events: list[dict[str, Any]],
+        bu_breakdown: dict[str, int],
+        errors: list[str],
+    ) -> int:
+        """Round-2 Agentic Follow-up Fan-out: cross-verify & enrich high-priority Round-1 discoveries."""
+        if not seed_events or not self.llm.has_gemini_key:
+            return 0
+        seeds_summary = "\n".join(
+            f"- [{ev['primary_bu']}][★{ev.get('importance', 3)}] {ev['title']} ({ev.get('title_original', '')})"
+            for ev in seed_events[:3]
+        )
+        try:
+            plan = self.llm.generate_json(
+                (
+                    "以下是本轮 Orange Group 情报采集中发现的高优先度或重点热点线索：\n"
+                    f"{seeds_summary}\n\n"
+                    "请生成 2 条精准的跨语种/一手官方交叉验证跟进检索词（用于补充官方新闻稿、爱立信/爱沙尼亚/监管方回应或第二家权威媒体印证）。"
+                    "每条 query 简洁聚焦（6-10个词以内），避免复杂布尔堆砌。"
+                ),
+                response_schema=FollowupQueriesSchema,
+                deep=False,
+                temperature=0.2,
+            )
+            followup_queries = (plan.get("queries") or [])[:2]
+        except Exception as exc:
+            logger.warning("Round-2 follow-up query planning skipped: %s", exc)
+            return 0
+
+        followup_hits = 0
+        for fq in followup_queries:
+            q_text = (fq.get("query") or "").strip()
+            lang = (fq.get("language") or "en").strip().lower()
+            bu_hint = (fq.get("primary_bu") or "GROUP").strip().upper()
+            if not q_text:
+                continue
+            try:
+                sr_list = self.llm.web_search(
+                    q_text,
+                    max_results=3,
+                    days=lookback_days,
+                    language=lang,
+                    ensemble=True,
+                    include_raw_content=True,
+                )
+                for sr in sr_list:
+                    try:
+                        res = self._process_candidate(
+                            title=sr.title,
+                            url=sr.url,
+                            snippet=sr.snippet,
+                            source_name=sr.source_name,
+                            published_at=sr.published_at,
+                            hint_bu=bu_hint if bu_hint in VALID_BUS else "GROUP",
+                            dimensions=dimensions,
+                            dedup_seen_hashes=dedup_seen_hashes,
+                            raw_content_hint=sr.raw_content,
+                            watchlist_item=None,
+                        )
+                        if not res:
+                            continue
+                        if res["action"] == "inserted":
+                            ev = res["event"]
+                            inserted_events.append(ev)
+                            bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
+                            followup_hits += 1
+                        elif res["action"] == "merged":
+                            merged_events.append(res["event"])
+                            followup_hits += 1
+                    except Exception as exc:
+                        errors.append(f"Follow-up candidate error ({sr.url}): {exc}")
+            except Exception as exc:
+                errors.append(f"Follow-up search failed ({q_text}): {exc}")
+        return followup_hits
+
+    def run_daily(
+        self,
+        *,
+        bu_filter: str = "ALL",
+        max_watchlist_results: int = 4,
+        max_search_per_query: int = 3,
+        max_candidates_per_bu: int = 8,
+        enable_followup: bool = True,
+        skip_rss: bool = False,
+        skip_search: bool = False,
+        reference_date: date | None = None,
+    ) -> dict[str, Any]:
+        """Execute full daily / incremental intelligence collection under single-thread lock."""
+        with _COLLECTOR_LOCK:
+            ref_date = reference_date or today_utc()
+            now_dt = utc_now()
+            state = load_state(self.settings)
+            window_hours = compute_lookback_hours(state, now=now_dt, max_hours=72)
+            lookback_days = max(1, math.ceil(window_hours / 24.0))
+            cutoff_dt = now_dt - timedelta(hours=window_hours)
+
+            dimensions = load_dimensions(self.settings)
+            watchlist = load_watchlist(self.settings)
+            dedup_index = self.archive.load_url_dedup_index()
+            seen_hashes: set[str] = set(dedup_index.keys())
+
+            target_bu = bu_filter.upper() if bu_filter else "ALL"
+            all_bus = list((self.taxonomy.get("business_units") or {}).keys())
+            selected_bus = all_bus if target_bu == "ALL" else [b for b in all_bus if b == target_bu]
+
+            inserted_events: list[dict[str, Any]] = []
+            merged_events: list[dict[str, Any]] = []
+            bu_breakdown: dict[str, int] = {b: 0 for b in all_bus}
+            errors: list[str] = []
+
+            # ---------------------------------------------------------------
+            # STEP 1: Watchlist-first targeted ensemble search (status != ARCHIVED)
+            # ---------------------------------------------------------------
+            hits_by_watchlist: dict[str, list[str]] = {}
+            checked_watchlist_ids: set[str] = set()
+
+            for wl in watchlist:
+                if str(wl.get("status", "")).upper() == "ARCHIVED":
+                    continue
+                if target_bu != "ALL" and wl.get("primary_bu") != target_bu:
+                    continue
+                wid = wl["id"]
+                checked_watchlist_ids.add(wid)
+                kws = wl.get("keywords") or [wl.get("title", "")]
+                # Focused atomic query (avoid bloated OR chains)
+                primary_query = " ".join(kws[:2]) if len(kws) >= 2 else kws[0]
+                if "orange" not in primary_query.lower():
+                    primary_query = f"Orange {primary_query}"
+                wl_lang = "fr" if wl.get("primary_bu") == "FRANCE" else ("es" if "españa" in wl.get("title", "").lower() else "en")
+
+                if skip_search:
+                    continue
+                try:
+                    results = self.llm.web_search(
+                        primary_query,
+                        max_results=max_watchlist_results,
+                        days=max(7, lookback_days),
+                        language=wl_lang,
+                        ensemble=True,
+                        include_raw_content=True,
+                    )
+                    for sr in results:
+                        try:
+                            res = self._process_candidate(
+                                title=sr.title,
+                                url=sr.url,
+                                snippet=sr.snippet,
+                                source_name=sr.source_name,
+                                published_at=sr.published_at,
+                                hint_bu=wl.get("primary_bu", "GROUP"),
+                                dimensions=dimensions,
+                                dedup_seen_hashes=seen_hashes,
+                                raw_content_hint=sr.raw_content,
+                                watchlist_item=wl,
+                            )
+                            if not res:
+                                continue
+                            if res["action"] == "inserted":
+                                ev = res["event"]
+                                inserted_events.append(ev)
+                                bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
+                                hits_by_watchlist.setdefault(wid, []).append(ev["event_id"])
+                            elif res["action"] == "merged":
+                                ev = res["event"]
+                                merged_events.append(ev)
+                                hits_by_watchlist.setdefault(wid, []).append(ev["event_id"])
+                        except Exception as exc:
+                            msg = f"Watchlist {wid} candidate error ({sr.url}): {exc}"
+                            logger.warning(msg)
+                            errors.append(msg)
+                except Exception as exc:
+                    msg = f"Watchlist {wid} search failed: {exc}"
+                    logger.warning(msg)
+                    errors.append(msg)
+
+            # Update Watchlist state machine atomically (NEVER auto-archive)
+            updated_watchlist, watchlist_hits, expired_ids = update_watchlist_after_check(
+                watchlist,
+                hits_by_watchlist,
+                checked_ids=checked_watchlist_ids,
+                reference_date=ref_date,
+                expire_days=self.settings.watchlist_expire_days,
+            )
+            save_watchlist(self.settings, updated_watchlist)
+
+            # ---------------------------------------------------------------
+            # STEP 2: 5-BU Multilingual Atomic Search (Tavily+Brave) + RSS Fusion
+            # ---------------------------------------------------------------
+            for bu_code in selected_bus:
+                bu_cfg = self.taxonomy["business_units"][bu_code]
+                candidates: list[SearchResult] = []
+
+                # 2a. Atomic localized search queries via Tavily+Brave ensemble (highest signal + raw_content)
+                if not skip_search:
+                    atomic_queries = bu_cfg.get("search_queries") or []
+                    if not atomic_queries:
+                        kws = bu_cfg.get("keywords") or []
+                        langs = bu_cfg.get("languages") or ["en"]
+                        atomic_queries = [{"q": f"{kw} Orange", "lang": langs[0]} for kw in kws[:2]]
+
+                    for q_item in atomic_queries:
+                        q_str = q_item["q"] if isinstance(q_item, dict) else str(q_item)
+                        lang = q_item.get("lang", "en") if isinstance(q_item, dict) else "en"
+                        try:
+                            sr_list = self.llm.web_search(
+                                q_str,
+                                max_results=max_search_per_query,
+                                days=max(7, lookback_days),
+                                language=lang,
+                                ensemble=True,
+                                include_raw_content=True,
+                            )
+                            candidates.extend(sr_list)
+                        except Exception as exc:
+                            msg = f"BU {bu_code} search failed ({lang}): {exc}"
+                            logger.warning(msg)
+                            errors.append(msg)
+
+                # 2b. Industry RSS + Multilingual Google News RSS seeds
+                if not skip_rss:
+                    candidates.extend(self._fetch_rss_candidates(bu_code, bu_cfg, cutoff_dt, max_per_feed=3))
+
+                # Pre-deduplicate candidates for this BU and prioritize rich/official sources
+                bu_unique: list[SearchResult] = []
+                bu_local_hashes: set[str] = set()
+                for sr in candidates:
+                    if not sr.url or _is_low_value_page(sr.url, sr.title):
+                        continue
+                    uh = url_hash(sr.url)
+                    if uh in seen_hashes or uh in bu_local_hashes:
+                        continue
+                    bu_local_hashes.add(uh)
+                    bu_unique.append(sr)
+
+                # Prioritize: Tavily/Brave with raw_content or official domains before Google News redirect links
+                def _cand_priority(sr: SearchResult) -> tuple[int, int, int]:
+                    is_official = 1 if infer_source_channel(sr.url, sr.source_name) == "OFFICIAL" else 0
+                    has_raw = 1 if len(sr.raw_content) >= 200 else 0
+                    not_gnews = 0 if "news.google.com" in sr.url else 1
+                    return (is_official, has_raw, not_gnews)
+
+                bu_unique.sort(key=_cand_priority, reverse=True)
+
+                processed_bu = 0
+                for sr in bu_unique:
+                    if processed_bu >= max_candidates_per_bu:
+                        break
+                    try:
+                        res = self._process_candidate(
+                            title=sr.title,
+                            url=sr.url,
+                            snippet=sr.snippet,
+                            source_name=sr.source_name,
+                            published_at=sr.published_at,
+                            hint_bu=bu_code,
+                            dimensions=dimensions,
+                            dedup_seen_hashes=seen_hashes,
+                            raw_content_hint=sr.raw_content,
+                            watchlist_item=None,
+                        )
+                        processed_bu += 1
+                        if not res:
+                            continue
+                        if res["action"] == "inserted":
+                            ev = res["event"]
+                            inserted_events.append(ev)
+                            bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
+                        elif res["action"] == "merged":
+                            merged_events.append(res["event"])
+                    except Exception as exc:
+                        msg = f"BU {bu_code} candidate error ({sr.url}): {exc}"
+                        logger.warning(msg)
+                        errors.append(msg)
+
+            # ---------------------------------------------------------------
+            # STEP 2.5: Round-2 Agentic Follow-up Fan-out for High-Priority Leads
+            # ---------------------------------------------------------------
+            followup_hits = 0
+            if enable_followup and not skip_search:
+                high_priority_seeds = sorted(
+                    [e for e in inserted_events if int(e.get("importance", 0)) >= 4 or e.get("watchlist_id")],
+                    key=lambda e: (int(e.get("importance", 0)), bool(e.get("watchlist_id"))),
+                    reverse=True,
+                )
+                if high_priority_seeds:
+                    followup_hits = self._run_followup_fanout(
+                        high_priority_seeds,
+                        lookback_days=max(7, lookback_days),
+                        dimensions=dimensions,
+                        dedup_seen_hashes=seen_hashes,
+                        inserted_events=inserted_events,
+                        merged_events=merged_events,
+                        bu_breakdown=bu_breakdown,
+                        errors=errors,
+                    )
+
+            # ---------------------------------------------------------------
+            # STEP 3: Batch Chinese localization + strategic enrichment + M:N multi-source synthesis
+            # ---------------------------------------------------------------
+            self.localize_archive_to_chinese(months=2, batch_size=8)
+            if self.llm.has_gemini_key:
+                self.audit_and_enrich_archive(months=2, batch_size=6)
+                self.cross_link_and_resynthesize(months=2)
+            active_payload = self.archive.rebuild_active_feed(reference_date=ref_date)
+
+            new_state = {
+                "last_run_at": utc_now_iso(),
+                "last_mode": "daily",
+                "last_bu_filter": target_bu,
+                "last_search_provider": getattr(self.llm, "search_provider_name", "unknown"),
+                "last_window_hours": window_hours,
+                "last_new_events_count": len(inserted_events),
+                "last_merged_events_count": len(merged_events),
+                "last_followup_hits_count": followup_hits,
+                "last_bu_breakdown": bu_breakdown,
+                "last_watchlist_hits": watchlist_hits,
+                "last_expired_watchlist_ids": expired_ids,
+                "total_active_30d": active_payload["total"],
+                "active_14d_count": active_payload["active_count"],
+                "cooling_30d_count": active_payload["cooling_count"],
+                "last_errors": errors[:20],
+            }
+            save_state(self.settings, new_state)
+
+            return {
+                "status": "ok",
+                "search_provider": new_state["last_search_provider"],
+                "window_hours": window_hours,
+                "new_events_count": len(inserted_events),
+                "merged_events_count": len(merged_events),
+                "followup_hits_count": followup_hits,
+                "bu_breakdown": bu_breakdown,
+                "watchlist_hits": watchlist_hits,
+                "expired_watchlist_ids": expired_ids,
+                "total_active_30d": active_payload["total"],
+                "errors": errors,
+                "state": new_state,
+            }
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    parser = argparse.ArgumentParser(description="Orange Group Global Intelligence Collector")
+    parser.add_argument("--mode", choices=["daily"], default="daily", help="Collection mode")
+    parser.add_argument("--bu", default="ALL", help="Business unit filter: ALL, GROUP, FRANCE, EUROPE, OMEA, OB")
+    parser.add_argument("--skip-rss", action="store_true", help="Skip RSS feed fetching")
+    parser.add_argument("--skip-search", action="store_true", help="Skip live web search")
+    parser.add_argument("--no-followup", action="store_true", help="Skip Round-2 follow-up fan-out")
+    parser.add_argument("--localize-only", action="store_true", help="Only batch-translate non-Chinese archive events to Chinese")
+    parser.add_argument("--audit-enrich", action="store_true", help="Prune low-density archive noise and enrich strategic significance & future impact")
+    parser.add_argument("--resynthesize", action="store_true", help="Cross-link M:N high-density sources and run multi-source synthesis")
+    parser.add_argument("--force-resynthesize", action="store_true", help="Force re-synthesis of all multi-source cards using deep model")
+    args = parser.parse_args(argv)
+
+    collector = IntelCollector()
+    if args.localize_only:
+        loc = collector.localize_archive_to_chinese(months=3, batch_size=8)
+        print(f"[collector] Localization done: translated={loc.get('translated_count', 0)}")
+        return 0
+    if args.audit_enrich:
+        ae = collector.audit_and_enrich_archive(months=3, batch_size=6)
+        print(
+            f"[collector] Audit & Enrich done: pruned={ae['pruned_count']}, "
+            f"enriched={ae['enriched_count']}, remaining_active_30d={ae['remaining_active_30d']}"
+        )
+        return 0
+    if args.resynthesize:
+        rs = collector.cross_link_and_resynthesize(months=3, force=args.force_resynthesize)
+        print(
+            f"[collector] Resynthesize done: cross_links={rs['cross_links_added']}, "
+            f"resynthesized={rs['resynthesized_events']}, multi_cited_sources={rs['multi_cited_sources_count']}"
+        )
+        return 0
+    result = collector.run_daily(
+        bu_filter=args.bu,
+        skip_rss=args.skip_rss,
+        skip_search=args.skip_search,
+        enable_followup=not args.no_followup,
+    )
+    print(
+        f"[collector] Done ({result['search_provider']}): +{result['new_events_count']} new, "
+        f"{result['merged_events_count']} merged, followup={result['followup_hits_count']}, "
+        f"watchlist_hits={len(result['watchlist_hits'])}, "
+        f"expired_pending={len(result['expired_watchlist_ids'])}, "
+        f"active_30d={result['total_active_30d']}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

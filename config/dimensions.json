@@ -1,0 +1,85 @@
+[
+  {
+    "code": "LEADERSHIP",
+    "label": "领导公开讲话与观点",
+    "description": "集团及各区域 CEO、董事长、CFO 等核心高管的公开演讲、财报电话会 Q&A、权威媒体专访与官方社交平台战略发声。",
+    "keywords": [
+      "CEO speech",
+      "interview",
+      "earnings call",
+      "guidance",
+      "keynote",
+      "专访",
+      "公开讲话"
+    ],
+    "is_custom": false
+  },
+  {
+    "code": "SERVICE_POLICY",
+    "label": "服务政策与SLA调整",
+    "description": "面向 B2C/B2B 用户的资费套餐重构、SLA 服务等级变更、退网迁移政策（如铜缆/2G关停）、Orange Money/Max it 业务规则与客服权益调整。",
+    "keywords": [
+      "tariff",
+      "SLA",
+      "copper switch-off",
+      "2G shutdown",
+      "Orange Money",
+      "资费",
+      "退网",
+      "服务政策"
+    ],
+    "is_custom": false
+  },
+  {
+    "code": "STRATEGY_TECH",
+    "label": "战略调整与技术演进",
+    "description": "中长期战略发布、并购剥离与资本开支导向，以及 5G SA、Open RAN、全光网络、卫星直连、主权云、AI-Native 网络与数据中心等关键技术选型。",
+    "keywords": [
+      "M&A",
+      "CapEx",
+      "Open RAN",
+      "5G SA",
+      "sovereign cloud",
+      "AI-Native",
+      "LEO satellite",
+      "技术选型"
+    ],
+    "is_custom": false
+  },
+  {
+    "code": "ECOSYSTEM_VENDOR",
+    "label": "供应商与生态协作",
+    "description": "与设备商（华为、爱立信、诺基亚、思科等）、云/AI 厂商（AWS、Microsoft、Google Cloud、Mistral AI）、卫星与集成伙伴的签约、招投标及生态合作变化。",
+    "keywords": [
+      "partnership",
+      "contract",
+      "tender",
+      "RFP",
+      "Ericsson",
+      "Nokia",
+      "Huawei",
+      "AWS",
+      "Mistral",
+      "Telesat"
+    ],
+    "is_custom": false
+  },
+  {
+    "code": "INDUSTRY_POLICY",
+    "label": "同行共创与产业竞争",
+    "description": "欧洲及区域运营商联盟共创（如 Open Gateway API、卫星频谱联合竞标）、ARCEP/欧盟委员会/各国 NRA 监管裁决，以及竞品动向引发的竞争格局重构。",
+    "keywords": [
+      "ARCEP",
+      "European Commission",
+      "DNA",
+      "regulator",
+      "consortium",
+      "Vodafone",
+      "SFR",
+      "Free",
+      "MTN",
+      "监管"
+    ],
+    "is_custom": false
+  }
+]

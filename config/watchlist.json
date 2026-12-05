@@ -1,0 +1,87 @@
+[
+  {
+    "id": "wl_ob_sovereign_cloud",
+    "title": "OB 欧洲主权云与 Live Intelligence 企业落地进展",
+    "primary_bu": "OB",
+    "keywords": [
+      "Orange Business sovereign cloud",
+      "Live Intelligence",
+      "Bleu cloud",
+      "Mistral AI Orange"
+    ],
+    "created_date": "2026-11-28",
+    "last_updated_date": "2026-12-04",
+    "observation_due_date": "2026-12-11",
+    "extended_count": 0,
+    "status": "ACTIVE",
+    "linked_event_ids": [
+      "evt_20261204_e2e81324",
+      "evt_20261204_d9d9131a"
+    ],
+    "last_checked_at": "2026-12-05T08:05:23Z"
+  },
+  {
+    "id": "wl_omea_leo_backhaul",
+    "title": "OMEA 低轨卫星回传与农村太阳能站点扩张",
+    "primary_bu": "OMEA",
+    "keywords": [
+      "Orange OMEA satellite backhaul",
+      "Telesat Orange",
+      "Eutelsat Orange Africa",
+      "Orange solar base station"
+    ],
+    "created_date": "2026-11-25",
+    "last_updated_date": "2026-12-01",
+    "observation_due_date": "2026-12-08",
+    "extended_count": 0,
+    "status": "WATCHING",
+    "linked_event_ids": [],
+    "last_checked_at": "2026-12-05T08:05:23Z"
+  },
+  {
+    "id": "wl_france_copper_2g",
+    "title": "Orange France 铜缆退网与 2G 关停 ARCEP 节点",
+    "primary_bu": "FRANCE",
+    "keywords": [
+      "Orange fermeture réseau cuivre",
+      "Orange extinction 2G",
+      "ARCEP cuivre 2026"
+    ],
+    "created_date": "2026-11-20",
+    "last_updated_date": "2026-12-05",
+    "observation_due_date": "2026-12-12",
+    "extended_count": 0,
+    "status": "ACTIVE",
+    "linked_event_ids": [
+      "evt_20261202_426cfc50",
+      "evt_20261202_ea0e088e",
+      "evt_20261204_309470c9",
+      "evt_20261204_52931427",
+      "evt_20261127_83c859f4",
+      "evt_20261203_0f5a3957"
+    ],
+    "last_checked_at": "2026-12-05T08:05:23Z"
+  },
+  {
+    "id": "wl_spain_consolidation",
+    "title": "Orange España（原 MasOrange）全资整合与协同效应",
+    "primary_bu": "EUROPE",
+    "keywords": [
+      "Orange España integration",
+      "MasOrange buyout",
+      "Meinrad Spenger synergies"
+    ],
+    "created_date": "2026-11-15",
+    "last_updated_date": "2026-12-05",
+    "observation_due_date": "2026-12-12",
+    "extended_count": 1,
+    "status": "ACTIVE",
+    "linked_event_ids": [
+      "evt_20261203_14663d16",
+      "evt_20261203_af645a63",
+      "evt_20261204_1d5db3f1",
+      "evt_20261205_f511a64c"
+    ],
+    "last_checked_at": "2026-12-05T08:05:23Z"
+  }
+]

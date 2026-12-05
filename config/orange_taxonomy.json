@@ -1,0 +1,290 @@
+{
+  "strategy_cycle": "Trust the Future (2026-2028)",
+  "terminology_map": {
+    "MasOrange": "Orange España",
+    "MASORANGE": "Orange España",
+    "OBS": "Orange Business",
+    "Orange Business Services": "Orange Business",
+    "Orange MEA": "OMEA",
+    "Orange Middle East and Africa": "OMEA"
+  },
+  "quality_policy": {
+    "min_density_score": 45,
+    "tier1_authority_domains": [
+      "orange.com",
+      "newsroom.orange.com",
+      "orange-business.com",
+      "orangecyberdefense.com",
+      "totem-towers.com",
+      "arcep.fr",
+      "anfr.fr",
+      "ec.europa.eu",
+      "reuters.com",
+      "bloomberg.com",
+      "ft.com",
+      "lesechos.fr",
+      "lefigaro.fr",
+      "latribune.fr",
+      "lightreading.com",
+      "mobileworldlive.com",
+      "telecomtv.com",
+      "capacitymedia.com",
+      "capacityglobal.com",
+      "totaltele.com",
+      "telcotitans.com",
+      "fierce-network.com",
+      "euractiv.com",
+      "developingtelecoms.com",
+      "agenceecofin.com",
+      "jeuneafrique.com",
+      "cincodias.elpais.com",
+      "expansion.com",
+      "eleconomista.es",
+      "telko.in",
+      "isg-one.com",
+      "omdia.tech.informa.com"
+    ],
+    "blocked_domains": [
+      "sosh.fr",
+      "boutique.orange.fr",
+      "assistance.orange.fr",
+      "reseaux.orange.fr",
+      "communaute.orange.fr",
+      "shop.orange.fr",
+      "tavily.com",
+      "simplywall.st",
+      "tipranks.com",
+      "stockinvest.us",
+      "walletinvestor.com",
+      "dealabs.com",
+      "groupon.fr",
+      "reddit.com",
+      "quora.com",
+      "facebook.com",
+      "instagram.com",
+      "tiktok.com",
+      "pinterest.com"
+    ]
+  },
+  "business_units": {
+    "GROUP": {
+      "label": "集团整体",
+      "executives": [
+        "Christel Heydemann",
+        "Frédéric Sanchez",
+        "Laurent Martinez",
+        "Nicolas Guérin"
+      ],
+      "keywords": [
+        "Trust the Future",
+        "Orange Group CapEx",
+        "TOTEM tower",
+        "European telecom consolidation",
+        "subsea cable Orange"
+      ],
+      "languages": [
+        "en",
+        "fr"
+      ],
+      "rss_seeds": [
+        "https://news.google.com/rss/search?q=(site:newsroom.orange.com+OR+site:orange.com/en/press-release)+when:14d&hl=en-US&gl=US&ceid=US:en",
+        "https://news.google.com/rss/search?q=%22Orange%22+(%22Christel+Heydemann%22+OR+%22Trust+the+Future%22+OR+%22CapEx%22+OR+%22consolidation%22+OR+%22subsea+cable%22)+when:14d&hl=en-US&gl=US&ceid=US:en",
+        "https://news.google.com/rss/search?q=%22Orange%22+(%22Christel+Heydemann%22+OR+%22strat%C3%A9gie%22+OR+%22r%C3%A9sultats%22+OR+%22TOTEM%22)+-forfait+-promo+when:14d&hl=fr&gl=FR&ceid=FR:fr"
+      ],
+      "search_queries": [
+        {
+          "q": "\"Orange Group\" \"Christel Heydemann\" strategy CapEx earnings guidance consolidation",
+          "lang": "en"
+        },
+        {
+          "q": "site:newsroom.orange.com OR site:orange.com \"press release\" strategy partnership investment",
+          "lang": "en"
+        },
+        {
+          "q": "\"Orange\" TOTEM tower OR \"subsea cable\" consortium infrastructure investment",
+          "lang": "en"
+        },
+        {
+          "q": "site:orange.com filetype:pdf results OR strategy OR \"Trust the Future\"",
+          "lang": "en"
+        }
+      ]
+    },
+    "FRANCE": {
+      "label": "法国",
+      "executives": [
+        "Jérôme Hénique"
+      ],
+      "keywords": [
+        "Orange France",
+        "réseau cuivre fermeture",
+        "extinction 2G Orange",
+        "ARCEP Orange",
+        "Sosh FTTH",
+        "Alpes 2030 Orange"
+      ],
+      "languages": [
+        "fr"
+      ],
+      "rss_seeds": [
+        "https://alloforfait.fr/feed",
+        "https://news.google.com/rss/search?q=%22Orange+France%22+(%22r%C3%A9seau+cuivre%22+OR+%22extinction+2G%22+OR+ARCEP+OR+%22J%C3%A9r%C3%B4me+H%C3%A9nique%22+OR+FTTH)+-promo+-%22bon+plan%22+when:14d&hl=fr&gl=FR&ceid=FR:fr"
+      ],
+      "search_queries": [
+        {
+          "q": "\"Orange France\" \"fermeture réseau cuivre\" OR \"extinction 2G\" ARCEP calendrier impact",
+          "lang": "fr"
+        },
+        {
+          "q": "\"Orange France\" \"Jérôme Hénique\" stratégie fibre 5G SA concurrence SFR Free Bouygues",
+          "lang": "fr"
+        },
+        {
+          "q": "site:arcep.fr filetype:pdf Orange cuivre OR 2G OR 3G OR fibre",
+          "lang": "fr"
+        }
+      ]
+    },
+    "EUROPE": {
+      "label": "欧洲",
+      "executives": [
+        "Mari-Noëlle Jégo-Laveissière",
+        "Meinrad Spenger",
+        "Liudmila Climoc"
+      ],
+      "keywords": [
+        "Orange España",
+        "Orange Polska",
+        "Orange Belgium",
+        "Orange Romania",
+        "EU Digital Networks Act",
+        "European satellite spectrum consortium"
+      ],
+      "languages": [
+        "en",
+        "es",
+        "pl",
+        "fr"
+      ],
+      "rss_seeds": [
+        "https://www.euractiv.com/sections/digital/feed/",
+        "https://news.google.com/rss/search?q=(MasOrange+OR+%22Orange+Espa%C3%B1a%22)+(sinergias+OR+5G+OR+fibra+OR+%22Meinrad+Spenger%22+OR+CNMC+OR+inversi%C3%B3n)+-tarifa+-oferta+when:14d&hl=es&gl=ES&ceid=ES:es",
+        "https://news.google.com/rss/search?q=(%22Orange+Polska%22+OR+%22Orange+Belgium%22+OR+%22Orange+Romania%22)+(strategy+OR+5G+OR+CapEx+OR+M%26A+OR+spectrum)+when:14d&hl=en-US&gl=US&ceid=US:en"
+      ],
+      "search_queries": [
+        {
+          "q": "\"MasOrange\" OR \"Orange España\" \"Meinrad Spenger\" synergies integration fiberCo 5G SA",
+          "lang": "es"
+        },
+        {
+          "q": "\"Orange Polska\" OR \"Orange Belgium\" OR \"Orange Romania\" 5G SA infrastructure spectrum strategy",
+          "lang": "en"
+        },
+        {
+          "q": "\"Orange\" \"EU Digital Networks Act\" OR \"European satellite\" consortium spectrum regulation",
+          "lang": "en"
+        }
+      ]
+    },
+    "OMEA": {
+      "label": "中东与非洲 (OMEA)",
+      "executives": [
+        "Yasser Shaker"
+      ],
+      "keywords": [
+        "Orange OMEA",
+        "Orange Money",
+        "Max it Orange",
+        "Sonatel",
+        "Orange Maroc",
+        "Orange Egypt",
+        "Orange Cote d'Ivoire",
+        "LEO satellite backhaul Africa"
+      ],
+      "languages": [
+        "fr",
+        "en",
+        "ar"
+      ],
+      "rss_seeds": [
+        "https://developingtelecoms.com/index.php?format=feed&type=rss",
+        "https://news.google.com/rss/search?q=(%22Orange+Afrique%22+OR+%22Orange+Money%22+OR+Sonatel+OR+%22Orange+Maroc%22)+(investissement+OR+5G+OR+satellite+OR+fintech+OR+strat%C3%A9gie)+when:14d&hl=fr&gl=MA&ceid=MA:fr",
+        "https://news.google.com/rss/search?q=(%22Orange+Egypt%22+OR+%22Orange+MEA%22+OR+%22Yasser+Shaker%22+OR+%22Max+it+Orange%22)+(growth+OR+5G+OR+satellite+OR+data+center)+when:14d&hl=en-US&gl=US&ceid=US:en"
+      ],
+      "search_queries": [
+        {
+          "q": "\"Orange Money\" OR \"Max it\" OR Sonatel fintech growth revenue Africa strategy",
+          "lang": "fr"
+        },
+        {
+          "q": "\"Orange Middle East and Africa\" OR \"Yasser Shaker\" OR \"Orange Egypt\" 5G satellite backhaul data center",
+          "lang": "en"
+        },
+        {
+          "q": "أورنج مصر OR أورنج المغرب استثمار 5G شبكات استراتيجية",
+          "lang": "ar"
+        }
+      ]
+    },
+    "OB": {
+      "label": "企业业务 (OB)",
+      "executives": [
+        "Aliette Mousnier-Lompré"
+      ],
+      "keywords": [
+        "Orange Business",
+        "Evolution Platform",
+        "Alternative WAN",
+        "Live Intelligence Orange",
+        "Orange Cyberdefense",
+        "sovereign cloud Orange"
+      ],
+      "languages": [
+        "en",
+        "fr"
+      ],
+      "rss_seeds": [
+        "https://www.lightreading.com/rss.xml",
+        "http://capacityglobal.com/feed/",
+        "https://news.google.com/rss/search?q=(%22Orange+Business%22+OR+%22Orange+Cyberdefense%22)+(sovereign+cloud+OR+%22Live+Intelligence%22+OR+%22Alternative+WAN%22+OR+contract+OR+AI)+when:14d&hl=en-US&gl=US&ceid=US:en",
+        "https://news.google.com/rss/search?q=%22Orange+Business%22+(%22cloud+souverain%22+OR+Bleu+OR+%22Live+Intelligence%22+OR+%22Aliette+Mousnier-Lompr%C3%A9%22)+when:14d&hl=fr&gl=FR&ceid=FR:fr"
+      ],
+      "search_queries": [
+        {
+          "q": "\"Orange Business\" \"sovereign cloud\" OR \"Bleu\" OR \"Live Intelligence\" enterprise AI strategy",
+          "lang": "en"
+        },
+        {
+          "q": "\"Orange Business\" \"Orange Cyberdefense\" OR \"Alternative WAN\" OR \"Evolution Platform\" contract partnership",
+          "lang": "en"
+        },
+        {
+          "q": "\"Orange Business\" \"Aliette Mousnier-Lompré\" transformation B2B cloud souverain Mistral",
+          "lang": "fr"
+        }
+      ]
+    }
+  },
+  "source_channels": {
+    "OFFICIAL": {
+      "label": "官方发布",
+      "tier": 1
+    },
+    "PARTNER": {
+      "label": "合作伙伴",
+      "tier": 1.5
+    },
+    "VENDOR": {
+      "label": "供应商通稿",
+      "tier": 1.5
+    },
+    "MAINSTREAM_MEDIA": {
+      "label": "主流媒体",
+      "tier": 2
+    },
+    "PRIVATE_LOCAL": {
+      "label": "本地私有信源",
+      "tier": 0
+    }
+  }
+}

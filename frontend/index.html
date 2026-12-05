@@ -1,0 +1,3435 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Orange Group 全球新闻情报指挥台 · Trust the Future</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-canvas: #F3F5F8;
+      --bg-card: #FFFFFF;
+      --bg-subtle: #F8FAFC;
+      --bg-dark: #0D1117;
+      --bg-dark-elev: #161C26;
+      --bg-dark-card: #1C2432;
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
+      --border-dark: rgba(255, 255, 255, 0.10);
+
+      --orange: #FF7900;
+      --orange-dark: #E06800;
+      --orange-soft: #FFF4EA;
+      --orange-border: #FFD4AD;
+
+      --text-primary: #0F172A;
+      --text-secondary: #475569;
+      --text-muted: #64748B;
+      --text-inverse: #F8FAFC;
+      --text-inverse-muted: #94A3B8;
+
+      --emerald: #059669;
+      --emerald-soft: #ECFDF5;
+      --amber: #D97706;
+      --amber-soft: #FFFBEB;
+      --crimson: #DC2626;
+      --crimson-soft: #FEF2F2;
+      --cobalt: #2563EB;
+      --cobalt-soft: #EFF6FF;
+      --violet: #6D28D9;
+      --violet-soft: #F5F3FF;
+
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.12);
+      --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.22);
+
+      --font-sans: "Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; }
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-size: 13.5px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      font-variant-numeric: tabular-nums;
+    }
+
+    button, input, select, textarea { font-family: inherit; font-size: inherit; }
+    a { color: var(--cobalt); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* ======================== TOP COMMAND BAR ======================== */
+    .command-header {
+      background: linear-gradient(135deg, #0B0F17 0%, #141B29 60%, #191E2A 100%);
+      color: var(--text-inverse);
+      border-bottom: 1px solid var(--border-dark);
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.24);
+    }
+
+    .command-top-row {
+      max-width: 1600px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand-cluster {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .orange-square {
+      width: 34px;
+      height: 34px;
+      background: var(--orange);
+      border-radius: 5px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: flex-start;
+      padding: 4px 5px;
+      font-weight: 800;
+      font-size: 10px;
+      letter-spacing: -0.02em;
+      color: #FFFFFF;
+      box-shadow: 0 0 18px rgba(255, 121, 0, 0.45);
+      flex-shrink: 0;
+    }
+
+    .brand-title-wrap h1 {
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .strategy-tag {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(255, 121, 0, 0.16);
+      color: #FFA34D;
+      border: 1px solid rgba(255, 121, 0, 0.35);
+      letter-spacing: 0.02em;
+    }
+
+    .brand-meta {
+      font-size: 11.5px;
+      color: var(--text-inverse-muted);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 2px;
+      flex-wrap: wrap;
+    }
+
+    .status-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #10B981;
+      margin-right: 4px;
+      box-shadow: 0 0 8px #10B981;
+    }
+
+    .command-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: var(--radius-sm);
+      font-weight: 600;
+      font-size: 12.5px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-orange { background: var(--orange); color: #FFFFFF; }
+    .btn-orange:hover:not(:disabled) { background: var(--orange-dark); box-shadow: 0 4px 14px rgba(255, 121, 0, 0.35); }
+    .btn-dark-ghost {
+      background: rgba(255, 255, 255, 0.07);
+      color: #E2E8F0;
+      border-color: rgba(255, 255, 255, 0.14);
+    }
+    .btn-dark-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.25); }
+    .btn-primary { background: var(--cobalt); color: #FFFFFF; }
+    .btn-primary:hover:not(:disabled) { background: #1D4ED8; }
+    .btn-outline { background: #FFFFFF; color: var(--text-primary); border-color: var(--border-strong); }
+    .btn-outline:hover:not(:disabled) { background: var(--bg-subtle); border-color: #94A3B8; }
+    .btn-emerald { background: var(--emerald); color: #FFFFFF; }
+    .btn-emerald:hover:not(:disabled) { background: #047857; }
+    .btn-danger { background: var(--crimson); color: #FFFFFF; }
+    .btn-danger:hover:not(:disabled) { background: #B91C1C; }
+    .btn-sm { padding: 4px 9px; font-size: 11.5px; }
+    .btn-xs { padding: 3px 7px; font-size: 11px; }
+
+    /* KPI Strip + Marquee */
+    .command-subbar {
+      max-width: 1600px;
+      margin: 0 auto;
+      padding: 0 24px 12px;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(170px, 1fr));
+      gap: 10px;
+    }
+
+    .kpi-card {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      border-radius: var(--radius-md);
+      padding: 9px 13px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .kpi-card:hover {
+      background: rgba(255, 255, 255, 0.09);
+      border-color: rgba(255, 121, 0, 0.45);
+      transform: translateY(-1px);
+    }
+
+    .kpi-card.active-kpi {
+      background: rgba(255, 121, 0, 0.14);
+      border-color: var(--orange);
+    }
+
+    .kpi-label { font-size: 11px; color: var(--text-inverse-muted); font-weight: 500; }
+    .kpi-value { font-size: 21px; font-weight: 800; color: #FFFFFF; line-height: 1.15; margin-top: 2px; }
+    .kpi-sub { font-size: 10.5px; color: #CBD5E1; margin-top: 2px; }
+    .kpi-pill {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #E2E8F0;
+    }
+
+    /* Alert Marquee */
+    .marquee-strip {
+      background: rgba(220, 38, 38, 0.12);
+      border-top: 1px solid rgba(220, 38, 38, 0.28);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      overflow: hidden;
+      height: 30px;
+      display: flex;
+      align-items: center;
+    }
+
+    .marquee-label {
+      background: #B91C1C;
+      color: #FFFFFF;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 0 12px;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      z-index: 2;
+    }
+
+    .marquee-track-wrap {
+      flex: 1;
+      overflow: hidden;
+      position: relative;
+      height: 100%;
+      display: flex;
+      align-items: center;
+    }
+
+    .marquee-track {
+      display: inline-flex;
+      align-items: center;
+      gap: 28px;
+      white-space: nowrap;
+      padding-left: 16px;
+      animation: marqueeScroll 38s linear infinite;
+    }
+
+    .marquee-track-wrap:hover .marquee-track { animation-play-state: paused; }
+
+    @keyframes marqueeScroll {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-50%); }
+    }
+
+    .marquee-item {
+      color: #FECACA;
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .marquee-item:hover { color: #FFFFFF; text-decoration: underline; }
+    .marquee-bu {
+      background: rgba(255, 121, 0, 0.25);
+      color: #FDBA74;
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-size: 10px;
+      font-weight: 700;
+      font-family: var(--font-mono);
+    }
+
+    /* Main Navigation Bar */
+    .main-nav-bar {
+      background: #FFFFFF;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .main-nav-inner {
+      max-width: 1600px;
+      margin: 0 auto;
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .view-tabs {
+      display: flex;
+      gap: 4px;
+    }
+
+    .view-tab {
+      padding: 11px 18px;
+      font-weight: 700;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      border: none;
+      background: transparent;
+      border-bottom: 2.5px solid transparent;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .view-tab:hover { color: var(--text-primary); }
+    .view-tab.active {
+      color: var(--orange-dark);
+      border-bottom-color: var(--orange);
+    }
+
+    .refresh-progress-bar {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--orange-dark);
+      font-weight: 600;
+      background: var(--orange-soft);
+      border: 1px solid var(--orange-border);
+      padding: 4px 12px;
+      border-radius: 999px;
+    }
+    .refresh-progress-bar.visible { display: inline-flex; }
+
+    .spinner {
+      width: 13px;
+      height: 13px;
+      border: 2px solid rgba(255, 121, 0, 0.25);
+      border-top-color: var(--orange);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: inline-block;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ======================== MAIN CONTAINER ======================== */
+    .page-container {
+      max-width: 1600px;
+      margin: 0 auto;
+      padding: 16px 24px 48px;
+    }
+
+    .view-section { display: none; }
+    .view-section.active { display: block; }
+
+    /* ======================== WATCHLIST SLIDING WINDOW ======================== */
+    .watchlist-panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-xs);
+      margin-bottom: 16px;
+      overflow: hidden;
+    }
+
+    .watchlist-header {
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: linear-gradient(90deg, #FFFFFF 0%, #FFFBF7 100%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .watchlist-header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .watchlist-header h2 {
+      font-size: 14px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .sink-jump-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: var(--orange-soft);
+      color: #C2410C;
+      border: 1px dashed var(--orange);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .sink-jump-badge:hover { background: #FFE6CC; }
+
+    .front-jump-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-strong);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .front-jump-badge:hover { background: #E2E8F0; color: var(--text-primary); }
+
+    /* STRICT HORIZONTAL SLIDING VIEWPORT:
+       Left Front Zone = min-width: 100% (fills entire initial viewport)
+       Right Expired Sink Zone = physically outside initial viewport behind orange dashed divider */
+    .watchlist-viewport {
+      display: flex;
+      flex-direction: row;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scroll-behavior: smooth;
+      scrollbar-width: thin;
+      scrollbar-color: #CBD5E1 transparent;
+    }
+
+    .watchlist-front-zone {
+      flex: 0 0 100%;
+      min-width: 100%;
+      padding: 14px 16px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 12px;
+      align-content: start;
+    }
+
+    .watchlist-sink-zone {
+      flex: 0 0 auto;
+      min-width: 420px;
+      max-width: 920px;
+      padding: 14px 16px 14px 18px;
+      border-left: 2.5px dashed var(--orange);
+      background: linear-gradient(135deg, #FFF9F2 0%, #FFF4E6 100%);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .sink-zone-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      background: rgba(255, 121, 0, 0.11);
+      border: 1px solid rgba(255, 121, 0, 0.30);
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #9A3412;
+    }
+
+    .sink-cards-row {
+      display: flex;
+      gap: 12px;
+      flex-wrap: nowrap;
+    }
+
+    .wl-card {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-left: 3.5px solid var(--emerald);
+      border-radius: var(--radius-md);
+      padding: 11px 13px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+      box-shadow: var(--shadow-xs);
+      transition: all 0.18s ease;
+    }
+
+    .wl-card:hover { box-shadow: var(--shadow-sm); border-color: #CBD5E1; }
+    .wl-card.status-WATCHING { border-left-color: var(--cobalt); }
+    .wl-card.status-EXPIRED_PENDING_ARCHIVE {
+      width: 340px;
+      flex-shrink: 0;
+      border-left-color: var(--orange);
+      border-color: var(--orange-border);
+    }
+
+    @keyframes recallPulse {
+      0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.75); background: #ECFDF5; border-color: #10B981; }
+      50% { box-shadow: 0 0 0 12px rgba(16, 185, 129, 0); background: #D1FAE5; border-color: #059669; }
+      100% { box-shadow: var(--shadow-xs); background: #FFFFFF; }
+    }
+    .wl-card.recalled-pulse { animation: recallPulse 2.2s ease-out; }
+
+    .wl-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .wl-title {
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--text-primary);
+      line-height: 1.35;
+    }
+
+    .wl-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .wl-keywords {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .kw-chip {
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: #F1F5F9;
+      color: #475569;
+      font-family: var(--font-mono);
+    }
+
+    .wl-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding-top: 6px;
+      border-top: 1px dashed #E2E8F0;
+    }
+
+    /* ======================== PILLS & BADGES ======================== */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+    }
+    .badge-bu-GROUP { background: #1E293B; color: #FFFFFF; }
+    .badge-bu-FRANCE { background: #DBEAFE; color: #1E40AF; }
+    .badge-bu-EUROPE { background: #E0E7FF; color: #3730A3; }
+    .badge-bu-OMEA { background: #FEF3C7; color: #92400E; }
+    .badge-bu-OB { background: #FFEDD5; color: #9A3412; }
+
+    .badge-active { background: var(--emerald-soft); color: var(--emerald); border: 1px solid #A7F3D0; }
+    .badge-cooling { background: var(--amber-soft); color: var(--amber); border: 1px solid #FDE68A; }
+    .badge-watching { background: var(--cobalt-soft); color: var(--cobalt); border: 1px solid #BFDBFE; }
+    .badge-expired { background: #FFEDD5; color: #C2410C; border: 1px solid #FDBA74; }
+    .badge-private { background: var(--violet-soft); color: var(--violet); border: 1px solid #DDD6FE; }
+    .badge-official { background: #EFF6FF; color: #1D4ED8; }
+    .badge-dim { background: #F1F5F9; color: #334155; font-weight: 600; }
+    .badge-custom-dim { background: #FDF2F8; color: #BE185D; border: 1px solid #FBCFE8; }
+
+    /* ======================== LIVE VIEW LAYOUT ======================== */
+    .bu-tabs-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+
+    .bu-tab {
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-weight: 700;
+      font-size: 12.5px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+    .bu-tab:hover { border-color: var(--orange); color: var(--text-primary); }
+    .bu-tab.active {
+      background: var(--bg-dark);
+      color: #FFFFFF;
+      border-color: var(--bg-dark);
+    }
+    .bu-tab .tab-count {
+      font-size: 11px;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.22);
+    }
+    .bu-tab.active .tab-count { background: var(--orange); color: #FFFFFF; }
+
+    .live-grid {
+      display: grid;
+      grid-template-columns: 270px minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .filter-sidebar {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 14px;
+      position: sticky;
+      top: 158px;
+      box-shadow: var(--shadow-xs);
+    }
+
+    .filter-group { margin-bottom: 14px; }
+    .filter-group:last-child { margin-bottom: 0; }
+    .filter-label {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      margin-bottom: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .input, .select, .textarea {
+      width: 100%;
+      padding: 7px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: #FFFFFF;
+      color: var(--text-primary);
+      outline: none;
+      transition: border-color 0.15s ease;
+    }
+    .input:focus, .select:focus, .textarea:focus {
+      border-color: var(--orange);
+      box-shadow: 0 0 0 3px rgba(255, 121, 0, 0.12);
+    }
+
+    .check-list { display: flex; flex-direction: column; gap: 5px; }
+    .check-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12.5px;
+      cursor: pointer;
+      padding: 3px 5px;
+      border-radius: 5px;
+    }
+    .check-row:hover { background: var(--bg-subtle); }
+    .check-row label { display: flex; align-items: center; gap: 7px; cursor: pointer; flex: 1; }
+    .check-row input[type="checkbox"] { accent-color: var(--orange); width: 14px; height: 14px; }
+
+    /* Event Cards */
+    .feed-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .feed-list {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .event-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 15px 18px;
+      box-shadow: var(--shadow-xs);
+      transition: all 0.16s ease;
+      position: relative;
+    }
+    .event-card:hover {
+      border-color: #CBD5E1;
+      box-shadow: var(--shadow-sm);
+    }
+    .event-card.high-importance { border-left: 4px solid var(--orange); }
+    .event-card.private-card { border-left: 4px solid var(--violet); }
+
+    .event-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 7px;
+    }
+
+    .event-badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .stars { color: #F59E0B; letter-spacing: 1px; font-size: 12.5px; }
+    .event-title {
+      font-size: 15.5px;
+      font-weight: 800;
+      color: var(--text-primary);
+      line-height: 1.38;
+      margin-bottom: 8px;
+    }
+
+    .summary-bullets {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-bottom: 10px;
+    }
+    .summary-bullets li {
+      position: relative;
+      padding-left: 14px;
+      color: #334155;
+      font-size: 13px;
+    }
+    .summary-bullets li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 7px;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--orange);
+    }
+
+    .evidence-box {
+      background: #F8FAFC;
+      border-left: 3px solid #94A3B8;
+      padding: 7px 11px;
+      border-radius: 0 6px 6px 0;
+      font-size: 12px;
+      color: #475569;
+      font-style: italic;
+      margin-bottom: 10px;
+    }
+
+    .insight-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 9px;
+      margin-bottom: 10px;
+    }
+    .insight-box {
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-size: 12.2px;
+      line-height: 1.5;
+    }
+    .insight-significance {
+      background: #FFF8F1;
+      border: 1px solid #FED7AA;
+      color: #431407;
+    }
+    .insight-impact {
+      background: #F0F9FF;
+      border: 1px solid #BAE6FD;
+      color: #0C4A6E;
+    }
+    .insight-cross {
+      background: #F5F3FF;
+      border: 1px solid #DDD6FE;
+      color: #4C1D95;
+      border-radius: 8px;
+      padding: 8px 11px;
+      font-size: 12px;
+      margin-bottom: 10px;
+      line-height: 1.5;
+    }
+    .insight-cross .insight-title { color: #6D28D9; }
+    .source-pill-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      margin-bottom: 9px;
+    }
+    .source-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #F1F5F9;
+      color: #334155;
+      border: 1px solid #E2E8F0;
+    }
+    .source-pill:hover { border-color: var(--orange); color: var(--orange-dark); text-decoration: none; }
+    .source-pill.pdf-pill { background: #FEF2F2; color: #B91C1C; border-color: #FECACA; }
+    .source-pill.cross-pill { background: #F5F3FF; color: #6D28D9; border-color: #DDD6FE; }
+    .insight-title {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      margin-bottom: 3px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .insight-significance .insight-title { color: #C2410C; }
+    .insight-impact .insight-title { color: #0369A1; }
+
+    .badge-density-high { background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; }
+    .badge-density-mid { background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; }
+    .badge-density-low { background: #F1F5F9; color: #64748B; }
+
+    @media (max-width: 780px) {
+      .insight-grid { grid-template-columns: 1fr; }
+    }
+
+    .event-card-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 9px;
+      border-top: 1px solid #F1F5F9;
+    }
+
+    .event-tags-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .event-actions-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    /* ======================== ARCHIVE VIEW ======================== */
+    .archive-query-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+      margin-bottom: 14px;
+      box-shadow: var(--shadow-xs);
+    }
+
+    .archive-filters-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(130px, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .archive-search-row {
+      display: grid;
+      grid-template-columns: 1fr 1.2fr auto;
+      gap: 10px;
+      align-items: end;
+    }
+
+    .sql-box {
+      background: #0F172A;
+      color: #E2E8F0;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      padding: 11px 14px;
+      border-radius: var(--radius-md);
+      overflow-x: auto;
+      white-space: pre-wrap;
+      margin-top: 12px;
+      border: 1px solid #1E293B;
+    }
+
+    .archive-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+    }
+    .archive-table th, .archive-table td {
+      padding: 9px 11px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      font-size: 12.5px;
+      vertical-align: top;
+    }
+    .archive-table th {
+      background: #F8FAFC;
+      font-weight: 700;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+    }
+    .archive-table tr:hover td { background: #FFFBF7; }
+
+    .archived-wl-box {
+      margin-top: 16px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 14px 16px;
+    }
+
+    /* ======================== CLUSTER VIEW ======================== */
+    .cluster-top-bar {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 12px 16px;
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .cluster-main-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .panel-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+      box-shadow: var(--shadow-xs);
+    }
+
+    .panel-card h3 {
+      font-size: 14px;
+      font-weight: 800;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .umap-svg-wrap {
+      position: relative;
+      background: radial-gradient(circle at 50% 45%, #FFFFFF 0%, #F8FAFC 100%);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+    }
+
+    .svg-tooltip {
+      position: absolute;
+      pointer-events: none;
+      background: rgba(15, 23, 42, 0.95);
+      color: #F8FAFC;
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      max-width: 260px;
+      box-shadow: var(--shadow-md);
+      display: none;
+      z-index: 10;
+    }
+
+    .cluster-pills {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+
+    .cluster-pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      border: 1px solid var(--border-strong);
+      background: #FFFFFF;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .cluster-pill.active { background: var(--bg-dark); color: #FFFFFF; border-color: var(--bg-dark); }
+
+    .cluster-bottom-grid {
+      display: grid;
+      grid-template-columns: 1.3fr 1fr;
+      gap: 16px;
+    }
+
+    .heatmap-table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 3px;
+      font-size: 11.5px;
+    }
+    .heatmap-table th {
+      padding: 6px 8px;
+      color: var(--text-secondary);
+      font-weight: 700;
+      text-align: center;
+      font-size: 11px;
+    }
+    .heatmap-table th:first-child { text-align: left; }
+    .heatmap-cell {
+      text-align: center;
+      padding: 9px 6px;
+      border-radius: 5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.12s ease;
+    }
+    .heatmap-cell:hover { transform: scale(1.04); outline: 1.5px solid var(--orange); }
+
+    .entity-bar-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 12px;
+    }
+    .entity-bar-name { width: 145px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    .entity-bar-track { flex: 1; height: 8px; background: #F1F5F9; border-radius: 999px; overflow: hidden; }
+    .entity-bar-fill { height: 100%; background: var(--orange); border-radius: 999px; }
+
+    /* ======================== DRAWER & MODALS ======================== */
+    .drawer-backdrop, .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(2px);
+      z-index: 60;
+      display: none;
+    }
+    .drawer-backdrop.open { display: flex; justify-content: flex-end; }
+    .modal-backdrop.open { display: flex; align-items: center; justify-content: center; padding: 20px; }
+
+    .drawer-panel {
+      width: min(680px, 95vw);
+      height: 100%;
+      background: #FFFFFF;
+      display: flex;
+      flex-direction: column;
+      box-shadow: var(--shadow-lg);
+    }
+
+    .modal-dialog {
+      width: min(860px, 96vw);
+      max-height: 90vh;
+      background: #FFFFFF;
+      border-radius: var(--radius-lg);
+      display: flex;
+      flex-direction: column;
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+    }
+    .modal-dialog.modal-sm { width: min(480px, 95vw); }
+    .modal-dialog.modal-xl { width: min(1040px, 96vw); }
+
+    .modal-head {
+      padding: 14px 20px;
+      background: var(--bg-dark);
+      color: #FFFFFF;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .modal-head h3 { font-size: 15px; font-weight: 800; }
+    .modal-close {
+      background: rgba(255, 255, 255, 0.10);
+      border: none;
+      color: #FFFFFF;
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 16px;
+    }
+    .modal-close:hover { background: rgba(255, 255, 255, 0.22); }
+
+    .modal-body {
+      padding: 18px 20px;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .modal-foot {
+      padding: 12px 20px;
+      border-top: 1px solid var(--border);
+      background: #F8FAFC;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .code-pre {
+      background: #0F172A;
+      color: #E2E8F0;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 14px;
+      border-radius: var(--radius-md);
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.55;
+      max-height: 55vh;
+      overflow-y: auto;
+    }
+
+    /* Dimension Overlap Gauge */
+    .overlap-result-box {
+      margin-top: 16px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px;
+      background: #F8FAFC;
+    }
+    .overlap-top-grid {
+      display: grid;
+      grid-template-columns: 150px 1fr;
+      gap: 16px;
+      align-items: center;
+    }
+
+    /* Private Source Workbench */
+    .drop-zone {
+      border: 2px dashed var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      text-align: center;
+      background: #F8FAFC;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .drop-zone.dragover { border-color: var(--orange); background: var(--orange-soft); }
+
+    .step-indicator {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin: 14px 0;
+    }
+    .step-pill {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: #F8FAFC;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .step-pill.running { border-color: var(--orange); background: var(--orange-soft); color: #C2410C; }
+    .step-pill.done { border-color: #A7F3D0; background: var(--emerald-soft); color: var(--emerald); }
+
+    .conflict-compare {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .conflict-col-local {
+      background: #FFFBEB;
+      border: 1px solid #FDE68A;
+      border-radius: 6px;
+      padding: 9px 11px;
+      font-size: 12px;
+    }
+    .conflict-col-web {
+      background: #EFF6FF;
+      border: 1px solid #BFDBFE;
+      border-radius: 6px;
+      padding: 9px 11px;
+      font-size: 12px;
+    }
+
+    .inspect-item-card {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 13px;
+      margin-bottom: 10px;
+    }
+    .inspect-item-card.verdict-DUPLICATE { border-left: 4px solid #64748B; }
+    .inspect-item-card.verdict-CONFLICT { border-left: 4px solid var(--crimson); }
+    .inspect-item-card.verdict-VERIFIED_OR_EXCLUSIVE { border-left: 4px solid var(--emerald); }
+
+    .empty-state {
+      text-align: center;
+      padding: 36px 20px;
+      color: var(--text-muted);
+      background: #FFFFFF;
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-lg);
+    }
+
+    /* Toast Stack */
+    .toast-stack {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 90;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .toast {
+      background: #0F172A;
+      color: #FFFFFF;
+      padding: 10px 15px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      box-shadow: var(--shadow-md);
+      border-left: 4px solid var(--orange);
+      max-width: 380px;
+    }
+    .toast.success { border-left-color: #10B981; }
+    .toast.error { border-left-color: #EF4444; }
+
+    @media (max-width: 1120px) {
+      .command-subbar { grid-template-columns: repeat(2, 1fr); }
+      .live-grid, .cluster-main-grid, .cluster-bottom-grid { grid-template-columns: 1fr; }
+      .filter-sidebar { position: static; }
+      .archive-filters-grid { grid-template-columns: repeat(2, 1fr); }
+      .archive-search-row { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <!-- ======================== TOP COMMAND BAR ======================== -->
+  <header class="command-header">
+    <div class="command-top-row">
+      <div class="brand-cluster">
+        <div class="orange-square">orange</div>
+        <div class="brand-title-wrap">
+          <h1>
+            Orange Group 全球新闻情报指挥台
+            <span class="strategy-tag">Trust the Future 2026–2028</span>
+          </h1>
+          <div class="brand-meta">
+            <span><span class="status-dot"></span>本地零数据库双轨引擎</span>
+            <span>最后刷新: <strong id="hdr-last-refresh" style="color:#F8FAFC">--</strong></span>
+            <span id="hdr-provider-badge">检索: -- · 向量: --</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="command-actions">
+        <button id="btn-refresh" class="btn btn-orange" onclick="triggerRefresh()">🔄 刷新看板 &amp; 重点检索</button>
+        <button id="btn-open-watchlist" class="btn btn-dark-ghost" onclick="openWatchlistModal()">+ 设置关注热点</button>
+        <button id="btn-open-dimension" class="btn btn-dark-ghost" onclick="openDimensionModal()">+ 自定义维度</button>
+        <button id="btn-open-private" class="btn btn-dark-ghost" onclick="openPrivateModal()">📤 上传私有信源</button>
+      </div>
+    </div>
+
+    <!-- 4 Clickable KPI Quick-Filter Cards -->
+    <div class="command-subbar">
+      <div class="kpi-card active-kpi" id="kpi-all" onclick="applyKpiFilter('all')">
+        <div>
+          <div class="kpi-label">30日活跃情报总量</div>
+          <div class="kpi-value" id="kpi-total-val">0</div>
+          <div class="kpi-sub" id="kpi-total-sub">活跃 0 · 冷却 0</div>
+        </div>
+        <span class="kpi-pill">全部</span>
+      </div>
+      <div class="kpi-card" id="kpi-high" onclick="applyKpiFilter('high')">
+        <div>
+          <div class="kpi-label">高优战略预警 (★4–5)</div>
+          <div class="kpi-value" id="kpi-high-val">0</div>
+          <div class="kpi-sub">集团 / 高管 / 重大监管</div>
+        </div>
+        <span class="kpi-pill" style="background:rgba(220,38,38,0.28);color:#FECACA">筛选高优</span>
+      </div>
+      <div class="kpi-card" id="kpi-watchlist" onclick="applyKpiFilter('watchlist')">
+        <div>
+          <div class="kpi-label">持续关注热点监控</div>
+          <div class="kpi-value" id="kpi-wl-val">0</div>
+          <div class="kpi-sub" id="kpi-wl-sub">首屏 0 · 末端沉底 0</div>
+        </div>
+        <span class="kpi-pill" style="background:rgba(255,121,0,0.24);color:#FDBA74">定位热点</span>
+      </div>
+      <div class="kpi-card" id="kpi-private" onclick="applyKpiFilter('private')">
+        <div>
+          <div class="kpi-label">本地私有信源 &amp; 专题簇</div>
+          <div class="kpi-value" id="kpi-priv-val">0</div>
+          <div class="kpi-sub" id="kpi-priv-sub">最新专题簇: 0 个</div>
+        </div>
+        <span class="kpi-pill" style="background:rgba(139,92,246,0.28);color:#DDD6FE">私有信源</span>
+      </div>
+    </div>
+
+    <!-- High-Priority Alert Marquee -->
+    <div class="marquee-strip">
+      <div class="marquee-label">⚡ 高优预警</div>
+      <div class="marquee-track-wrap">
+        <div class="marquee-track" id="alert-marquee">
+          <span class="marquee-item">正在加载 Orange Group 全球高优战略情报...</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main View Switcher -->
+  <nav class="main-nav-bar">
+    <div class="main-nav-inner">
+      <div class="view-tabs">
+        <button class="view-tab active" data-view="live" onclick="switchView('live')">📡 实时情报看板</button>
+        <button class="view-tab" data-view="archive" onclick="switchView('archive')">🗄️ 历史归档回调</button>
+        <button class="view-tab" data-view="cluster" onclick="switchView('cluster')">🧬 二次聚类分析</button>
+      </div>
+      <div class="refresh-progress-bar" id="refresh-progress">
+        <span class="spinner"></span>
+        <span id="refresh-progress-text">正在执行热点优先检索与 5 大板块增量采集...</span>
+      </div>
+    </div>
+  </nav>
+
+  <!-- ======================== MAIN CONTENT ======================== -->
+  <main class="page-container">
+
+    <!-- ================ VIEW 1: LIVE INTELLIGENCE DASHBOARD ================ -->
+    <section id="view-live" class="view-section active">
+
+      <!-- Watchlist Horizontal Sliding Window -->
+      <div class="watchlist-panel" id="watchlist-panel">
+        <div class="watchlist-header">
+          <div class="watchlist-header-left">
+            <h2>🎯 持续关注热点专区</h2>
+            <span class="badge badge-active" id="wl-front-count-badge">首屏监控: 0 项</span>
+            <span style="font-size:11.5px;color:var(--text-muted)">默认观察期 7 天 · 到期沉底绝不自动归档</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button class="front-jump-badge" id="btn-scroll-front" onclick="scrollWatchlistTo('front')" style="display:none">← 返回首屏监控区</button>
+            <button class="sink-jump-badge" id="btn-scroll-sink" onclick="scrollWatchlistTo('sink')">
+              末端到期沉底: <span id="wl-sink-count">0</span> 项 →
+            </button>
+          </div>
+        </div>
+
+        <div class="watchlist-viewport" id="watchlist-viewport">
+          <!-- Left: Front-Screen Monitoring Zone (STRICT min-width: 100%) -->
+          <div class="watchlist-front-zone" id="watchlist-front-zone"></div>
+
+          <!-- Right: Physically separated Expired Sink Zone behind orange dashed line -->
+          <div class="watchlist-sink-zone" id="watchlist-sink-zone" style="display:none">
+            <div class="sink-zone-banner">
+              <span>⚠️ 末端到期沉底区（超 7 天未更新 · 首屏已隐藏 · 仅手动确认才归档）</span>
+              <button class="btn btn-xs btn-outline" onclick="scrollWatchlistTo('front')">← 回首屏</button>
+            </div>
+            <div class="sink-cards-row" id="watchlist-sink-cards"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 6 Business Unit Tabs -->
+      <div class="bu-tabs-bar" id="bu-tabs-bar"></div>
+
+      <!-- Sidebar + Live Feed -->
+      <div class="live-grid">
+        <aside class="filter-sidebar">
+          <div class="filter-group">
+            <div class="filter-label">
+              <span>快速关键词检索</span>
+              <button class="btn btn-xs btn-outline" onclick="resetLiveFilters()">重置</button>
+            </div>
+            <input type="text" id="live-keyword" class="input" placeholder="输入标题 / 实体 / 引句..." oninput="renderLiveFeed()" />
+          </div>
+
+          <div class="filter-group">
+            <div class="filter-label">冷热滑动窗口</div>
+            <select id="live-heat" class="select" onchange="renderLiveFeed()">
+              <option value="ALL">全部近 30 天</option>
+              <option value="ACTIVE">🔥 0–14 天活跃 (ACTIVE)</option>
+              <option value="COOLING">❄️ 15–30 天冷却 (COOLING)</option>
+            </select>
+          </div>
+
+          <div class="filter-group">
+            <div class="filter-label">重要度星级</div>
+            <select id="live-importance" class="select" onchange="renderLiveFeed()">
+              <option value="1">全部星级 (★1–5)</option>
+              <option value="4">仅高优预警 (★4–5)</option>
+              <option value="5">仅集团最高优 (★5)</option>
+            </select>
+          </div>
+
+          <div class="filter-group">
+            <div class="filter-label">信源信息密度</div>
+            <select id="live-density" class="select" onchange="renderLiveFeed()">
+              <option value="0">全部已过审信源</option>
+              <option value="65">高密度战略信源 (≥ 65)</option>
+              <option value="80">极高密度深度信源 (≥ 80)</option>
+            </select>
+          </div>
+
+          <div class="filter-group">
+            <div class="filter-label">
+              <span>内容维度筛选</span>
+              <span style="font-size:10px;color:var(--orange-dark)" id="dim-count-label">5 维度</span>
+            </div>
+            <div class="check-list" id="live-dimensions-filter"></div>
+          </div>
+
+          <div class="filter-group">
+            <div class="filter-label">信源渠道</div>
+            <select id="live-channel" class="select" onchange="renderLiveFeed()">
+              <option value="ALL">全部渠道</option>
+              <option value="OFFICIAL">官方发布 (OFFICIAL)</option>
+              <option value="PARTNER">合作伙伴 / 监管 (PARTNER)</option>
+              <option value="VENDOR">供应商通稿 (VENDOR)</option>
+              <option value="MAINSTREAM_MEDIA">主流媒体 (MAINSTREAM_MEDIA)</option>
+              <option value="PRIVATE_LOCAL">本地私有信源 (PRIVATE_LOCAL)</option>
+            </select>
+          </div>
+
+          <div id="active-wl-filter-banner" style="display:none;margin-top:10px;padding:8px 10px;background:var(--orange-soft);border:1px solid var(--orange-border);border-radius:6px;font-size:11.5px;">
+            <div style="font-weight:700;color:#9A3412">当前按热点筛选：</div>
+            <div id="active-wl-filter-name" style="margin:3px 0"></div>
+            <button class="btn btn-xs btn-outline" onclick="clearWatchlistFilter()">清除热点筛选</button>
+          </div>
+        </aside>
+
+        <div>
+          <div class="feed-toolbar">
+            <div style="font-size:13px;color:var(--text-secondary)">
+              当前匹配 <strong id="live-result-count" style="color:var(--text-primary)">0</strong> 条情报
+              <span id="live-filter-hint" style="margin-left:8px;font-size:11.5px;color:var(--text-muted)"></span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <select id="live-sort" class="select" style="width:auto" onchange="renderLiveFeed()">
+                <option value="date_desc">按发布时间降序</option>
+                <option value="imp_desc">按重要度星级降序</option>
+                <option value="density_desc">按信息密度降序</option>
+              </select>
+            </div>
+          </div>
+          <div class="feed-list" id="live-feed-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================ VIEW 2: HISTORICAL ARCHIVE RETRIEVAL ================ -->
+    <section id="view-archive" class="view-section">
+      <div class="archive-query-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+          <h2 style="font-size:15px;font-weight:800">🗄️ DuckDB 历史全量归档 + 语义向量混合回调</h2>
+          <span style="font-size:11.5px;color:var(--text-muted)">直查 <code>data/archive/*/*/events.jsonl</code> 与 <code>embeddings.parquet</code></span>
+        </div>
+
+        <div class="archive-filters-grid">
+          <div>
+            <div class="filter-label">业务板块 (BU)</div>
+            <select id="arch-bu" class="select">
+              <option value="ALL">全部板块</option>
+              <option value="GROUP">GROUP · 集团整体</option>
+              <option value="FRANCE">FRANCE · 法国</option>
+              <option value="EUROPE">EUROPE · 欧洲</option>
+              <option value="OMEA">OMEA · 中东与非洲</option>
+              <option value="OB">OB · 企业业务</option>
+            </select>
+          </div>
+          <div>
+            <div class="filter-label">内容维度</div>
+            <select id="arch-dim" class="select"></select>
+          </div>
+          <div>
+            <div class="filter-label">信源渠道</div>
+            <select id="arch-channel" class="select">
+              <option value="ALL">全部渠道</option>
+              <option value="OFFICIAL">官方发布</option>
+              <option value="PARTNER">合作伙伴/监管</option>
+              <option value="VENDOR">供应商通稿</option>
+              <option value="MAINSTREAM_MEDIA">主流媒体</option>
+              <option value="PRIVATE_LOCAL">本地私有信源</option>
+            </select>
+          </div>
+          <div>
+            <div class="filter-label">起始日期</div>
+            <input type="date" id="arch-date-from" class="input" />
+          </div>
+          <div>
+            <div class="filter-label">截止日期</div>
+            <input type="date" id="arch-date-to" class="input" />
+          </div>
+          <div>
+            <div class="filter-label">最低星级</div>
+            <select id="arch-min-imp" class="select">
+              <option value="1">全部 (★1+)</option>
+              <option value="3">★3+</option>
+              <option value="4">★4+ 高优</option>
+              <option value="5">★5</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="archive-search-row">
+          <div>
+            <div class="filter-label">SQL 关键词过滤</div>
+            <input type="text" id="arch-keyword" class="input" placeholder="如：Orange España、铜缆退网、Mistral..." />
+          </div>
+          <div>
+            <div class="filter-label">语义向量重排查询（可选，结合 Parquet 余弦相似度）</div>
+            <input type="text" id="arch-semantic" class="input" placeholder="如：欧洲主权云政企合规进展 / 非洲卫星回传合作..." />
+          </div>
+          <button id="btn-run-archive-query" class="btn btn-primary" onclick="runArchiveQuery()">🔍 执行 DuckDB 混合回调</button>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px">
+          <div style="font-size:11.5px;font-weight:700;color:var(--text-secondary)">
+            实际执行的 DuckDB SQL：
+            <span id="arch-semantic-badge" class="badge badge-active" style="display:none;margin-left:6px">已启用向量语义重排</span>
+          </div>
+          <button class="btn btn-xs btn-outline" onclick="copyText(document.getElementById('arch-sql-display').textContent, '已复制 DuckDB SQL')">复制 SQL</button>
+        </div>
+        <pre class="sql-box" id="arch-sql-display">-- 点击「执行 DuckDB 混合回调」查看实时生成的 SQL 语句</pre>
+      </div>
+
+      <!-- Archive Results Toolbar -->
+      <div class="feed-toolbar">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer">
+            <input type="checkbox" id="arch-select-all" onchange="toggleArchiveSelectAll(this.checked)" />
+            全选当前结果
+          </label>
+          <span style="font-size:12.5px;color:var(--text-secondary)">
+            命中 <strong id="arch-total-count">0</strong> 条 · 已勾选 <strong id="arch-selected-count" style="color:var(--orange-dark)">0</strong> 条
+          </span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sm btn-outline" id="btn-arch-mode-timeline" onclick="setArchiveMode('timeline')">时间轴视图</button>
+          <button class="btn btn-sm btn-outline" id="btn-arch-mode-table" onclick="setArchiveMode('table')">表格视图</button>
+          <button class="btn btn-sm btn-orange" id="btn-export-brief" onclick="exportSelectedBrief()">📑 一键导出勾选简报 (MD)</button>
+        </div>
+      </div>
+
+      <div id="arch-results-container"></div>
+
+      <!-- Archived Watchlist Recovery Panel -->
+      <div class="archived-wl-box">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+          <h3 style="font-size:14px;font-weight:800">📦 已手动归档的历史热点（支持一键重新激活）</h3>
+          <span class="badge badge-dim" id="archived-wl-count">0 项</span>
+        </div>
+        <div id="archived-wl-list"></div>
+      </div>
+    </section>
+
+    <!-- ================ VIEW 3: SECONDARY CLUSTERING ANALYTICS ================ -->
+    <section id="view-cluster" class="view-section">
+      <div class="cluster-top-bar">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <h2 style="font-size:15px;font-weight:800">🧬 归档事件二次聚类与跨板块演进图谱</h2>
+          <span class="badge badge-dim" id="cluster-algo-badge">算法: --</span>
+          <span class="badge badge-active" id="cluster-meta-badge">样本: 0 · 专题簇: 0</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <label style="font-size:12px;color:var(--text-secondary)">回溯月份：</label>
+          <select id="cluster-months" class="select" style="width:92px">
+            <option value="1">近 1 月</option>
+            <option value="3" selected>近 3 月</option>
+            <option value="6">近 6 月</option>
+          </select>
+          <button id="btn-run-cluster" class="btn btn-orange" onclick="triggerClustering()">🧬 重新运行二次聚类</button>
+        </div>
+      </div>
+
+      <div class="cluster-main-grid">
+        <div class="panel-card">
+          <h3>
+            <span>UMAP 2D 语义交互气泡图</span>
+            <span style="font-size:11px;font-weight:500;color:var(--text-muted)">点击专题气泡联动右侧演进时间轴</span>
+          </h3>
+          <div class="umap-svg-wrap" id="umap-svg-wrap">
+            <svg id="umap-svg" viewBox="0 0 640 390" style="width:100%;height:390px;display:block"></svg>
+            <div class="svg-tooltip" id="umap-tooltip"></div>
+          </div>
+          <div class="cluster-pills" id="cluster-pills"></div>
+        </div>
+
+        <div class="panel-card" id="cluster-detail-panel">
+          <h3>
+            <span id="cluster-detail-title">专题簇跨板块演进时间轴</span>
+            <span class="badge badge-dim" id="cluster-detail-size">请选择左侧专题簇</span>
+          </h3>
+          <div id="cluster-detail-body">
+            <div class="empty-state" style="padding:28px 16px">点击左侧气泡图或专题标签查看演进洞察与下月跟踪指标。</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="cluster-bottom-grid">
+        <div class="panel-card">
+          <h3>
+            <span>板块 × 内容维度热力矩阵</span>
+            <span style="font-size:11px;font-weight:500;color:var(--text-muted)">动态同步自定义维度 · 点击单元格联动筛选</span>
+          </h3>
+          <div style="overflow-x:auto" id="bu-dim-heatmap"></div>
+        </div>
+
+        <div class="panel-card">
+          <h3>
+            <span>高频关键实体排行</span>
+            <span style="font-size:11px;font-weight:500;color:var(--text-muted)">高管 · 供应商/伙伴 · 监管</span>
+          </h3>
+          <div id="top-entities-panel"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ======================== RIGHT AUDIT DRAWER ======================== -->
+  <div class="drawer-backdrop" id="audit-drawer" onclick="if(event.target===this) closeAuditDrawer()">
+    <div class="drawer-panel">
+      <div class="modal-head">
+        <div>
+          <h3 id="drawer-title">信源审计与 YAML / Markdown 快照</h3>
+          <div style="font-size:11px;color:#94A3B8;margin-top:2px" id="drawer-sub"></div>
+        </div>
+        <button class="modal-close" onclick="closeAuditDrawer()">×</button>
+      </div>
+      <div class="modal-body" id="drawer-body"></div>
+      <div class="modal-foot">
+        <button class="btn btn-outline" onclick="copyDrawerCode()">📋 复制当前源码</button>
+        <button class="btn btn-primary" onclick="closeAuditDrawer()">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== MODAL 1: CREATE WATCHLIST ======================== -->
+  <div class="modal-backdrop" id="modal-watchlist" onclick="if(event.target===this) closeModal('modal-watchlist')">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-head">
+        <h3>🎯 设置持续关注热点（Watchlist）</h3>
+        <button class="modal-close" onclick="closeModal('modal-watchlist')">×</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="wl-linked-event-id" />
+        <div class="filter-group">
+          <div class="filter-label">热点主题名称 *</div>
+          <input type="text" id="wl-input-title" class="input" placeholder="如：OB 欧洲主权云 Bleu 政企客户落地进展" />
+        </div>
+        <div class="filter-group">
+          <div class="filter-label">所属核心板块</div>
+          <select id="wl-input-bu" class="select">
+            <option value="GROUP">GROUP · 集团整体</option>
+            <option value="FRANCE">FRANCE · 法国</option>
+            <option value="EUROPE">EUROPE · 欧洲</option>
+            <option value="OMEA">OMEA · 中东与非洲</option>
+            <option value="OB">OB · 企业业务</option>
+          </select>
+        </div>
+        <div class="filter-group">
+          <div class="filter-label">定向检索关键词（逗号或换行分隔）</div>
+          <textarea id="wl-input-keywords" class="textarea" rows="3" placeholder="Orange Business sovereign cloud, Bleu cloud, Mistral AI Orange"></textarea>
+        </div>
+        <div style="font-size:11.5px;color:var(--text-muted);background:#F8FAFC;padding:9px 11px;border-radius:6px;border:1px solid var(--border)">
+          默认观察期为 <strong>7 天</strong>。每次刷新将最优先检索该热点；若超 7 天无新进展将移至滑动窗口末端沉底区，绝不自动归档。
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-outline" onclick="closeModal('modal-watchlist')">取消</button>
+        <button class="btn btn-orange" id="btn-submit-watchlist" onclick="submitNewWatchlist()">创建并加入首屏监控</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== MODAL 2: CUSTOM DIMENSION ANALYZE & CREATE ======================== -->
+  <div class="modal-backdrop" id="modal-dimension" onclick="if(event.target===this) closeModal('modal-dimension')">
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <h3>🧩 自定义内容维度 · 提交前主题交叉重叠率测算</h3>
+        <button class="modal-close" onclick="closeModal('modal-dimension')">×</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:12px;margin-bottom:12px">
+          <div>
+            <div class="filter-label">维度中文名称 *</div>
+            <input type="text" id="dim-input-label" class="input" placeholder="如：绿色低碳与新能源站点" />
+          </div>
+          <div>
+            <div class="filter-label">维度代码（大写英文，留空自动生成）</div>
+            <input type="text" id="dim-input-code" class="input" placeholder="如：GREEN_ESG" style="font-family:var(--font-mono)" />
+          </div>
+        </div>
+        <div class="filter-group">
+          <div class="filter-label">维度边界说明</div>
+          <textarea id="dim-input-desc" class="textarea" rows="2" placeholder="说明该维度关注的议题范围及明确排除的边界..."></textarea>
+        </div>
+        <div class="filter-group">
+          <div class="filter-label">核心中英文关键词（逗号分隔）</div>
+          <input type="text" id="dim-input-keywords" class="input" placeholder="solar, PPA, net zero, 碳中和, 太阳能基站" />
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <button class="btn btn-primary" id="btn-analyze-dim" onclick="analyzeDimension()">📊 提交前分析主题交叉重叠率</button>
+          <span style="font-size:11.5px;color:var(--text-muted)">实时结合 <code>dimensions.json</code> 与近 30 天向量样本测算重叠率</span>
+        </div>
+
+        <div id="dim-analysis-output" style="display:none" class="overlap-result-box"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-outline" onclick="closeModal('modal-dimension')">取消</button>
+        <button class="btn btn-emerald" id="btn-save-dim" onclick="saveNewDimension()">✅ 确认保存维度</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== MODAL 3: PRIVATE SOURCE INSPECTION WORKBENCH ======================== -->
+  <div class="modal-backdrop" id="modal-private" onclick="if(event.target===this) closeModal('modal-private')">
+    <div class="modal-dialog modal-xl">
+      <div class="modal-head">
+        <h3>🛡️ 本地私有信息上传审查台（PRIVATE_LOCAL 入库前串行三步检验）</h3>
+        <button class="modal-close" onclick="closeModal('modal-private')">×</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:grid;grid-template-columns:1fr 1.5fr;gap:14px">
+          <div>
+            <div class="drop-zone" id="private-drop-zone" onclick="document.getElementById('private-file-input').click()">
+              <input type="file" id="private-file-input" accept=".txt,.md,.json,.pdf" style="display:none" onchange="handlePrivateFileSelected(this.files[0])" />
+              <div style="font-size:22px;margin-bottom:4px">📂</div>
+              <div style="font-weight:700;font-size:13px">拖拽或点击选择本地文件</div>
+              <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px">支持 <code>.txt</code> / <code>.md</code> / <code>.json</code> / <code>.pdf</code>（官方财报、监管 PDF 自动解析）</div>
+              <div id="private-file-name" style="margin-top:6px;font-size:12px;color:var(--orange-dark);font-weight:700"></div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px">
+              <div>
+                <div class="filter-label">信源标签</div>
+                <input type="text" id="private-source-label" class="input" value="内部访谈/区域周报" />
+              </div>
+              <div>
+                <div class="filter-label">默认归属板块</div>
+                <select id="private-default-bu" class="select">
+                  <option value="GROUP">GROUP</option>
+                  <option value="FRANCE">FRANCE</option>
+                  <option value="EUROPE">EUROPE</option>
+                  <option value="OMEA">OMEA</option>
+                  <option value="OB" selected>OB</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div>
+            <div class="filter-label">或直接粘贴多条私有情报文本（按标题 <code>##</code>、<code>---</code> 或空行自动拆分）</div>
+            <textarea id="private-paste-text" class="textarea" rows="6" placeholder="示例：&#10;## Orange Business 欧洲主权云客户沟通纪要&#10;客户透露 Bleu 主权云将于 2027 Q1 在法国完成第二批金融客户迁移..."></textarea>
+          </div>
+        </div>
+
+        <div style="margin-top:12px;display:flex;align-items:center;gap:10px">
+          <button class="btn btn-orange" id="btn-inspect-private" onclick="runPrivateInspection()">🛡️ 执行入库前全面检查</button>
+          <span id="private-inspect-hint" style="font-size:12px;color:var(--text-muted)">串行执行：本地库查重 → 联网检索复核 → 冲突点并列对比</span>
+        </div>
+
+        <!-- 3-Step Serial Status Indicator -->
+        <div class="step-indicator" id="private-step-indicator">
+          <div class="step-pill" id="priv-step-1">① 本地历史库余弦查重</div>
+          <div class="step-pill" id="priv-step-2">② 实时联网权威复核</div>
+          <div class="step-pill" id="priv-step-3">③ 冲突点并列研判</div>
+        </div>
+
+        <div id="private-inspect-results"></div>
+      </div>
+      <div class="modal-foot">
+        <span id="private-commit-summary" style="margin-right:auto;font-size:12px;color:var(--text-secondary)"></span>
+        <button class="btn btn-outline" onclick="closeModal('modal-private')">关闭</button>
+        <button class="btn btn-emerald" id="btn-commit-private" onclick="commitPrivateDecisions()" disabled>📥 按逐条裁决提交入库</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== MODAL 4: ARCHIVE CONFIRMATION ======================== -->
+  <div class="modal-backdrop" id="modal-confirm-archive" onclick="if(event.target===this) closeModal('modal-confirm-archive')">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-head">
+        <h3>✅ 二次确认：手动归档关注热点</h3>
+        <button class="modal-close" onclick="closeModal('modal-confirm-archive')">×</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:13.5px;margin-bottom:10px">确定将以下热点移出实时监控并归档？</p>
+        <div id="confirm-archive-title" style="font-weight:800;padding:10px 12px;background:var(--orange-soft);border:1px solid var(--orange-border);border-radius:6px;margin-bottom:10px"></div>
+        <p style="font-size:12px;color:var(--text-muted)">归档后系统将停止每日定向检索该热点；你仍可随时在「历史归档回调」视图底部的已归档热点列表中一键重新激活。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-outline" onclick="closeModal('modal-confirm-archive')">取消</button>
+        <button class="btn btn-danger" id="btn-confirm-archive-exec" onclick="executeArchiveWatchlist()">确认手动归档</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== MODAL 5: EXPORTED BRIEF PREVIEW ======================== -->
+  <div class="modal-backdrop" id="modal-brief" onclick="if(event.target===this) closeModal('modal-brief')">
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <h3 id="brief-modal-title">📑 Markdown 专题简报预览</h3>
+        <button class="modal-close" onclick="closeModal('modal-brief')">×</button>
+      </div>
+      <div class="modal-body">
+        <pre class="code-pre" id="brief-modal-code"></pre>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-outline" onclick="copyText(document.getElementById('brief-modal-code').textContent, '已复制 Markdown 简报')">📋 复制 Markdown</button>
+        <button class="btn btn-orange" onclick="downloadBriefMarkdown()">⬇️ 下载 .md 文件</button>
+        <button class="btn btn-primary" onclick="closeModal('modal-brief')">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack"></div>
+
+  <script>
+    // =========================================================================
+    // Global Application State
+    // =========================================================================
+    const APP = {
+      dashboard: null,
+      activeView: "live",
+      selectedBU: "ALL",
+      selectedWatchlistId: null,
+      selectedDims: new Set(),
+      archiveResults: [],
+      archiveMode: "timeline",
+      archiveSelectedIds: new Set(),
+      selectedClusterId: null,
+      pendingArchiveWlId: null,
+      lastDimAnalysis: null,
+      privateFile: null,
+      privateInspectedItems: [],
+      drawerCurrentCode: "",
+      currentBrief: { title: "orange-brief", markdown: "" },
+    };
+
+    const BU_ORDER = ["ALL", "GROUP", "FRANCE", "EUROPE", "OMEA", "OB"];
+    const BU_LABELS = {
+      ALL: "全部板块",
+      GROUP: "集团整体",
+      FRANCE: "法国",
+      EUROPE: "欧洲",
+      OMEA: "中东与非洲",
+      OB: "企业业务",
+    };
+    const CHANNEL_LABELS = {
+      OFFICIAL: "官方发布",
+      PARTNER: "合作伙伴/监管",
+      VENDOR: "供应商通稿",
+      MAINSTREAM_MEDIA: "主流媒体",
+      PRIVATE_LOCAL: "本地私有信源",
+    };
+    const CLUSTER_COLORS = ["#FF7900", "#2563EB", "#059669", "#7C3AED", "#DB2777", "#0891B2", "#CA8A04", "#DC2626"];
+
+    // =========================================================================
+    // Utilities
+    // =========================================================================
+    function esc(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function showToast(msg, type = "info") {
+      const stack = document.getElementById("toast-stack");
+      const el = document.createElement("div");
+      el.className = `toast ${type}`;
+      el.textContent = msg;
+      stack.appendChild(el);
+      setTimeout(() => { el.remove(); }, 4200);
+    }
+
+    async function apiFetch(url, options = {}) {
+      const resp = await fetch(url, options);
+      const text = await resp.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      return data;
+    }
+
+    function copyText(text, msg = "已复制到剪贴板") {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast(msg, "success")).catch(() => showToast("复制失败", "error"));
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+        showToast(msg, "success");
+      }
+    }
+
+    function formatTime(iso) {
+      if (!iso) return "尚未刷新";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      return d.toLocaleString("zh-CN", { hour12: false });
+    }
+
+    function starsHtml(n) {
+      const k = Math.max(1, Math.min(5, Number(n) || 3));
+      return `<span class="stars" title="重要度 ${k}/5">${"★".repeat(k)}${"☆".repeat(5 - k)}</span>`;
+    }
+
+    function openModal(id) { document.getElementById(id).classList.add("open"); }
+    function closeModal(id) { document.getElementById(id).classList.remove("open"); }
+
+    // =========================================================================
+    // Load Dashboard & Render All Core Sections
+    // =========================================================================
+    async function loadDashboard() {
+      try {
+        APP.dashboard = await apiFetch("/api/dashboard");
+        renderHeaderAndKpis();
+        renderMarquee();
+        renderWatchlistPanel();
+        renderBuTabs();
+        renderDimensionFilters();
+        renderLiveFeed();
+        renderArchivedWatchlist();
+        renderClusterView();
+      } catch (err) {
+        showToast(`加载看板数据失败: ${err.message}`, "error");
+      }
+    }
+
+    function renderHeaderAndKpis() {
+      const d = APP.dashboard;
+      const st = d.state || {};
+      const feed = d.active_30d || { events: [], total: 0, active_count: 0, cooling_count: 0 };
+      const events = feed.events || [];
+      const cfg = d.config_status || {};
+      const groups = d.watchlist_groups || { front_screen: [], expired_sink: [], archived: [] };
+      const cluster = d.clusters_summary || {};
+
+      document.getElementById("hdr-last-refresh").textContent = formatTime(st.last_run_at || feed.generated_at);
+      document.getElementById("hdr-provider-badge").textContent =
+        `检索: ${cfg.search_provider || "gemini_grounding"} · 向量: ${cfg.embedding_provider || "gemini"}`;
+
+      const highCount = events.filter(e => Number(e.importance || 0) >= 4).length;
+      const privCount = events.filter(e => e.source_channel === "PRIVATE_LOCAL").length;
+
+      document.getElementById("kpi-total-val").textContent = feed.total || events.length;
+      document.getElementById("kpi-total-sub").textContent = `0–14d 活跃 ${feed.active_count || 0} · 15–30d 冷却 ${feed.cooling_count || 0}`;
+      document.getElementById("kpi-high-val").textContent = highCount;
+      document.getElementById("kpi-wl-val").textContent = (groups.front_screen || []).length + (groups.expired_sink || []).length;
+      document.getElementById("kpi-wl-sub").textContent =
+        `首屏 ${(groups.front_screen || []).length} · 末端沉底 ${(groups.expired_sink || []).length}`;
+      document.getElementById("kpi-priv-val").textContent = privCount;
+      document.getElementById("kpi-priv-sub").textContent = `最新专题簇: ${cluster.cluster_count || 0} 个`;
+    }
+
+    function renderMarquee() {
+      const events = (APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+      const high = events.filter(e => Number(e.importance || 0) >= 4);
+      const track = document.getElementById("alert-marquee");
+      if (!high.length) {
+        track.innerHTML = `<span class="marquee-item">暂无重要度 ≥ ★4 的高优战略预警，点击右上角「刷新看板 & 重点检索」采集最新情报。</span>`;
+        track.style.animation = "none";
+        return;
+      }
+      const itemsHtml = high.map(e => `
+        <span class="marquee-item" onclick="openAuditDrawer('${esc(e.event_id)}')">
+          <span class="marquee-bu">${esc(e.primary_bu)}</span>
+          <span>${"★".repeat(Math.min(5, e.importance || 4))} ${esc(e.title)}</span>
+          <span style="color:#94A3B8;font-size:11px">[${esc(e.published_date)}]</span>
+        </span>
+      `).join("");
+      // Duplicate for seamless marquee loop
+      track.innerHTML = itemsHtml + itemsHtml;
+      track.style.animation = "";
+    }
+
+    // =========================================================================
+    // KPI Quick Filters & Main View Switching
+    // =========================================================================
+    function applyKpiFilter(kind) {
+      document.querySelectorAll(".kpi-card").forEach(c => c.classList.remove("active-kpi"));
+      const map = { all: "kpi-all", high: "kpi-high", watchlist: "kpi-watchlist", private: "kpi-private" };
+      if (map[kind]) document.getElementById(map[kind]).classList.add("active-kpi");
+
+      switchView("live");
+      if (kind === "all") {
+        resetLiveFilters();
+      } else if (kind === "high") {
+        resetLiveFilters(false);
+        document.getElementById("live-importance").value = "4";
+        renderLiveFeed();
+      } else if (kind === "watchlist") {
+        document.getElementById("watchlist-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+      } else if (kind === "private") {
+        resetLiveFilters(false);
+        document.getElementById("live-channel").value = "PRIVATE_LOCAL";
+        renderLiveFeed();
+      }
+    }
+
+    function switchView(viewName) {
+      APP.activeView = viewName;
+      document.querySelectorAll(".view-tab").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.view === viewName);
+      });
+      document.querySelectorAll(".view-section").forEach(sec => {
+        sec.classList.toggle("active", sec.id === `view-${viewName}`);
+      });
+      if (viewName === "archive" && APP.archiveResults.length === 0) {
+        runArchiveQuery();
+      }
+      if (viewName === "cluster") {
+        renderClusterView();
+      }
+    }
+
+    // =========================================================================
+    // Watchlist Horizontal Sliding Window (Front Zone min-width:100% + Sink Zone)
+    // =========================================================================
+    function renderWatchlistPanel(recalledId = null) {
+      const groups = (APP.dashboard && APP.dashboard.watchlist_groups) || { front_screen: [], expired_sink: [] };
+      const front = groups.front_screen || [];
+      const sink = groups.expired_sink || [];
+
+      document.getElementById("wl-front-count-badge").textContent = `首屏监控: ${front.length} 项`;
+      document.getElementById("wl-sink-count").textContent = sink.length;
+      const sinkBtn = document.getElementById("btn-scroll-sink");
+      sinkBtn.style.display = sink.length > 0 ? "inline-flex" : "none";
+
+      const frontZone = document.getElementById("watchlist-front-zone");
+      if (!front.length) {
+        frontZone.innerHTML = `<div class="empty-state" style="grid-column:1/-1;padding:20px">首屏暂无活跃监控热点，点击右上角「+ 设置关注热点」或将末端到期热点延期召回。</div>`;
+      } else {
+        frontZone.innerHTML = front.map(item => renderWatchlistCardHtml(item, item.id === recalledId)).join("");
+      }
+
+      const sinkZone = document.getElementById("watchlist-sink-zone");
+      const sinkCards = document.getElementById("watchlist-sink-cards");
+      if (sink.length > 0) {
+        sinkZone.style.display = "flex";
+        sinkCards.innerHTML = sink.map(item => renderWatchlistCardHtml(item, false)).join("");
+      } else {
+        sinkZone.style.display = "none";
+        sinkCards.innerHTML = "";
+      }
+    }
+
+    function renderWatchlistCardHtml(item, isRecalled) {
+      const statusBadge = item.status === "ACTIVE"
+        ? `<span class="badge badge-active">● ACTIVE 活跃</span>`
+        : item.status === "WATCHING"
+          ? `<span class="badge badge-watching">◉ WATCHING 观察中</span>`
+          : `<span class="badge badge-expired">⚠ 到期沉底 · 待决策</span>`;
+
+      const dueText = item.days_until_due < 0
+        ? `<span style="color:#C2410C;font-weight:700">已超期 ${Math.abs(item.days_until_due)} 天</span>`
+        : `距到期 ${item.days_until_due} 天 (${esc(item.observation_due_date)})`;
+
+      const linkedCount = (item.linked_event_ids || []).length;
+      return `
+        <div class="wl-card status-${esc(item.status)} ${isRecalled ? "recalled-pulse" : ""}" data-wl-id="${esc(item.id)}">
+          <div>
+            <div class="wl-card-top">
+              <div style="display:flex;align-items:center;gap:5px">
+                <span class="badge badge-bu-${esc(item.primary_bu)}">${esc(item.primary_bu)}</span>
+                ${statusBadge}
+              </div>
+              <span style="font-size:11px;color:var(--text-muted)">静默 ${item.silent_days} 天</span>
+            </div>
+            <div class="wl-title" style="margin-top:6px">${esc(item.title)}</div>
+            <div class="wl-meta" style="margin-top:4px">
+              <span>${dueText}</span>
+              ${item.extended_count > 0 ? `<span>· 已延期 ${item.extended_count} 次</span>` : ""}
+              ${linkedCount > 0 ? `<a href="javascript:void(0)" onclick="filterByWatchlist('${esc(item.id)}', '${esc(item.title)}')">关联情报 ${linkedCount} 条</a>` : ""}
+            </div>
+            <div class="wl-keywords" style="margin-top:6px">
+              ${(item.keywords || []).slice(0, 4).map(k => `<span class="kw-chip">${esc(k)}</span>`).join("")}
+            </div>
+          </div>
+          <div class="wl-actions">
+            <button class="btn btn-xs btn-emerald" onclick="extendWatchlist('${esc(item.id)}')">🔄 继续保持关注 (+7天)</button>
+            <button class="btn btn-xs btn-outline" onclick="openArchiveConfirm('${esc(item.id)}', '${esc(item.title)}')">✅ 手动确认归档</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function scrollWatchlistTo(target) {
+      const vp = document.getElementById("watchlist-viewport");
+      if (target === "sink") {
+        vp.scrollTo({ left: vp.scrollWidth, behavior: "smooth" });
+        document.getElementById("btn-scroll-front").style.display = "inline-flex";
+      } else {
+        vp.scrollTo({ left: 0, behavior: "smooth" });
+        document.getElementById("btn-scroll-front").style.display = "none";
+      }
+    }
+
+    document.getElementById("watchlist-viewport").addEventListener("scroll", function () {
+      document.getElementById("btn-scroll-front").style.display = this.scrollLeft > 80 ? "inline-flex" : "none";
+    });
+
+    async function extendWatchlist(id) {
+      try {
+        const res = await apiFetch(`/api/watchlist/${encodeURIComponent(id)}/extend`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ days: 7 }),
+        });
+        showToast(`热点「${res.item.title}」已延期 +7 天至 ${res.item.observation_due_date}，已召回首屏监控区`, "success");
+        await loadDashboard();
+        scrollWatchlistTo("front");
+        renderWatchlistPanel(id);
+      } catch (err) {
+        showToast(`延期失败: ${err.message}`, "error");
+      }
+    }
+
+    function openArchiveConfirm(id, title) {
+      APP.pendingArchiveWlId = id;
+      document.getElementById("confirm-archive-title").textContent = title;
+      openModal("modal-confirm-archive");
+    }
+
+    async function executeArchiveWatchlist() {
+      if (!APP.pendingArchiveWlId) return;
+      try {
+        const res = await apiFetch(`/api/watchlist/${encodeURIComponent(APP.pendingArchiveWlId)}/archive`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirmed: true }),
+        });
+        closeModal("modal-confirm-archive");
+        APP.pendingArchiveWlId = null;
+        showToast(`热点「${res.item.title}」已手动归档（可在历史归档页随时恢复）`, "success");
+        await loadDashboard();
+      } catch (err) {
+        showToast(`归档失败: ${err.message}`, "error");
+      }
+    }
+
+    async function reactivateWatchlist(id) {
+      try {
+        const res = await apiFetch(`/api/watchlist/${encodeURIComponent(id)}/reactivate`, { method: "POST" });
+        showToast(`已重新激活热点「${res.item.title}」并恢复至首屏监控`, "success");
+        await loadDashboard();
+      } catch (err) {
+        showToast(`重新激活失败: ${err.message}`, "error");
+      }
+    }
+
+    function openWatchlistModal(prefill = null) {
+      document.getElementById("wl-linked-event-id").value = prefill && prefill.event_id ? prefill.event_id : "";
+      document.getElementById("wl-input-title").value = prefill && prefill.title ? prefill.title : "";
+      document.getElementById("wl-input-bu").value = prefill && prefill.primary_bu ? prefill.primary_bu : "GROUP";
+      document.getElementById("wl-input-keywords").value = prefill && prefill.keywords ? prefill.keywords.join(", ") : "";
+      openModal("modal-watchlist");
+    }
+
+    function pinEventToWatchlist(eventId) {
+      const events = (APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+      const ev = events.find(e => e.event_id === eventId);
+      if (!ev) return;
+      const ent = ev.entities || {};
+      const kws = [
+        ev.title_original || ev.title,
+        ...(ent.executives || []).slice(0, 2),
+        ...(ent.vendors_partners || []).slice(0, 2),
+      ].filter(Boolean);
+      openWatchlistModal({
+        event_id: ev.event_id,
+        title: ev.title,
+        primary_bu: ev.primary_bu,
+        keywords: kws,
+      });
+    }
+
+    async function submitNewWatchlist() {
+      const title = document.getElementById("wl-input-title").value.trim();
+      if (!title) return showToast("请输入热点主题名称", "error");
+      const bu = document.getElementById("wl-input-bu").value;
+      const kwRaw = document.getElementById("wl-input-keywords").value;
+      const keywords = kwRaw.split(/[\n,，;；]+/).map(s => s.trim()).filter(Boolean);
+      const linked_event_id = document.getElementById("wl-linked-event-id").value || null;
+
+      try {
+        const res = await apiFetch("/api/watchlist", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, primary_bu: bu, keywords, linked_event_id }),
+        });
+        closeModal("modal-watchlist");
+        showToast(`已新增持续关注热点「${res.item.title}」`, "success");
+        await loadDashboard();
+        scrollWatchlistTo("front");
+        renderWatchlistPanel(res.item.id);
+      } catch (err) {
+        showToast(`创建热点失败: ${err.message}`, "error");
+      }
+    }
+
+    // =========================================================================
+    // Live Feed: BU Tabs, Multi-Dimensional Sidebar, High-Density Cards
+    // =========================================================================
+    function renderBuTabs() {
+      const events = (APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+      const counts = { ALL: events.length };
+      for (const b of BU_ORDER.slice(1)) {
+        counts[b] = events.filter(e => e.primary_bu === b || (e.related_bus || []).includes(b)).length;
+      }
+      document.getElementById("bu-tabs-bar").innerHTML = BU_ORDER.map(code => `
+        <button class="bu-tab ${APP.selectedBU === code ? "active" : ""}" onclick="selectBuTab('${code}')">
+          <span>${BU_LABELS[code]}</span>
+          <span class="tab-count">${counts[code] || 0}</span>
+        </button>
+      `).join("");
+    }
+
+    function selectBuTab(bu) {
+      APP.selectedBU = bu;
+      renderBuTabs();
+      renderLiveFeed();
+    }
+
+    function renderDimensionFilters() {
+      const dims = APP.dashboard.dimensions || [];
+      document.getElementById("dim-count-label").textContent = `${dims.length} 维度`;
+
+      const container = document.getElementById("live-dimensions-filter");
+      container.innerHTML = dims.map(d => `
+        <div class="check-row">
+          <label>
+            <input type="checkbox" value="${esc(d.code)}" ${APP.selectedDims.has(d.code) ? "checked" : ""}
+              onchange="toggleDimFilter('${esc(d.code)}', this.checked)" />
+            <span>${esc(d.label)}</span>
+          </label>
+          ${d.is_custom ? `<span class="badge badge-custom-dim">自定义</span>` : ""}
+        </div>
+      `).join("");
+
+      // Sync Archive Dimension select as well
+      const archDimSel = document.getElementById("arch-dim");
+      const prevVal = archDimSel.value || "ALL";
+      archDimSel.innerHTML = `<option value="ALL">全部维度</option>` +
+        dims.map(d => `<option value="${esc(d.code)}">${esc(d.label)} (${esc(d.code)})</option>`).join("");
+      archDimSel.value = prevVal;
+    }
+
+    function toggleDimFilter(code, checked) {
+      if (checked) APP.selectedDims.add(code);
+      else APP.selectedDims.delete(code);
+      renderLiveFeed();
+    }
+
+    function filterByWatchlist(wlId, title) {
+      APP.selectedWatchlistId = wlId;
+      document.getElementById("active-wl-filter-banner").style.display = "block";
+      document.getElementById("active-wl-filter-name").textContent = title;
+      renderLiveFeed();
+    }
+
+    function clearWatchlistFilter() {
+      APP.selectedWatchlistId = null;
+      document.getElementById("active-wl-filter-banner").style.display = "none";
+      renderLiveFeed();
+    }
+
+    function resetLiveFilters(rerender = true) {
+      APP.selectedBU = "ALL";
+      APP.selectedDims.clear();
+      APP.selectedWatchlistId = null;
+      document.getElementById("active-wl-filter-banner").style.display = "none";
+      document.getElementById("live-keyword").value = "";
+      document.getElementById("live-heat").value = "ALL";
+      document.getElementById("live-importance").value = "1";
+      document.getElementById("live-density").value = "0";
+      document.getElementById("live-channel").value = "ALL";
+      document.querySelectorAll("#live-dimensions-filter input[type='checkbox']").forEach(cb => cb.checked = false);
+      renderBuTabs();
+      if (rerender) renderLiveFeed();
+    }
+
+    function renderLiveFeed() {
+      const events = (APP.dashboard && APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+      const dimMap = Object.fromEntries((APP.dashboard.dimensions || []).map(d => [d.code, d]));
+
+      const kw = (document.getElementById("live-keyword").value || "").trim().toLowerCase();
+      const heat = document.getElementById("live-heat").value;
+      const minImp = Number(document.getElementById("live-importance").value || 1);
+      const minDensity = Number(document.getElementById("live-density").value || 0);
+      const chan = document.getElementById("live-channel").value;
+      const sortMode = document.getElementById("live-sort").value;
+
+      let filtered = events.filter(ev => {
+        if (APP.selectedBU !== "ALL" && ev.primary_bu !== APP.selectedBU && !(ev.related_bus || []).includes(APP.selectedBU)) return false;
+        if (heat !== "ALL" && ev.heat_status !== heat) return false;
+        if (Number(ev.importance || 0) < minImp) return false;
+        if (Number(ev.info_density_score ?? 60) < minDensity) return false;
+        if (chan !== "ALL" && ev.source_channel !== chan) return false;
+        if (APP.selectedWatchlistId && ev.watchlist_id !== APP.selectedWatchlistId && !(ev.watchlist_ids || []).includes(APP.selectedWatchlistId)) return false;
+        if (APP.selectedDims.size > 0) {
+          const evDims = ev.dimensions || [];
+          if (![...APP.selectedDims].some(d => evDims.includes(d))) return false;
+        }
+        if (kw) {
+          const hay = `${ev.title || ""} ${ev.title_original || ""} ${ev.summary || ""} ${ev.strategic_significance || ""} ${ev.future_impact || ""} ${ev.evidence_quote_zh || ""} ${ev.evidence_quote || ""} ${ev.source_name || ""}`.toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      });
+
+      filtered.sort((a, b) => {
+        if (sortMode === "imp_desc") {
+          return (Number(b.importance || 0) - Number(a.importance || 0)) || (Number(b.info_density_score || 0) - Number(a.info_density_score || 0));
+        }
+        if (sortMode === "density_desc") {
+          return (Number(b.info_density_score || 0) - Number(a.info_density_score || 0)) || String(b.published_at || "").localeCompare(String(a.published_at || ""));
+        }
+        return String(b.published_at || "").localeCompare(String(a.published_at || ""));
+      });
+
+      document.getElementById("live-result-count").textContent = filtered.length;
+      const listEl = document.getElementById("live-feed-list");
+
+      if (!filtered.length) {
+        listEl.innerHTML = `<div class="empty-state">当前筛选条件下暂无匹配情报。可点击左侧「重置」或右上角「🔄 刷新看板 & 重点检索」。</div>`;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map(ev => {
+        const isHigh = Number(ev.importance || 0) >= 4;
+        const isPriv = ev.source_channel === "PRIVATE_LOCAL";
+        const srcCount = (ev.sources || []).length;
+        const dimBadges = (ev.dimensions || []).map(code => {
+          const dm = dimMap[code];
+          const cls = dm && dm.is_custom ? "badge-custom-dim" : "badge-dim";
+          return `<span class="badge ${cls}">${esc(dm ? dm.label : code)}</span>`;
+        }).join("");
+
+        const ents = ev.entities || {};
+        const entChips = [
+          ...(ents.executives || []).slice(0, 2).map(x => `<span class="kw-chip">👤 ${esc(x)}</span>`),
+          ...(ents.vendors_partners || []).slice(0, 2).map(x => `<span class="kw-chip">🤝 ${esc(x)}</span>`),
+        ].join("");
+
+        const origLink = ev.original_url && ev.original_url.startsWith("http")
+          ? `<a class="btn btn-xs btn-outline" href="${esc(ev.original_url)}" target="_blank" rel="noopener noreferrer">↗ 原始信源</a>`
+          : `<span class="badge badge-private">本地私有留档</span>`;
+
+        const displayQuote = (ev.evidence_quote_zh || "").trim() || (ev.evidence_quote || "").trim();
+        const sigText = (ev.strategic_significance || "").trim();
+        const impactText = (ev.future_impact || "").trim();
+        const crossText = (ev.cross_source_synthesis || "").trim();
+        const density = Number(ev.info_density_score ?? 60);
+        const densityCls = density >= 80 ? "badge-density-high" : (density >= 65 ? "badge-density-mid" : "badge-density-low");
+        const points = (ev.summary_points && ev.summary_points.length) ? ev.summary_points : [ev.summary || ""];
+        const hasPdf = ev.content_type === "pdf" || (ev.sources || []).some(s => s.content_type === "pdf");
+        const multiSrcPills = (ev.sources || []).length >= 2 ? `
+          <div class="source-pill-row">
+            <span style="font-size:11px;font-weight:700;color:var(--text-muted)">引用信源 (${(ev.sources || []).length})：</span>
+            ${(ev.sources || []).map(s => {
+              const isPdf = s.content_type === "pdf";
+              const isCross = s.role === "CROSS_REFERENCE";
+              const cls = isPdf ? "pdf-pill" : (isCross ? "cross-pill" : "");
+              const prefix = isPdf ? "📄 PDF · " : (isCross ? "🔀 " : "● ");
+              const label = `${prefix}${esc(s.source_name || "Source")}`;
+              return s.original_url && s.original_url.startsWith("http")
+                ? `<a class="source-pill ${cls}" href="${esc(s.original_url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.role || "PRIMARY")}">${label} ↗</a>`
+                : `<span class="source-pill ${cls}">${label}</span>`;
+            }).join("")}
+          </div>
+        ` : "";
+        return `
+          <article class="event-card ${isHigh ? "high-importance" : ""} ${isPriv ? "private-card" : ""}">
+            <div class="event-card-head">
+              <div class="event-badges">
+                <span class="badge badge-bu-${esc(ev.primary_bu)}">${esc(ev.primary_bu)} · ${esc(BU_LABELS[ev.primary_bu] || ev.primary_bu)}</span>
+                <span class="badge ${ev.heat_status === "ACTIVE" ? "badge-active" : "badge-cooling"}">${ev.heat_status === "ACTIVE" ? "🔥 活跃" : "❄️ 冷却"} (${ev.age_days ?? 0}d)</span>
+                ${isPriv ? `<span class="badge badge-private">🔒 PRIVATE_LOCAL</span>` : `<span class="badge badge-official">${esc(CHANNEL_LABELS[ev.source_channel] || ev.source_channel)}</span>`}
+                <span class="badge ${densityCls}" title="信源信息密度评分 (0-100)">📊 密度 ${density}</span>
+                ${hasPdf ? `<span class="badge" style="background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA">📄 PDF 报告</span>` : ""}
+                ${srcCount > 1 ? `<span class="badge badge-private">🔗 ${srcCount} 信源交叉综合</span>` : ""}
+                ${ev.watchlist_id ? `<span class="badge badge-expired">🎯 热点续报</span>` : ""}
+                ${ev.verification_status === "INTERNAL_UNVERIFIED" ? `<span class="badge badge-cooling">⚠ 内部待核实</span>` : ""}
+              </div>
+              <div style="display:flex;align-items:center;gap:10px">
+                ${starsHtml(ev.importance)}
+                <span style="font-size:11.5px;color:var(--text-muted);font-family:var(--font-mono)">${esc(ev.published_date)}</span>
+              </div>
+            </div>
+
+            <div class="event-title">${esc(ev.title)}</div>
+
+            <ul class="summary-bullets">
+              ${points.map(p => `<li>${esc(p)}</li>`).join("")}
+            </ul>
+
+            ${(sigText || impactText) ? `
+              <div class="insight-grid">
+                <div class="insight-box insight-significance">
+                  <div class="insight-title">🎯 核心战略意义</div>
+                  <div>${esc(sigText || "—")}</div>
+                </div>
+                <div class="insight-box insight-impact">
+                  <div class="insight-title">🔭 未来影响与研判</div>
+                  <div>${esc(impactText || "—")}</div>
+                </div>
+              </div>
+            ` : ""}
+
+            ${crossText ? `
+              <div class="insight-cross">
+                <div class="insight-title">🔀 多源交叉综合视角（${srcCount} 独立信源印证与互补）</div>
+                <div>${esc(crossText)}</div>
+              </div>
+            ` : ""}
+
+            ${multiSrcPills}
+
+            ${displayQuote ? `<div class="evidence-box">“${esc(displayQuote)}” — <strong>${esc(ev.source_name || "Source")}</strong></div>` : ""}
+
+            <div class="event-card-footer">
+              <div class="event-tags-row">${dimBadges}${entChips}</div>
+              <div class="event-actions-row">
+                ${origLink}
+                <button class="btn btn-xs btn-outline" onclick="openAuditDrawer('${esc(ev.event_id)}')">📄 信源审计 / 原文快照</button>
+                <button class="btn btn-xs btn-outline" onclick="pinEventToWatchlist('${esc(ev.event_id)}')">📌 设为持续关注</button>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join("");
+    }
+
+    // =========================================================================
+    // Right Slide-Over Audit Drawer (YAML Frontmatter MD & Snapshot)
+    // =========================================================================
+    async function openAuditDrawer(eventId) {
+      const drawer = document.getElementById("audit-drawer");
+      const body = document.getElementById("drawer-body");
+      document.getElementById("drawer-title").textContent = "加载信源审计与归档快照...";
+      document.getElementById("drawer-sub").textContent = eventId;
+      body.innerHTML = `<div style="padding:24px;text-align:center"><span class="spinner"></span> 正在读取本地归档文件...</div>`;
+      drawer.classList.add("open");
+
+      try {
+        const doc = await apiFetch(`/api/events/${encodeURIComponent(eventId)}/markdown`);
+        const ev = doc.event || {};
+        document.getElementById("drawer-title").textContent = ev.title || eventId;
+        document.getElementById("drawer-sub").textContent =
+          `${ev.primary_bu || ""} · ${ev.published_date || ""} · ${doc.markdown_path || ""}`;
+        APP.drawerCurrentCode = doc.markdown || "";
+
+        const sourcesList = doc.sources_enriched || ev.sources || [];
+        const roleLabelMap = { PRIMARY: "主信源", CORROBORATING: "同事件印证", CROSS_REFERENCE: "跨卡片交叉引用" };
+        const sourcesRows = sourcesList.map(s => {
+          const citedOthers = (s.referenced_events || []).filter(r => r.event_id !== ev.event_id);
+          const citedHtml = citedOthers.length
+            ? `<div style="margin-top:4px;font-size:11px;color:#6D28D9">
+                 📚 高密度信源 · 另被 <strong>${citedOthers.length}</strong> 张卡片共同引用：
+                 ${citedOthers.map(r => `<a href="javascript:void(0)" onclick="openAuditDrawer('${esc(r.event_id)}')" style="display:inline-block;margin-right:6px;color:#6D28D9">[${esc(r.primary_bu)}] ${esc(r.title.slice(0, 26))}…</a>`).join("")}
+               </div>`
+            : "";
+          const fmtBadge = s.content_type === "pdf"
+            ? `<span class="badge" style="background:#FEF2F2;color:#B91C1C">📄 PDF${s.page_count ? ` ${s.page_count}页` : ""}</span>`
+            : `<span class="badge badge-dim">🌐 HTML</span>`;
+          return `
+            <tr>
+              <td>
+                <strong>${esc(s.source_name)}</strong>
+                <div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap">
+                  ${fmtBadge}
+                  <span class="badge badge-watching">${esc(roleLabelMap[s.role] || s.role || "主信源")}</span>
+                </div>
+                ${citedHtml}
+              </td>
+              <td><code>${esc(s.source_channel)}</code></td>
+              <td style="font-family:var(--font-mono);font-size:11px">${esc((s.published_at || "").slice(0, 10))}</td>
+              <td>${s.original_url && s.original_url.startsWith("http")
+                ? `<a href="${esc(s.original_url)}" target="_blank" rel="noopener noreferrer">打开原始链接 ↗</a>`
+                : `<code>${esc(s.original_url || "private")}</code>`}</td>
+            </tr>
+          `;
+        }).join("");
+
+        const origQuoteBlock = ev.evidence_quote ? `
+          <div style="margin-bottom:12px;padding:9px 12px;background:#F8FAFC;border:1px solid var(--border);border-radius:6px;font-size:12px">
+            <div style="font-weight:700;color:var(--text-secondary);margin-bottom:4px">原语种标题与引句（保留溯源原文）</div>
+            ${ev.title_original ? `<div style="margin-bottom:4px"><strong>原标题：</strong>${esc(ev.title_original)}</div>` : ""}
+            <div style="font-style:italic;color:#475569">“${esc(ev.evidence_quote)}”</div>
+          </div>
+        ` : "";
+
+        body.innerHTML = `
+          ${origQuoteBlock}
+          <div style="margin-bottom:14px">
+            <div class="filter-label">100% 溯源信源清单（共 ${(ev.sources || []).length} 条）</div>
+            <table class="archive-table">
+              <thead><tr><th>信源名称</th><th>渠道</th><th>时间</th><th>真实链接</th></tr></thead>
+              <tbody>${sourcesRows}</tbody>
+            </table>
+          </div>
+          <div style="display:flex;gap:6px;margin-bottom:8px">
+            <button class="btn btn-sm btn-primary" id="tab-drawer-md" onclick="switchDrawerTab('md')">归档 Markdown (YAML Frontmatter)</button>
+            <button class="btn btn-sm btn-outline" id="tab-drawer-snap" onclick="switchDrawerTab('snap')">原始网页原语种快照 (${esc(doc.snapshot_path || "无")})</button>
+          </div>
+          <pre class="code-pre" id="drawer-code-view">${esc(doc.markdown || "")}</pre>
+        `;
+        body.dataset.md = doc.markdown || "";
+        body.dataset.snap = doc.snapshot || "（该事件暂无独立网页快照文件）";
+      } catch (err) {
+        body.innerHTML = `<div class="empty-state">加载失败: ${esc(err.message)}</div>`;
+      }
+    }
+
+    function switchDrawerTab(tab) {
+      const body = document.getElementById("drawer-body");
+      const codeEl = document.getElementById("drawer-code-view");
+      const btnMd = document.getElementById("tab-drawer-md");
+      const btnSnap = document.getElementById("tab-drawer-snap");
+      if (tab === "md") {
+        codeEl.textContent = body.dataset.md || "";
+        APP.drawerCurrentCode = codeEl.textContent;
+        btnMd.className = "btn btn-sm btn-primary";
+        btnSnap.className = "btn btn-sm btn-outline";
+      } else {
+        codeEl.textContent = body.dataset.snap || "";
+        APP.drawerCurrentCode = codeEl.textContent;
+        btnMd.className = "btn btn-sm btn-outline";
+        btnSnap.className = "btn btn-sm btn-primary";
+      }
+    }
+
+    function copyDrawerCode() { copyText(APP.drawerCurrentCode, "已复制归档源码"); }
+    function closeAuditDrawer() { document.getElementById("audit-drawer").classList.remove("open"); }
+
+    // =========================================================================
+    // Refresh Action (POST /api/refresh)
+    // =========================================================================
+    async function triggerRefresh() {
+      const btn = document.getElementById("btn-refresh");
+      const prog = document.getElementById("refresh-progress");
+      const progText = document.getElementById("refresh-progress-text");
+      btn.disabled = true;
+      prog.classList.add("visible");
+      progText.textContent = "Step 1/3 热点优先检索 → Step 2/3 五大板块采集 → Step 3/3 刷新滑动窗口...";
+
+      try {
+        const res = await apiFetch("/api/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bu: APP.selectedBU }),
+        });
+        showToast(
+          `刷新完成：新增 ${res.new_events_count} 条，合并 ${res.merged_events_count} 条，命中热点 ${(res.watchlist_hits || []).length} 项`,
+          "success"
+        );
+        await loadDashboard();
+      } catch (err) {
+        showToast(`刷新失败: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        prog.classList.remove("visible");
+      }
+    }
+
+    // =========================================================================
+    // Custom Dimension Overlap Analysis & Creation Modal
+    // =========================================================================
+    function openDimensionModal() {
+      APP.lastDimAnalysis = null;
+      document.getElementById("dim-analysis-output").style.display = "none";
+      openModal("modal-dimension");
+    }
+
+    async function analyzeDimension() {
+      const label = document.getElementById("dim-input-label").value.trim();
+      if (!label) return showToast("请先输入维度中文名称", "error");
+      const code = document.getElementById("dim-input-code").value.trim();
+      const description = document.getElementById("dim-input-desc").value.trim();
+      const keywords = document.getElementById("dim-input-keywords").value.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean);
+
+      const btn = document.getElementById("btn-analyze-dim");
+      btn.disabled = true;
+      btn.textContent = "⏳ 正在测算交叉重叠率...";
+      try {
+        const res = await apiFetch("/api/dimensions/analyze", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code, label, description, keywords }),
+        });
+        APP.lastDimAnalysis = res;
+        if (!code && res.candidate && res.candidate.code) {
+          document.getElementById("dim-input-code").value = res.candidate.code;
+        }
+        renderDimensionAnalysis(res);
+      } catch (err) {
+        showToast(`测算失败: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "📊 提交前分析主题交叉重叠率";
+      }
+    }
+
+    function renderDimensionAnalysis(res) {
+      const box = document.getElementById("dim-analysis-output");
+      box.style.display = "block";
+      const pct = Number(res.overlap_rate || 0);
+      const color = res.tier === "LOW" ? "#059669" : (res.tier === "MEDIUM" ? "#D97706" : "#DC2626");
+      const dashTotal = 251.2;
+      const dashOffset = dashTotal * (1 - Math.min(100, Math.max(0, pct)) / 100);
+
+      const barsHtml = (res.per_dimension_overlaps || []).map(d => `
+        <div class="entity-bar-row">
+          <div class="entity-bar-name" title="${esc(d.label)}">${esc(d.label)}</div>
+          <div class="entity-bar-track">
+            <div class="entity-bar-fill" style="width:${d.overlap_pct}%;background:${d.overlap_pct > 60 ? "#DC2626" : (d.overlap_pct >= 30 ? "#D97706" : "#059669")}"></div>
+          </div>
+          <span style="width:48px;text-align:right;font-weight:700;font-size:11.5px">${d.overlap_pct}%</span>
+        </div>
+      `).join("");
+
+      const samplesHtml = (res.overlapping_samples || []).length
+        ? (res.overlapping_samples || []).slice(0, 4).map(s => `
+            <div style="font-size:11.5px;padding:4px 0;border-bottom:1px dashed #E2E8F0">
+              <span class="badge badge-bu-${esc(s.primary_bu)}">${esc(s.primary_bu)}</span>
+              <span class="badge badge-dim">${esc(s.existing_dimension_label)}</span>
+              <strong>${esc(s.title)}</strong> (${esc(s.published_date)})
+            </div>
+          `).join("")
+        : `<div style="font-size:11.5px;color:var(--text-muted)">近 30 天样本中未发现明显交叉条目。</div>`;
+
+      const sug = res.rewrite_suggestion || {};
+      box.innerHTML = `
+        <div class="overlap-top-grid">
+          <div style="text-align:center">
+            <svg viewBox="0 0 100 100" width="110" height="110">
+              <circle cx="50" cy="50" r="40" fill="none" stroke="#E2E8F0" stroke-width="10"></circle>
+              <circle cx="50" cy="50" r="40" fill="none" stroke="${color}" stroke-width="10"
+                stroke-dasharray="${dashTotal}" stroke-dashoffset="${dashOffset}"
+                stroke-linecap="round" transform="rotate(-90 50 50)"></circle>
+              <text x="50" y="53" text-anchor="middle" font-size="20" font-weight="800" fill="${color}">${pct}%</text>
+              <text x="50" y="69" text-anchor="middle" font-size="9" fill="#64748B">交叉重叠率</text>
+            </svg>
+          </div>
+          <div>
+            <div style="font-weight:800;font-size:13.5px;color:${color};margin-bottom:4px">${esc(res.recommendation_text)}</div>
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px">
+              已匹配近 30 天样本: ${res.matched_30d_sample_count || 0} 条 · 引擎: ${res.embedding_used ? "Embedding + 样本联合测算" : "关键词 + 样本测算"}
+            </div>
+            ${barsHtml}
+          </div>
+        </div>
+
+        <div style="margin-top:12px">
+          <div class="filter-label">交叉重叠历史样本</div>
+          ${samplesHtml}
+        </div>
+
+        <div style="margin-top:12px;padding:11px 13px;background:#FFFFFF;border:1px solid var(--orange-border);border-radius:8px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+            <strong style="font-size:12.5px;color:#9A3412">✨ 边界改写建议</strong>
+            <button class="btn btn-xs btn-orange" onclick="adoptSuggestionAndRetest()">✨ 一键采纳建议并重测</button>
+          </div>
+          <div style="font-size:12px"><strong>建议名称：</strong>${esc(sug.suggested_label || "")}</div>
+          <div style="font-size:12px;margin-top:3px"><strong>建议说明：</strong>${esc(sug.suggested_description || "")}</div>
+          <div style="font-size:12px;margin-top:3px"><strong>建议关键词：</strong>${esc((sug.suggested_keywords || []).join(", "))}</div>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-top:4px">${esc(sug.rationale || "")}</div>
+        </div>
+      `;
+    }
+
+    function adoptSuggestionAndRetest() {
+      if (!APP.lastDimAnalysis || !APP.lastDimAnalysis.rewrite_suggestion) return;
+      const sug = APP.lastDimAnalysis.rewrite_suggestion;
+      if (sug.suggested_label) document.getElementById("dim-input-label").value = sug.suggested_label;
+      if (sug.suggested_description) document.getElementById("dim-input-desc").value = sug.suggested_description;
+      if (sug.suggested_keywords && sug.suggested_keywords.length) {
+        document.getElementById("dim-input-keywords").value = sug.suggested_keywords.join(", ");
+      }
+      analyzeDimension();
+    }
+
+    async function saveNewDimension() {
+      const label = document.getElementById("dim-input-label").value.trim();
+      const code = document.getElementById("dim-input-code").value.trim() || label;
+      const description = document.getElementById("dim-input-desc").value.trim();
+      const keywords = document.getElementById("dim-input-keywords").value.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean);
+      if (!label) return showToast("请填写维度名称", "error");
+
+      try {
+        const res = await apiFetch("/api/dimensions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code, label, description, keywords }),
+        });
+        closeModal("modal-dimension");
+        showToast(`已新增自定义维度「${res.dimension.label}」，左侧筛选栏与聚类热力矩阵已同步更新`, "success");
+        await loadDashboard();
+      } catch (err) {
+        showToast(`保存维度失败: ${err.message}`, "error");
+      }
+    }
+
+    // =========================================================================
+    // Private Source Inspection & Commit Workbench
+    // =========================================================================
+    function openPrivateModal() {
+      APP.privateFile = null;
+      APP.privateInspectedItems = [];
+      document.getElementById("private-file-name").textContent = "";
+      document.getElementById("private-inspect-results").innerHTML = "";
+      document.getElementById("private-commit-summary").textContent = "";
+      document.getElementById("btn-commit-private").disabled = true;
+      setPrivateStepState(0);
+      openModal("modal-private");
+    }
+
+    function handlePrivateFileSelected(file) {
+      if (!file) return;
+      APP.privateFile = file;
+      document.getElementById("private-file-name").textContent = `已选择文件: ${file.name} (${Math.ceil(file.size / 1024)} KB)`;
+    }
+
+    const dropZone = document.getElementById("private-drop-zone");
+    dropZone.addEventListener("dragover", e => { e.preventDefault(); dropZone.classList.add("dragover"); });
+    dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+    dropZone.addEventListener("drop", e => {
+      e.preventDefault();
+      dropZone.classList.remove("dragover");
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) handlePrivateFileSelected(e.dataTransfer.files[0]);
+    });
+
+    function setPrivateStepState(stage) {
+      const ids = ["priv-step-1", "priv-step-2", "priv-step-3"];
+      ids.forEach((id, idx) => {
+        const el = document.getElementById(id);
+        el.className = "step-pill";
+        if (stage === 4) el.classList.add("done");
+        else if (idx + 1 < stage) el.classList.add("done");
+        else if (idx + 1 === stage) el.classList.add("running");
+      });
+    }
+
+    async function runPrivateInspection() {
+      const text = document.getElementById("private-paste-text").value.trim();
+      const sourceLabel = document.getElementById("private-source-label").value.trim() || "本地私有信源";
+      const defaultBu = document.getElementById("private-default-bu").value;
+      if (!APP.privateFile && !text) {
+        return showToast("请上传 .txt/.md/.json 文件或粘贴文本", "error");
+      }
+
+      const btn = document.getElementById("btn-inspect-private");
+      btn.disabled = true;
+      btn.textContent = "⏳ 正在串行执行三步全面检查...";
+      setPrivateStepState(1);
+      const t1 = setTimeout(() => setPrivateStepState(2), 500);
+      const t2 = setTimeout(() => setPrivateStepState(3), 1100);
+
+      try {
+        let res;
+        if (APP.privateFile) {
+          const fd = new FormData();
+          fd.append("file", APP.privateFile);
+          if (text) fd.append("text", text);
+          fd.append("source_label", sourceLabel);
+          fd.append("primary_bu", defaultBu);
+          res = await apiFetch("/api/private-source/inspect", { method: "POST", body: fd });
+        } else {
+          res = await apiFetch("/api/private-source/inspect", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text, source_label: sourceLabel, primary_bu: defaultBu }),
+          });
+        }
+        clearTimeout(t1); clearTimeout(t2);
+        setPrivateStepState(4);
+        APP.privateInspectedItems = (res.items || []).map(it => ({
+          ...it,
+          user_decision: it.recommended_decision || "approve",
+        }));
+        renderPrivateInspectionResults(res);
+      } catch (err) {
+        clearTimeout(t1); clearTimeout(t2);
+        setPrivateStepState(0);
+        showToast(`检查失败: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🛡️ 执行入库前全面检查";
+      }
+    }
+
+    function renderPrivateInspectionResults(res) {
+      const container = document.getElementById("private-inspect-results");
+      const items = APP.privateInspectedItems;
+      if (!items.length) {
+        container.innerHTML = `<div class="empty-state">未解析出有效情报条目。</div>`;
+        return;
+      }
+
+      container.innerHTML = items.map((it, idx) => {
+        const verdictBadge = it.verdict === "DUPLICATE"
+          ? `<span class="badge" style="background:#E2E8F0;color:#334155">⛔ 重复建议剔除 (本地相似度 ${Math.round((it.step1_local_dedup.max_similarity || 0) * 100)}%)</span>`
+          : it.verdict === "CONFLICT"
+            ? `<span class="badge" style="background:#FEE2E2;color:#B91C1C">⚠️ 存在明显冲突 · 请人工核对</span>`
+            : `<span class="badge badge-active">✅ 验证通过 / 独家信息</span>`;
+
+        const dupMatches = (it.step1_local_dedup.matches || []).slice(0, 2).map(m => `
+          <div style="font-size:11.5px;color:#475569;margin-top:3px">
+            • 相似度 <strong>${Math.round(m.similarity * 100)}%</strong>: [${esc(m.published_date)}][${esc(m.primary_bu)}] ${esc(m.title)}
+          </div>
+        `).join("");
+
+        const conflictsHtml = (it.step3_conflict_analysis.conflicts || []).map(cf => `
+          <div class="conflict-compare">
+            <div class="conflict-col-local">
+              <div style="font-weight:700;color:#92400E;margin-bottom:3px">📝 本地私有表述（${esc(cf.aspect)}）</div>
+              <div>${esc(cf.local_claim)}</div>
+            </div>
+            <div class="conflict-col-web">
+              <div style="font-weight:700;color:#1E40AF;margin-bottom:3px">🌐 联网权威信源</div>
+              <div>${esc(cf.web_evidence)}</div>
+              ${cf.web_url ? `<div style="margin-top:4px"><a href="${esc(cf.web_url)}" target="_blank" rel="noopener noreferrer">↗ ${esc(cf.web_source_name || cf.web_url)}</a></div>` : ""}
+            </div>
+          </div>
+        `).join("");
+
+        const webLinks = (it.step2_web_verification.sources || []).map(ws => `
+          <a href="${esc(ws.url)}" target="_blank" rel="noopener noreferrer" class="kw-chip" style="color:var(--cobalt)">↗ ${esc(ws.source_name)}: ${esc(ws.title.slice(0, 42))}</a>
+        `).join("");
+
+        return `
+          <div class="inspect-item-card verdict-${esc(it.verdict)}">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span class="badge badge-bu-${esc(it.primary_bu)}">${esc(it.primary_bu)}</span>
+                ${verdictBadge}
+                <strong>#${idx + 1} ${esc(it.title)}</strong>
+              </div>
+              <select class="select" style="width:auto;font-weight:700" onchange="setPrivateItemDecision(${idx}, this.value)">
+                <option value="approve" ${it.user_decision === "approve" ? "selected" : ""}>✅ 放行入库 (PRIVATE_LOCAL)</option>
+                <option value="unverified" ${it.user_decision === "unverified" ? "selected" : ""}>🟡 标为内部待核实入库</option>
+                <option value="discard" ${it.user_decision === "discard" ? "selected" : ""}>🗑️ 放弃剔除</option>
+              </select>
+            </div>
+            <div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px">${esc(it.step3_conflict_analysis.note || "")}</div>
+            ${dupMatches ? `<div style="background:#F8FAFC;padding:6px 9px;border-radius:6px;margin-bottom:6px"><strong style="font-size:11px">本地库相似条目：</strong>${dupMatches}</div>` : ""}
+            ${conflictsHtml}
+            ${webLinks ? `<div style="margin-top:7px;display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span style="font-size:11px;color:var(--text-muted)">联网复核信源：</span>${webLinks}</div>` : ""}
+          </div>
+        `;
+      }).join("");
+
+      updatePrivateCommitSummary();
+    }
+
+    function setPrivateItemDecision(idx, val) {
+      if (APP.privateInspectedItems[idx]) {
+        APP.privateInspectedItems[idx].user_decision = val;
+        updatePrivateCommitSummary();
+      }
+    }
+
+    function updatePrivateCommitSummary() {
+      const items = APP.privateInspectedItems;
+      const app = items.filter(x => x.user_decision === "approve").length;
+      const unv = items.filter(x => x.user_decision === "unverified").length;
+      const dis = items.filter(x => x.user_decision === "discard").length;
+      document.getElementById("private-commit-summary").textContent =
+        `待提交：放行 ${app} 条 · 内部待核实 ${unv} 条 · 放弃 ${dis} 条`;
+      document.getElementById("btn-commit-private").disabled = (app + unv) === 0;
+    }
+
+    async function commitPrivateDecisions() {
+      const payloadItems = APP.privateInspectedItems.map(it => ({
+        decision: it.user_decision,
+        title: it.title,
+        content: it.content,
+        summary_points: it.summary_points || [],
+        primary_bu: it.primary_bu || "GROUP",
+        dimensions: it.dimensions || [],
+        importance: it.importance || 3,
+        published_date: it.published_date,
+        source_name: it.source_name || "本地私有信源",
+        evidence_quote: it.evidence_quote || "",
+        conflict_note: it.step3_conflict_analysis ? it.step3_conflict_analysis.note : "",
+      }));
+
+      try {
+        const res = await apiFetch("/api/private-source/commit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: payloadItems }),
+        });
+        closeModal("modal-private");
+        showToast(`私有信源入库完成：已入库 ${res.committed_count} 条，剔除 ${res.discarded_count} 条`, "success");
+        await loadDashboard();
+      } catch (err) {
+        showToast(`入库失败: ${err.message}`, "error");
+      }
+    }
+
+    // =========================================================================
+    // Historical Archive Retrieval (DuckDB + Semantic + Brief Export)
+    // =========================================================================
+    async function runArchiveQuery() {
+      const btn = document.getElementById("btn-run-archive-query");
+      btn.disabled = true;
+      btn.textContent = "⏳ 查询中...";
+      try {
+        const body = {
+          bu: document.getElementById("arch-bu").value,
+          dimension: document.getElementById("arch-dim").value || "ALL",
+          source_channel: document.getElementById("arch-channel").value,
+          date_from: document.getElementById("arch-date-from").value || null,
+          date_to: document.getElementById("arch-date-to").value || null,
+          min_importance: Number(document.getElementById("arch-min-imp").value || 1),
+          keyword: document.getElementById("arch-keyword").value.trim() || null,
+          semantic_query: document.getElementById("arch-semantic").value.trim() || null,
+          limit: 100,
+        };
+        const res = await apiFetch("/api/archive/query", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        APP.archiveResults = res.events || [];
+        APP.archiveSelectedIds.clear();
+        document.getElementById("arch-select-all").checked = false;
+        document.getElementById("arch-sql-display").textContent = res.executed_sql || "";
+        document.getElementById("arch-semantic-badge").style.display = res.semantic_reranked ? "inline-flex" : "none";
+        document.getElementById("arch-total-count").textContent = res.total || 0;
+        renderArchiveResults();
+      } catch (err) {
+        showToast(`归档查询失败: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔍 执行 DuckDB 混合回调";
+      }
+    }
+
+    function setArchiveMode(mode) {
+      APP.archiveMode = mode;
+      document.getElementById("btn-arch-mode-timeline").className = mode === "timeline" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+      document.getElementById("btn-arch-mode-table").className = mode === "table" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+      renderArchiveResults();
+    }
+
+    function toggleArchiveSelect(id, checked) {
+      if (checked) APP.archiveSelectedIds.add(id);
+      else APP.archiveSelectedIds.delete(id);
+      document.getElementById("arch-selected-count").textContent = APP.archiveSelectedIds.size;
+    }
+
+    function toggleArchiveSelectAll(checked) {
+      APP.archiveSelectedIds.clear();
+      if (checked) APP.archiveResults.forEach(e => APP.archiveSelectedIds.add(e.event_id));
+      document.getElementById("arch-selected-count").textContent = APP.archiveSelectedIds.size;
+      renderArchiveResults();
+    }
+
+    function renderArchiveResults() {
+      document.getElementById("arch-selected-count").textContent = APP.archiveSelectedIds.size;
+      const container = document.getElementById("arch-results-container");
+      const rows = APP.archiveResults;
+      if (!rows.length) {
+        container.innerHTML = `<div class="empty-state">当前归档条件下暂无记录。</div>`;
+        return;
+      }
+
+      if (APP.archiveMode === "table") {
+        container.innerHTML = `
+          <table class="archive-table">
+            <thead>
+              <tr>
+                <th style="width:34px">选</th>
+                <th style="width:95px">日期</th>
+                <th style="width:82px">板块</th>
+                <th>标题与要点</th>
+                <th style="width:80px">重要度</th>
+                <th style="width:110px">渠道 / 信源</th>
+                <th style="width:90px">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map(ev => `
+                <tr>
+                  <td><input type="checkbox" ${APP.archiveSelectedIds.has(ev.event_id) ? "checked" : ""} onchange="toggleArchiveSelect('${esc(ev.event_id)}', this.checked)" /></td>
+                  <td style="font-family:var(--font-mono);font-size:11.5px">${esc(ev.published_date)}</td>
+                  <td><span class="badge badge-bu-${esc(ev.primary_bu)}">${esc(ev.primary_bu)}</span></td>
+                  <td>
+                    <div style="font-weight:700">${esc(ev.title)}</div>
+                    <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px">${esc((ev.summary || "").slice(0, 140))}</div>
+                    ${ev.semantic_score !== undefined ? `<span class="badge badge-active" style="margin-top:4px">语义分 ${(ev.semantic_score * 100).toFixed(1)}%</span>` : ""}
+                  </td>
+                  <td>${starsHtml(ev.importance)}</td>
+                  <td style="font-size:11.5px">${esc(ev.source_name || "")}<br><span style="color:var(--text-muted)">${esc(ev.source_channel)}</span></td>
+                  <td><button class="btn btn-xs btn-outline" onclick="openAuditDrawer('${esc(ev.event_id)}')">审计 MD</button></td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `;
+      } else {
+        container.innerHTML = `<div class="feed-list">` + rows.map(ev => `
+          <div class="event-card" style="padding:12px 16px">
+            <div style="display:flex;align-items:flex-start;gap:10px">
+              <input type="checkbox" style="margin-top:4px;accent-color:var(--orange)" ${APP.archiveSelectedIds.has(ev.event_id) ? "checked" : ""}
+                onchange="toggleArchiveSelect('${esc(ev.event_id)}', this.checked)" />
+              <div style="flex:1">
+                <div class="event-card-head">
+                  <div class="event-badges">
+                    <span style="font-family:var(--font-mono);font-weight:700;font-size:12px;color:var(--orange-dark)">${esc(ev.published_date)}</span>
+                    <span class="badge badge-bu-${esc(ev.primary_bu)}">${esc(ev.primary_bu)}</span>
+                    <span class="badge badge-dim">${esc(CHANNEL_LABELS[ev.source_channel] || ev.source_channel)}</span>
+                    ${ev.semantic_score !== undefined ? `<span class="badge badge-active">语义相似度 ${(ev.semantic_score * 100).toFixed(1)}%</span>` : ""}
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    ${starsHtml(ev.importance)}
+                    <button class="btn btn-xs btn-outline" onclick="openAuditDrawer('${esc(ev.event_id)}')">📄 审计 MD</button>
+                  </div>
+                </div>
+                <div style="font-weight:800;font-size:14px;margin-bottom:4px">${esc(ev.title)}</div>
+                <div style="font-size:12.5px;color:var(--text-secondary)">${esc(ev.summary || "")}</div>
+              </div>
+            </div>
+          </div>
+        `).join("") + `</div>`;
+      }
+    }
+
+    async function exportSelectedBrief() {
+      const ids = [...APP.archiveSelectedIds];
+      if (!ids.length) return showToast("请先勾选至少一条历史情报", "error");
+      const btn = document.getElementById("btn-export-brief");
+      btn.disabled = true;
+      btn.textContent = "⏳ 正在合成简报...";
+      try {
+        const res = await apiFetch("/api/archive/export-brief", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ event_ids: ids, use_llm: true }),
+        });
+        APP.currentBrief = res;
+        document.getElementById("brief-modal-title").textContent = `📑 ${res.title}（${res.event_count} 条）`;
+        document.getElementById("brief-modal-code").textContent = res.markdown || "";
+        openModal("modal-brief");
+      } catch (err) {
+        showToast(`导出简报失败: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "📑 一键导出勾选简报 (MD)";
+      }
+    }
+
+    function downloadBriefMarkdown() {
+      const blob = new Blob([APP.currentBrief.markdown || ""], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `orange-intel-brief-${new Date().toISOString().slice(0, 10)}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function renderArchivedWatchlist() {
+      const archived = (APP.dashboard && APP.dashboard.watchlist_groups && APP.dashboard.watchlist_groups.archived) || [];
+      document.getElementById("archived-wl-count").textContent = `${archived.length} 项`;
+      const el = document.getElementById("archived-wl-list");
+      if (!archived.length) {
+        el.innerHTML = `<div style="font-size:12px;color:var(--text-muted)">暂无已手动归档的热点。</div>`;
+        return;
+      }
+      el.innerHTML = archived.map(w => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px dashed var(--border)">
+          <div>
+            <span class="badge badge-bu-${esc(w.primary_bu)}">${esc(w.primary_bu)}</span>
+            <strong style="margin-left:6px">${esc(w.title)}</strong>
+            <span style="font-size:11px;color:var(--text-muted);margin-left:8px">归档于 ${esc(formatTime(w.archived_at))}</span>
+          </div>
+          <button class="btn btn-xs btn-emerald" onclick="reactivateWatchlist('${esc(w.id)}')">♻️ 重新激活 (+7天)</button>
+        </div>
+      `).join("");
+    }
+
+    // =========================================================================
+    // Secondary Clustering Analytics (SVG UMAP Bubble Chart + Heatmap + Entities)
+    // =========================================================================
+    async function triggerClustering() {
+      const btn = document.getElementById("btn-run-cluster");
+      const months = Number(document.getElementById("cluster-months").value || 3);
+      btn.disabled = true;
+      btn.textContent = "⏳ 正在执行 UMAP / HDBSCAN 聚类...";
+      try {
+        const res = await apiFetch("/api/analytics/cluster", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ months, use_llm_insights: true }),
+        });
+        APP.dashboard.clusters_summary = res;
+        APP.selectedClusterId = res.clusters && res.clusters[0] ? res.clusters[0].cluster_id : null;
+        renderHeaderAndKpis();
+        renderClusterView();
+        showToast(`二次聚类完成：${res.total_events} 条事件聚为 ${res.cluster_count} 个专题簇 (${res.algorithm})`, "success");
+      } catch (err) {
+        showToast(`二次聚类失败: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🧬 重新运行二次聚类";
+      }
+    }
+
+    function renderClusterView() {
+      const data = (APP.dashboard && APP.dashboard.clusters_summary) || {};
+      const clusters = data.clusters || [];
+      const points = data.points || [];
+
+      document.getElementById("cluster-algo-badge").textContent = `算法: ${data.algorithm || "未运行"}`;
+      document.getElementById("cluster-meta-badge").textContent =
+        `样本: ${data.total_events || 0} · 专题簇: ${data.cluster_count || 0}`;
+
+      if (APP.selectedClusterId === null && clusters.length > 0) {
+        APP.selectedClusterId = clusters[0].cluster_id;
+      }
+
+      renderUmapSvg(points, clusters);
+      renderClusterDetail(clusters);
+      renderBuDimHeatmap(data.bu_dimension_matrix || {});
+      renderTopEntities(data.top_entities || {});
+    }
+
+    function renderUmapSvg(points, clusters) {
+      const svg = document.getElementById("umap-svg");
+      const pills = document.getElementById("cluster-pills");
+      const W = 640, H = 390, PAD_X = 96, PAD_Y = 56;
+
+      if (!points.length) {
+        svg.innerHTML = `<text x="320" y="195" text-anchor="middle" fill="#64748B" font-size="13">暂无聚类坐标数据，请点击右上角「🧬 重新运行二次聚类」</text>`;
+        pills.innerHTML = "";
+        return;
+      }
+
+      const xs = points.map(p => Number(p.x || 0));
+      const ys = points.map(p => Number(p.y || 0));
+      const minX = Math.min(...xs), maxX = Math.max(...xs);
+      const minY = Math.min(...ys), maxY = Math.max(...ys);
+      const spanX = (maxX - minX) || 1;
+      const spanY = (maxY - minY) || 1;
+      const sx = x => PAD_X + ((x - minX) / spanX) * (W - PAD_X * 2);
+      const sy = y => H - PAD_Y - ((y - minY) / spanY) * (H - PAD_Y * 2);
+
+      // Subtle architectural grid lines
+      let content = "";
+      for (let i = 1; i <= 4; i++) {
+        const gx = PAD_X + ((W - PAD_X * 2) * i) / 5;
+        const gy = PAD_Y + ((H - PAD_Y * 2) * i) / 5;
+        content += `<line x1="${gx}" y1="${PAD_Y - 14}" x2="${gx}" y2="${H - PAD_Y + 14}" stroke="#E2E8F0" stroke-dasharray="3 4" />`;
+        content += `<line x1="${PAD_X - 18}" y1="${gy}" x2="${W - PAD_X + 18}" y2="${gy}" stroke="#E2E8F0" stroke-dasharray="3 4" />`;
+      }
+
+      // Cluster centroid halos
+      clusters.forEach((c, idx) => {
+        const col = c.cluster_id < 0 ? "#94A3B8" : CLUSTER_COLORS[idx % CLUSTER_COLORS.length];
+        const cx = sx(c.centroid.x), cy = sy(c.centroid.y);
+        const r = Math.min(68, 24 + c.size * 5);
+        const isSel = c.cluster_id === APP.selectedClusterId;
+        const labelX = Math.max(92, Math.min(W - 92, cx));
+        const labelY = Math.max(20, cy - r - 6);
+        content += `
+          <g style="cursor:pointer" onclick="selectCluster(${c.cluster_id})">
+            <circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="${isSel ? 0.16 : 0.08}"
+              stroke="${col}" stroke-width="${isSel ? 2.2 : 1.1}" stroke-dasharray="${isSel ? "" : "4 3"}"></circle>
+            <text x="${labelX}" y="${labelY}" text-anchor="middle" font-size="11" font-weight="700" fill="#1E293B">
+              ${esc(c.cluster_name.slice(0, 14))} (${c.size})
+            </text>
+          </g>
+        `;
+      });
+
+      // Individual event bubbles
+      const colorByCid = {};
+      clusters.forEach((c, idx) => { colorByCid[c.cluster_id] = c.cluster_id < 0 ? "#94A3B8" : CLUSTER_COLORS[idx % CLUSTER_COLORS.length]; });
+
+      points.forEach((pt, idx) => {
+        const cx = sx(pt.x), cy = sy(pt.y);
+        const col = colorByCid[pt.cluster_id] || "#FF7900";
+        const r = 5.5 + Number(pt.importance || 3) * 1.6;
+        const isSel = pt.cluster_id === APP.selectedClusterId;
+        content += `
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="${isSel ? 0.92 : 0.65}"
+            stroke="#FFFFFF" stroke-width="1.8" style="cursor:pointer"
+            data-pt-idx="${idx}"
+            onmouseenter="showUmapTooltip(event, ${idx})"
+            onmouseleave="hideUmapTooltip()"
+            onclick="selectCluster(${pt.cluster_id})"></circle>
+        `;
+      });
+
+      svg.innerHTML = content;
+
+      pills.innerHTML = clusters.map((c, idx) => {
+        const col = c.cluster_id < 0 ? "#94A3B8" : CLUSTER_COLORS[idx % CLUSTER_COLORS.length];
+        return `
+          <button class="cluster-pill ${c.cluster_id === APP.selectedClusterId ? "active" : ""}" onclick="selectCluster(${c.cluster_id})">
+            <span style="width:9px;height:9px;border-radius:50%;background:${col};display:inline-block"></span>
+            <span>${esc(c.cluster_name)} (${c.size})</span>
+          </button>
+        `;
+      }).join("");
+    }
+
+    function showUmapTooltip(evt, ptIdx) {
+      const points = (APP.dashboard.clusters_summary && APP.dashboard.clusters_summary.points) || [];
+      const pt = points[ptIdx];
+      if (!pt) return;
+      const tip = document.getElementById("umap-tooltip");
+      const wrap = document.getElementById("umap-svg-wrap").getBoundingClientRect();
+      tip.innerHTML = `
+        <div style="font-weight:700;margin-bottom:2px">${esc(pt.title)}</div>
+        <div style="color:#CBD5E1;font-size:11px">${esc(pt.published_date)} · ${esc(pt.primary_bu)} · ★${pt.importance}</div>
+      `;
+      tip.style.display = "block";
+      tip.style.left = Math.min(wrap.width - 250, Math.max(8, evt.clientX - wrap.left + 12)) + "px";
+      tip.style.top = Math.max(8, evt.clientY - wrap.top - 52) + "px";
+    }
+    function hideUmapTooltip() { document.getElementById("umap-tooltip").style.display = "none"; }
+
+    function selectCluster(cid) {
+      APP.selectedClusterId = cid;
+      renderClusterView();
+    }
+
+    function renderClusterDetail(clusters) {
+      const target = clusters.find(c => c.cluster_id === APP.selectedClusterId) || clusters[0];
+      const body = document.getElementById("cluster-detail-body");
+      if (!target) {
+        document.getElementById("cluster-detail-title").textContent = "专题簇跨板块演进时间轴";
+        document.getElementById("cluster-detail-size").textContent = "暂无数据";
+        body.innerHTML = `<div class="empty-state" style="padding:28px 16px">点击「重新运行二次聚类」生成专题簇洞察。</div>`;
+        return;
+      }
+
+      document.getElementById("cluster-detail-title").textContent = target.cluster_name;
+      document.getElementById("cluster-detail-size").textContent = `${target.size} 条事件 · 均星 ★${target.avg_importance}`;
+
+      body.innerHTML = `
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px">
+          ${(target.bus || []).map(b => `<span class="badge badge-bu-${esc(b)}">${esc(b)}</span>`).join("")}
+          ${(target.dimensions || []).map(d => `<span class="badge badge-dim">${esc(d)}</span>`).join("")}
+          ${target.date_range && target.date_range.length ? `<span class="badge badge-watching">${esc(target.date_range.join(" → "))}</span>` : ""}
+        </div>
+        <div style="background:#FFFBF7;border:1px solid var(--orange-border);border-radius:8px;padding:10px 12px;font-size:12.5px;margin-bottom:10px">
+          <div style="font-weight:800;color:#9A3412;margin-bottom:3px">跨板块演进洞察</div>
+          <div>${esc(target.evolution_insight || "")}</div>
+        </div>
+        <div style="margin-bottom:12px">
+          <div class="filter-label">下月重点跟踪指标</div>
+          <ul class="summary-bullets">
+            ${(target.next_month_kpis || []).map(k => `<li>${esc(k)}</li>`).join("")}
+          </ul>
+        </div>
+        <div class="filter-label">事件演进时间轴</div>
+        <div style="max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
+          ${(target.timeline || []).map(t => `
+            <div style="padding:7px 9px;background:#F8FAFC;border:1px solid var(--border);border-radius:6px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <div>
+                <span style="font-family:var(--font-mono);font-size:11px;color:var(--orange-dark);font-weight:700">${esc(t.published_date)}</span>
+                <span class="badge badge-bu-${esc(t.primary_bu)}" style="margin:0 5px">${esc(t.primary_bu)}</span>
+                <a href="javascript:void(0)" onclick="openAuditDrawer('${esc(t.event_id)}')" style="font-weight:700;color:var(--text-primary)">${esc(t.title)}</a>
+              </div>
+              <span style="font-size:11px;color:#F59E0B;white-space:nowrap">★${t.importance}</span>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    }
+
+    function renderBuDimHeatmap(matrix) {
+      const dims = APP.dashboard.dimensions || [];
+      const bus = ["GROUP", "FRANCE", "EUROPE", "OMEA", "OB"];
+      const container = document.getElementById("bu-dim-heatmap");
+
+      // Also fallback compute from active_30d if cluster matrix is empty
+      let mat = matrix;
+      if (!Object.keys(mat || {}).length) {
+        mat = {};
+        const events = (APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+        for (const b of bus) {
+          mat[b] = {};
+          for (const d of dims) mat[b][d.code] = 0;
+        }
+        events.forEach(ev => {
+          const b = ev.primary_bu || "GROUP";
+          if (!mat[b]) mat[b] = {};
+          (ev.dimensions || []).forEach(dc => { mat[b][dc] = (mat[b][dc] || 0) + 1; });
+        });
+      }
+
+      let maxVal = 1;
+      bus.forEach(b => dims.forEach(d => { maxVal = Math.max(maxVal, (mat[b] && mat[b][d.code]) || 0); }));
+
+      container.innerHTML = `
+        <table class="heatmap-table">
+          <thead>
+            <tr>
+              <th>板块 \\ 维度</th>
+              ${dims.map(d => `<th title="${esc(d.description || d.label)}">${esc(d.label.slice(0, 8))}${d.is_custom ? " ★" : ""}</th>`).join("")}
+            </tr>
+          </thead>
+          <tbody>
+            ${bus.map(b => `
+              <tr>
+                <td><span class="badge badge-bu-${b}">${b}</span> <span style="font-size:11px;color:var(--text-muted)">${BU_LABELS[b]}</span></td>
+                ${dims.map(d => {
+                  const val = (mat[b] && mat[b][d.code]) || 0;
+                  const ratio = val / maxVal;
+                  const bg = val === 0 ? "#F8FAFC" : `rgba(255, 121, 0, ${(0.15 + ratio * 0.78).toFixed(2)})`;
+                  const fg = ratio > 0.55 ? "#FFFFFF" : (val === 0 ? "#94A3B8" : "#7C2D12");
+                  return `<td class="heatmap-cell" style="background:${bg};color:${fg}" onclick="jumpFromHeatmap('${b}','${esc(d.code)}')">${val}</td>`;
+                }).join("")}
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+    }
+
+    function jumpFromHeatmap(bu, dimCode) {
+      switchView("live");
+      resetLiveFilters(false);
+      APP.selectedBU = bu;
+      APP.selectedDims.add(dimCode);
+      renderBuTabs();
+      renderDimensionFilters();
+      renderLiveFeed();
+    }
+
+    function renderTopEntities(top) {
+      const groups = [
+        { title: "核心高管 (Executives)", items: top.executives || [], color: "#FF7900" },
+        { title: "供应商与生态伙伴 (Vendors & Partners)", items: top.vendors_partners || [], color: "#2563EB" },
+        { title: "监管机构 (Regulators)", items: top.regulators || [], color: "#059669" },
+      ];
+      const container = document.getElementById("top-entities-panel");
+      container.innerHTML = groups.map(g => {
+        const maxC = g.items.length ? Math.max(...g.items.map(x => x.count)) : 1;
+        const rows = g.items.length
+          ? g.items.slice(0, 5).map(it => `
+              <div class="entity-bar-row">
+                <div class="entity-bar-name" title="${esc(it.name)}">${esc(it.name)}</div>
+                <div class="entity-bar-track"><div class="entity-bar-fill" style="width:${Math.round((it.count / maxC) * 100)}%;background:${g.color}"></div></div>
+                <span style="width:26px;text-align:right;font-weight:700">${it.count}</span>
+              </div>
+            `).join("")
+          : `<div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px">暂无统计数据</div>`;
+        return `<div style="margin-bottom:12px"><div class="filter-label">${g.title}</div>${rows}</div>`;
+      }).join("");
+    }
+
+    // Boot
+    loadDashboard();
+  </script>
+</body>
+</html>
