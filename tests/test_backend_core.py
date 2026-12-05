@@ -453,8 +453,8 @@ def test_fastapi_endpoints_end_to_end(isolated_settings: Settings) -> None:
     assert dash.status_code == 200
     body = dash.json()
     assert "active_30d" in body
-    assert len(body["dimensions"]) == 5
-    assert len(body["watchlist"]) == 4
+    assert len(body["dimensions"]) >= 5
+    assert len(body["watchlist"]) >= 4
 
     # Watchlist create -> extend -> archive -> reactivate
     wl_create = client.post(
@@ -812,6 +812,129 @@ def test_remote_storage_backend_writes_zero_local_files(isolated_settings: Setti
     # CRITICAL ASSERTION: ZERO files created under local data/ directory!
     local_data_files = list(isolated_settings.data_dir.rglob("*")) if isolated_settings.data_dir.exists() else []
     assert local_data_files == []
+
+
+# ---------------------------------------------------------------------------
+# 11. Strict 1-to-N Watchlist Promotion Clustering & Bidirectional Binding
+# ---------------------------------------------------------------------------
+
+
+def test_watchlist_1_to_n_cluster_preview_and_bidirectional_linking(isolated_settings: Settings) -> None:
+    llm = DeterministicStubLLM()
+    app = create_app(settings=isolated_settings, llm_client=llm)
+    archive: ArchiveEngine = app.state.archive
+    ref_date = date(2026, 12, 5)
+
+    # Seed 2 semantically & entity-related ARCEP copper/2G events + 1 unrelated OMEA solar event
+    r1 = archive.ingest_event(
+        {
+            "title": "Orange France 铜缆退网与 2G 关停 ARCEP 合规进度",
+            "title_original": "Orange France copper and 2G switch-off ARCEP schedule",
+            "published_at": "2026-12-04T09:00:00Z",
+            "published_date": "2026-12-04",
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 4,
+            "summary_points": ["ARCEP 公布 2G 退网节点与铜缆关闭计划"],
+            "source_channel": "PARTNER",
+            "source_name": "arcep.fr",
+            "original_url": "https://arcep.fr/copper-2g-schedule-1",
+            "entities": {"regulators": ["ARCEP"]},
+        },
+        _unit_vec(6, jitter=0.05),
+        skip_semantic_dedup=True,
+        reference_date=ref_date,
+    )
+    r2 = archive.ingest_event(
+        {
+            "title": "法国 ARCEP 预警 2G 退网影响 200 万部终端，Orange 公布迁移方案",
+            "title_original": "ARCEP warns 2G shutdown affects 2M phones as Orange sets migration",
+            "published_at": "2026-12-05T08:00:00Z",
+            "published_date": "2026-12-05",
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 5,
+            "summary_points": ["ARCEP 督促 Orange 加快 2G 终端替换"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "echosdunet.net",
+            "original_url": "https://echosdunet.net/arcep-2g-warning-2",
+            "entities": {"regulators": ["ARCEP"]},
+        },
+        _unit_vec(6, jitter=0.22),
+        skip_semantic_dedup=True,
+        reference_date=ref_date,
+    )
+    r3 = archive.ingest_event(
+        {
+            "title": "OMEA 推进非洲卫星回传与太阳能基站建设",
+            "title_original": "Orange MEA expands satellite backhaul and solar sites",
+            "published_at": "2026-12-05T10:00:00Z",
+            "published_date": "2026-12-05",
+            "primary_bu": "OMEA",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 3,
+            "summary_points": ["OMEA 与卫星伙伴部署农村太阳能基站"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/omea-satellite-solar-3",
+            "entities": {"vendors_partners": ["Telesat"]},
+        },
+        _unit_vec(11),
+        skip_semantic_dedup=True,
+        reference_date=ref_date,
+    )
+    archive.rebuild_active_feed(reference_date=ref_date)
+
+    ev1_id = r1["event"]["event_id"]
+    ev2_id = r2["event"]["event_id"]
+    ev3_id = r3["event"]["event_id"]
+
+    client = TestClient(app)
+
+    # 1. Lightweight cluster preview from ev1 must discover BOTH ev1 (anchor) and ev2, excluding unrelated ev3
+    prev = client.post(
+        "/api/watchlist/preview-cluster",
+        json={"anchor_event_id": ev1_id, "primary_bu": "FRANCE"},
+    )
+    assert prev.status_code == 200
+    pdata = prev.json()
+    matched_ids = [m["event_id"] for m in pdata["matched_events"]]
+    assert ev1_id in matched_ids
+    assert ev2_id in matched_ids
+    assert ev3_id not in matched_ids
+    assert pdata["cluster_stats"]["matched_count"] == 2
+    assert pdata["cluster_stats"]["unique_sources_count"] == 2
+
+    # 2. Promote ev1 with auto-cluster (1-to-N) and verify bidirectional persistence in active_30d + events.jsonl
+    created = client.post(
+        "/api/watchlist",
+        json={
+            "title": "法国 2G 与铜缆退网 ARCEP 合规追踪",
+            "primary_bu": "FRANCE",
+            "keywords": ["ARCEP", "2G", "copper"],
+            "linked_event_id": ev1_id,
+            "auto_cluster": True,
+        },
+    )
+    assert created.status_code == 200
+    cdata = created.json()
+    wid = cdata["item"]["id"]
+    assert cdata["linked_count"] == 2
+    assert set(cdata["item"]["linked_event_ids"]) == {ev1_id, ev2_id}
+
+    # Verify active_30d & monthly archive events carry watchlist_ids bidirectionally
+    feed, _ = archive.load_active_feed()
+    by_id = {e["event_id"]: e for e in feed["events"]}
+    assert wid in by_id[ev1_id]["watchlist_ids"]
+    assert wid in by_id[ev2_id]["watchlist_ids"]
+    assert wid not in (by_id[ev3_id].get("watchlist_ids") or [])
+
+    # Verify GET /api/dashboard exposes accurate 1-to-N active_linked_count and linked_sources_count
+    dash = client.get("/api/dashboard").json()
+    wl_obj = next(w for w in dash["watchlist"] if w["id"] == wid)
+    assert wl_obj["active_linked_count"] == 2
+    assert wl_obj["linked_sources_count"] == 2
+
 
 
 

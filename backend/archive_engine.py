@@ -905,6 +905,64 @@ class ArchiveEngine:
             embs = np.zeros((0, 0), dtype=np.float32)
         return feed, embs
 
+    def link_events_to_watchlist(self, watchlist_id: str, event_ids: list[str]) -> list[str]:
+        """Bidirectionally bind 1-to-N events to a watchlist_id in active_30d.json and monthly events.jsonl."""
+        target_ids = list(dict.fromkeys(str(eid).strip() for eid in (event_ids or []) if str(eid).strip()))
+        if not watchlist_id or not target_ids:
+            return []
+
+        target_set = set(target_ids)
+        linked_found: list[str] = []
+        affected_months: set[str] = set()
+
+        # 1. Update hot 30d active feed in a single write
+        feed = self.storage.read_json("feed/active_30d.json", default=None)
+        if isinstance(feed, dict) and isinstance(feed.get("events"), list):
+            feed_changed = False
+            for ev in feed["events"]:
+                eid = ev.get("event_id")
+                if eid in target_set:
+                    wl_ids = list(dict.fromkeys([*(ev.get("watchlist_ids") or []), watchlist_id]))
+                    if ev.get("watchlist_ids") != wl_ids or not ev.get("watchlist_id"):
+                        ev["watchlist_ids"] = wl_ids
+                        if not ev.get("watchlist_id"):
+                            ev["watchlist_id"] = watchlist_id
+                        feed_changed = True
+                    linked_found.append(eid)
+                    ym = ev.get("archive_month") or str(ev.get("published_date") or "")[:7]
+                    if ym and len(ym) == 7:
+                        affected_months.add(ym)
+            if feed_changed:
+                self.storage.write_json("feed/active_30d.json", feed)
+
+        # Fallback: locate any target IDs not in active_30d across recent archive months
+        missing = target_set - set(linked_found)
+        if missing:
+            for ym in self.list_archive_months()[:3]:
+                affected_months.add(ym)
+
+        # 2. Persist watchlist_ids into affected monthly events.jsonl archives (1 write per month)
+        for ym in sorted(affected_months):
+            records = self.read_month_events(ym)
+            if not records:
+                continue
+            month_changed = False
+            for rec in records:
+                eid = rec.get("event_id")
+                if eid in target_set:
+                    wl_ids = list(dict.fromkeys([*(rec.get("watchlist_ids") or []), watchlist_id]))
+                    if rec.get("watchlist_ids") != wl_ids or not rec.get("watchlist_id"):
+                        rec["watchlist_ids"] = wl_ids
+                        if not rec.get("watchlist_id"):
+                            rec["watchlist_id"] = watchlist_id
+                        month_changed = True
+                    if eid not in linked_found:
+                        linked_found.append(eid)
+            if month_changed:
+                self.write_month_events(ym, records)
+
+        return list(dict.fromkeys(linked_found))
+
     def list_archive_months(self) -> list[str]:
         return self.storage.list_archive_months()
 

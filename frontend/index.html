@@ -932,9 +932,74 @@
       gap: 8px;
       box-shadow: var(--shadow-xs);
       transition: all 0.18s ease;
+      cursor: pointer;
+      position: relative;
     }
 
-    .wl-card:hover { box-shadow: var(--shadow-sm); border-color: #CBD5E1; }
+    .wl-card:hover {
+      box-shadow: var(--shadow-sm);
+      border-color: var(--orange-border);
+      transform: translateY(-1px);
+    }
+    .wl-card.active-filter {
+      border-color: var(--orange);
+      border-left-color: var(--orange);
+      background: linear-gradient(135deg, #FFFFFF 0%, #FFF7ED 100%);
+      box-shadow: 0 0 0 2px rgba(255, 121, 0, 0.22), var(--shadow-sm);
+    }
+    .wl-filter-hint-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: #F1F5F9;
+      color: #475569;
+    }
+    .wl-card.active-filter .wl-filter-hint-pill {
+      background: var(--orange);
+      color: #FFFFFF;
+    }
+
+    .wl-cluster-box {
+      margin-top: 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: #FAFCFF;
+      padding: 11px 12px;
+    }
+    .wl-cluster-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .wl-cluster-list {
+      max-height: 240px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .wl-cluster-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      font-size: 12px;
+      cursor: pointer;
+      transition: border-color 0.14s ease;
+    }
+    .wl-cluster-row:hover { border-color: var(--orange-border); }
+    .wl-cluster-row.is-anchor { border-left: 3px solid var(--orange); background: #FFFBF7; }
+    .wl-cluster-row.is-candidate { background: #F8FAFC; border-style: dashed; }
     .wl-card.status-WATCHING { border-left-color: var(--cobalt); }
     .wl-card.status-EXPIRED_PENDING_ARCHIVE {
       width: 340px;
@@ -2213,38 +2278,59 @@
 
   <!-- ======================== MODAL 1: CREATE WATCHLIST ======================== -->
   <div class="modal-backdrop" id="modal-watchlist" onclick="if(event.target===this) closeModal('modal-watchlist')">
-    <div class="modal-dialog modal-sm">
+    <div class="modal-dialog" style="width:min(700px,95vw)">
       <div class="modal-head">
-        <h3>🎯 设置持续关注热点（Watchlist）</h3>
+        <h3>🎯 设置持续关注热点（1-to-N 轻量聚类关联）</h3>
         <button class="modal-close" onclick="closeModal('modal-watchlist')">×</button>
       </div>
       <div class="modal-body">
         <input type="hidden" id="wl-linked-event-id" />
-        <div class="filter-group">
-          <div class="filter-label">热点主题名称 *</div>
-          <input type="text" id="wl-input-title" class="input" placeholder="如：OB 欧洲主权云 Bleu 政企客户落地进展" />
+        <div style="display:grid;grid-template-columns:1.6fr 1fr;gap:10px;margin-bottom:10px">
+          <div>
+            <div class="filter-label">热点主题名称 *</div>
+            <input type="text" id="wl-input-title" class="input" placeholder="如：OB 欧洲主权云 Bleu 政企客户落地进展" />
+          </div>
+          <div>
+            <div class="filter-label">所属核心板块</div>
+            <select id="wl-input-bu" class="select">
+              <option value="GROUP">GROUP · 集团整体</option>
+              <option value="FRANCE">FRANCE · 法国</option>
+              <option value="EUROPE">EUROPE · 欧洲</option>
+              <option value="OMEA">OMEA · 中东与非洲</option>
+              <option value="OB">OB · 企业业务</option>
+            </select>
+          </div>
         </div>
-        <div class="filter-group">
-          <div class="filter-label">所属核心板块</div>
-          <select id="wl-input-bu" class="select">
-            <option value="GROUP">GROUP · 集团整体</option>
-            <option value="FRANCE">FRANCE · 法国</option>
-            <option value="EUROPE">EUROPE · 欧洲</option>
-            <option value="OMEA">OMEA · 中东与非洲</option>
-            <option value="OB">OB · 企业业务</option>
-          </select>
+        <div class="filter-group" style="margin-bottom:10px">
+          <div class="filter-label">
+            <span>定向检索关键词（逗号或换行分隔，聚类自动聚合多卡实体）</span>
+            <button type="button" class="btn btn-xs btn-primary" id="btn-wl-rescan" onclick="runWatchlistClusterPreview(false)">🧬 轻量聚类扫描活跃情报</button>
+          </div>
+          <textarea id="wl-input-keywords" class="textarea" rows="2" placeholder="Orange Business sovereign cloud, Bleu cloud, Mistral AI Orange"></textarea>
         </div>
-        <div class="filter-group">
-          <div class="filter-label">定向检索关键词（逗号或换行分隔）</div>
-          <textarea id="wl-input-keywords" class="textarea" rows="3" placeholder="Orange Business sovereign cloud, Bleu cloud, Mistral AI Orange"></textarea>
+
+        <div class="wl-cluster-box" id="wl-cluster-preview-box">
+          <div class="wl-cluster-head">
+            <div style="font-size:12px;font-weight:800;color:var(--text-primary)" id="wl-cluster-summary">
+              🧬 轻量 1-to-N 聚类关联预览
+            </div>
+            <span style="font-size:11px;color:var(--text-muted)" id="wl-cluster-selected-count">已勾选 0 条</span>
+          </div>
+          <div class="wl-cluster-list" id="wl-cluster-list">
+            <div style="font-size:12px;color:var(--text-muted);padding:10px;text-align:center">
+              点击上方「🧬 轻量聚类扫描活跃情报」或从活跃区卡片升级时自动聚类匹配所有相关情报。
+            </div>
+          </div>
         </div>
-        <div style="font-size:11.5px;color:var(--text-muted);background:#F8FAFC;padding:9px 11px;border-radius:6px;border:1px solid var(--border)">
-          默认观察期为 <strong>7 天</strong>。每次刷新将最优先检索该热点；若超 7 天无新进展将移至滑动窗口末端沉底区，绝不自动归档。
+
+        <div style="font-size:11.5px;color:var(--text-muted);background:#F8FAFC;padding:8px 11px;border-radius:6px;border:1px solid var(--border);margin-top:10px">
+          默认观察期为 <strong>7 天</strong>。确认创建后，系统将严格建立 <strong>1 个热点 → N 条关联活跃情报</strong> 的双向绑定；点击热点卡片即可整体筛选关联情报与信源。
         </div>
       </div>
       <div class="modal-foot">
+        <span id="wl-modal-foot-hint" style="margin-right:auto;font-size:11.5px;color:var(--text-secondary)"></span>
         <button class="btn btn-outline" onclick="closeModal('modal-watchlist')">取消</button>
-        <button class="btn btn-orange" id="btn-submit-watchlist" onclick="submitNewWatchlist()">创建并加入首屏监控</button>
+        <button class="btn btn-orange" id="btn-submit-watchlist" onclick="submitNewWatchlist()">创建热点并绑定关联情报</button>
       </div>
     </div>
   </div>
@@ -2436,6 +2522,8 @@
       hideClusterNoise: Boolean(INITIAL_PREFS.hideClusterNoise),
       umapZoom: 1,
       pendingArchiveWlId: null,
+      wlPreviewData: null,
+      wlPreviewSelectedIds: new Set(),
       lastDimAnalysis: null,
       privateFile: null,
       privateInspectedItems: [],
@@ -2830,6 +2918,19 @@
       }
     }
 
+    function getWatchlistById(wlId) {
+      if (!wlId || !APP.dashboard) return null;
+      return (APP.dashboard.watchlist || []).find(w => w.id === wlId) || null;
+    }
+
+    function eventMatchesWatchlist(ev, wlId) {
+      if (!wlId || !ev) return true;
+      if (ev.watchlist_id === wlId || (ev.watchlist_ids || []).includes(wlId)) return true;
+      const wl = getWatchlistById(wlId);
+      if (wl && Array.isArray(wl.linked_event_ids) && wl.linked_event_ids.includes(ev.event_id)) return true;
+      return false;
+    }
+
     function renderWatchlistCardHtml(item, isRecalled) {
       const statusBadge = item.status === "ACTIVE"
         ? `<span class="badge badge-active">● ACTIVE 活跃</span>`
@@ -2841,30 +2942,39 @@
         ? `<span style="color:#C2410C;font-weight:700">已超期 ${Math.abs(item.days_until_due)} 天</span>`
         : `距到期 ${item.days_until_due} 天 (${esc(item.observation_due_date)})`;
 
-      const linkedCount = (item.linked_event_ids || []).length;
+      const isSelected = APP.selectedWatchlistId === item.id;
+      const linkedCount = Number(item.active_linked_count ?? (item.linked_event_ids || []).length);
+      const linkedSrcCount = Number(item.linked_sources_count ?? 0);
+      const countText = linkedCount > 0
+        ? `🎯 关联 ${linkedCount} 条情报${linkedSrcCount > 0 ? ` · ${linkedSrcCount} 信源` : ""}`
+        : `🎯 暂无活跃关联`;
+
       return `
-        <div class="wl-card status-${esc(item.status)} ${isRecalled ? "recalled-pulse" : ""}" data-wl-id="${esc(item.id)}">
+        <div class="wl-card status-${esc(item.status)} ${isRecalled ? "recalled-pulse" : ""} ${isSelected ? "active-filter" : ""}"
+             data-wl-id="${esc(item.id)}"
+             onclick="toggleWatchlistFilter(${jsArg(item.id)}, ${jsArg(item.title)})"
+             title="${isSelected ? "点击取消热点筛选" : "点击卡片整体筛选该热点的关联情报与信源"}">
           <div>
             <div class="wl-card-top">
-              <div style="display:flex;align-items:center;gap:5px">
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
                 <span class="badge badge-bu-${esc(item.primary_bu)}">${esc(item.primary_bu)}</span>
                 ${statusBadge}
               </div>
               <span style="font-size:11px;color:var(--text-muted)">静默 ${item.silent_days} 天</span>
             </div>
             <div class="wl-title" style="margin-top:6px">${esc(item.title)}</div>
-            <div class="wl-meta" style="margin-top:4px">
+            <div class="wl-meta" style="margin-top:5px">
               <span>${dueText}</span>
               ${item.extended_count > 0 ? `<span>· 已延期 ${item.extended_count} 次</span>` : ""}
-              ${linkedCount > 0 ? `<a href="javascript:void(0)" onclick="filterByWatchlist('${esc(item.id)}', '${esc(item.title)}')">关联情报 ${linkedCount} 条</a>` : ""}
+              <span class="wl-filter-hint-pill">${isSelected ? "✓ 筛选中 · 点击取消" : countText}</span>
             </div>
             <div class="wl-keywords" style="margin-top:6px">
               ${(item.keywords || []).slice(0, 4).map(k => `<span class="kw-chip">${esc(k)}</span>`).join("")}
             </div>
           </div>
-          <div class="wl-actions">
-            <button class="btn btn-xs btn-emerald" onclick="extendWatchlist('${esc(item.id)}')">🔄 继续保持关注 (+7天)</button>
-            <button class="btn btn-xs btn-outline" onclick="openArchiveConfirm('${esc(item.id)}', '${esc(item.title)}')">✅ 手动确认归档</button>
+          <div class="wl-actions" onclick="event.stopPropagation()">
+            <button class="btn btn-xs btn-emerald" onclick="event.stopPropagation(); extendWatchlist(${jsArg(item.id)})">🔄 继续保持关注 (+7天)</button>
+            <button class="btn btn-xs btn-outline" onclick="event.stopPropagation(); openArchiveConfirm(${jsArg(item.id)}, ${jsArg(item.title)})">✅ 手动确认归档</button>
           </div>
         </div>
       `;
@@ -2936,11 +3046,22 @@
     }
 
     function openWatchlistModal(prefill = null) {
-      document.getElementById("wl-linked-event-id").value = prefill && prefill.event_id ? prefill.event_id : "";
+      APP.wlPreviewData = null;
+      APP.wlPreviewSelectedIds = new Set();
+      const linkedId = prefill && prefill.event_id ? prefill.event_id : "";
+      document.getElementById("wl-linked-event-id").value = linkedId;
       document.getElementById("wl-input-title").value = prefill && prefill.title ? prefill.title : "";
       document.getElementById("wl-input-bu").value = prefill && prefill.primary_bu ? prefill.primary_bu : "GROUP";
       document.getElementById("wl-input-keywords").value = prefill && prefill.keywords ? prefill.keywords.join(", ") : "";
+      document.getElementById("wl-cluster-summary").textContent = "🧬 轻量 1-to-N 聚类关联预览";
+      document.getElementById("wl-cluster-selected-count").textContent = "已勾选 0 条";
+      document.getElementById("wl-modal-foot-hint").textContent = "";
+      document.getElementById("wl-cluster-list").innerHTML = `<div style="font-size:12px;color:var(--text-muted);padding:10px;text-align:center">点击上方「🧬 轻量聚类扫描活跃情报」自动发现并关联所有相关活跃情报。</div>`;
       openModal("modal-watchlist");
+
+      if (linkedId || (prefill && (prefill.title || (prefill.keywords && prefill.keywords.length)))) {
+        runWatchlistClusterPreview(true);
+      }
     }
 
     function pinEventToWatchlist(eventId) {
@@ -2949,9 +3070,9 @@
       if (!ev) return;
       const ent = ev.entities || {};
       const kws = [
-        ev.title_original || ev.title,
         ...(ent.executives || []).slice(0, 2),
         ...(ent.vendors_partners || []).slice(0, 2),
+        ...(ent.regulators || []).slice(0, 1),
       ].filter(Boolean);
       openWatchlistModal({
         event_id: ev.event_id,
@@ -2961,6 +3082,109 @@
       });
     }
 
+    async function runWatchlistClusterPreview(autoFillKeywords = false) {
+      const anchor_event_id = document.getElementById("wl-linked-event-id").value || null;
+      const title = document.getElementById("wl-input-title").value.trim();
+      const primary_bu = document.getElementById("wl-input-bu").value;
+      const kwRaw = document.getElementById("wl-input-keywords").value;
+      const keywords = kwRaw.split(/[\n,，;；]+/).map(s => s.trim()).filter(Boolean);
+
+      if (!anchor_event_id && !title && !keywords.length) {
+        return showToast("请先输入热点主题或关键词再扫描", "error");
+      }
+
+      const btn = document.getElementById("btn-wl-rescan");
+      const listEl = document.getElementById("wl-cluster-list");
+      const sumEl = document.getElementById("wl-cluster-summary");
+      btn.disabled = true;
+      btn.textContent = "⏳ 聚类扫描中...";
+      sumEl.textContent = "⏳ 正在对 30 日活跃情报执行轻量向量 + 实体聚类...";
+      listEl.innerHTML = `<div style="padding:14px;text-align:center;font-size:12px;color:var(--text-muted)"><span class="spinner"></span> 正在检索同主题关联情报...</div>`;
+
+      try {
+        const res = await apiFetch("/api/watchlist/preview-cluster", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ anchor_event_id, title, primary_bu, keywords, max_matches: 15 }),
+        });
+        APP.wlPreviewData = res;
+        APP.wlPreviewSelectedIds = new Set((res.matched_events || []).map(m => m.event_id));
+        if (autoFillKeywords && res.suggested_keywords && res.suggested_keywords.length) {
+          document.getElementById("wl-input-keywords").value = res.suggested_keywords.join(", ");
+        }
+        renderWatchlistClusterPreview();
+      } catch (err) {
+        sumEl.textContent = "⚠️ 轻量聚类扫描失败";
+        listEl.innerHTML = `<div style="padding:10px;font-size:12px;color:var(--crimson)">${esc(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🧬 轻量聚类扫描活跃情报";
+      }
+    }
+
+    function toggleWlPreviewEvent(eventId, checked) {
+      if (checked) APP.wlPreviewSelectedIds.add(eventId);
+      else APP.wlPreviewSelectedIds.delete(eventId);
+      updateWlPreviewCounts();
+    }
+
+    function updateWlPreviewCounts() {
+      const n = APP.wlPreviewSelectedIds.size;
+      const cntEl = document.getElementById("wl-cluster-selected-count");
+      const footEl = document.getElementById("wl-modal-foot-hint");
+      const btn = document.getElementById("btn-submit-watchlist");
+      if (cntEl) cntEl.textContent = `已勾选 ${n} 条关联情报`;
+      if (footEl) footEl.textContent = n > 0 ? `提交后将双向绑定 1 个热点 → ${n} 条活跃情报` : "未勾选历史情报，仅创建热点追踪规则";
+      if (btn) btn.textContent = n > 0 ? `创建热点并绑定 ${n} 条情报` : "创建并加入首屏监控";
+    }
+
+    function renderWatchlistClusterPreview() {
+      const res = APP.wlPreviewData;
+      const listEl = document.getElementById("wl-cluster-list");
+      const sumEl = document.getElementById("wl-cluster-summary");
+      if (!res) return;
+
+      const matched = res.matched_events || [];
+      const candidates = res.candidate_events || [];
+      const stats = res.cluster_stats || {};
+
+      sumEl.innerHTML = `🧬 轻量聚类命中 <strong style="color:var(--orange-dark)">${matched.length}</strong> 条活跃情报 · 覆盖 <strong>${stats.unique_sources_count || 0}</strong> 个独立信源${res.embedding_used ? ` <span class="badge badge-active" style="margin-left:4px">向量+实体</span>` : ""}`;
+
+      if (!matched.length && !candidates.length) {
+        listEl.innerHTML = `<div style="padding:12px;text-align:center;font-size:12px;color:var(--text-muted)">近 30 天活跃区暂未发现高相关情报，后续刷新将按关键词自动定向捕获。</div>`;
+        updateWlPreviewCounts();
+        return;
+      }
+
+      const renderRow = (it, isCand) => {
+        const checked = APP.wlPreviewSelectedIds.has(it.event_id);
+        return `
+          <label class="wl-cluster-row ${it.is_anchor ? "is-anchor" : ""} ${isCand ? "is-candidate" : ""}">
+            <input type="checkbox" style="margin-top:3px;accent-color:var(--orange)" ${checked ? "checked" : ""}
+              onchange="toggleWlPreviewEvent(${jsArg(it.event_id)}, this.checked)" />
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:2px">
+                <span class="badge badge-bu-${esc(it.primary_bu)}">${esc(it.primary_bu)}</span>
+                ${it.is_anchor ? `<span class="badge badge-expired">📌 主锚点</span>` : `<span class="badge ${isCand ? "badge-dim" : "badge-active"}">${isCand ? "可选候选" : "聚类命中"} ${it.similarity_pct}%</span>`}
+                <span style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-muted)">${esc(it.published_date)}</span>
+                <span style="font-size:10.5px;color:var(--text-muted)">· ${it.sources_count || 1} 信源</span>
+              </div>
+              <div style="font-weight:700;color:var(--text-primary);line-height:1.35">${esc(it.title)}</div>
+              <div style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc((it.match_reasons || []).join(" · "))}</div>
+            </div>
+          </label>
+        `;
+      };
+
+      let html = matched.map(m => renderRow(m, false)).join("");
+      if (candidates.length) {
+        html += `<div style="font-size:11px;font-weight:700;color:var(--text-muted);margin:4px 2px 0">其他弱相关候选（可手动勾选纳入本热点）：</div>`;
+        html += candidates.map(c => renderRow(c, true)).join("");
+      }
+      listEl.innerHTML = html;
+      updateWlPreviewCounts();
+    }
+
     async function submitNewWatchlist() {
       const title = document.getElementById("wl-input-title").value.trim();
       if (!title) return showToast("请输入热点主题名称", "error");
@@ -2968,20 +3192,35 @@
       const kwRaw = document.getElementById("wl-input-keywords").value;
       const keywords = kwRaw.split(/[\n,，;；]+/).map(s => s.trim()).filter(Boolean);
       const linked_event_id = document.getElementById("wl-linked-event-id").value || null;
+      const linked_event_ids = [...APP.wlPreviewSelectedIds];
+      const btn = document.getElementById("btn-submit-watchlist");
+      btn.disabled = true;
+      btn.textContent = "⏳ 正在创建并回写关联...";
 
       try {
         const res = await apiFetch("/api/watchlist", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title, primary_bu: bu, keywords, linked_event_id }),
+          body: JSON.stringify({
+            title,
+            primary_bu: bu,
+            keywords,
+            linked_event_id,
+            linked_event_ids,
+            auto_cluster: linked_event_ids.length === 0,
+          }),
         });
         closeModal("modal-watchlist");
-        showToast(`已新增持续关注热点「${res.item.title}」`, "success");
+        const linkedCnt = Number(res.linked_count ?? (res.item.linked_event_ids || []).length);
+        showToast(`已创建热点「${res.item.title}」并完成 1-to-N 关联（共 ${linkedCnt} 条活跃情报）`, "success");
         await loadDashboard();
         scrollWatchlistTo("front");
         renderWatchlistPanel(res.item.id);
       } catch (err) {
         showToast(`创建热点失败: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "创建热点并绑定关联情报";
       }
     }
 
@@ -2992,15 +3231,36 @@
 
     function renderAnalyticsStrip() {
       const feed = (APP.dashboard && APP.dashboard.active_30d) || { events: [] };
-      const events = feed.events || [];
+      const allEvents = feed.events || [];
       const srcSummary = (APP.dashboard && APP.dashboard.sources_summary) || {};
+      const activeWl = APP.selectedWatchlistId ? getWatchlistById(APP.selectedWatchlistId) : null;
+      const scopedEvents = activeWl
+        ? allEvents.filter(ev => eventMatchesWatchlist(ev, APP.selectedWatchlistId))
+        : allEvents;
 
-      document.getElementById("src-summary-total").textContent = `总信源: ${srcSummary.total_sources || 0}`;
-      document.getElementById("src-summary-multi").textContent = `多卡共引: ${srcSummary.multi_cited_sources_count || 0}`;
-      document.getElementById("src-summary-pdf").textContent = `PDF 报告: ${srcSummary.pdf_sources_count || 0}`;
+      if (activeWl) {
+        const uniqueSrcSet = new Set();
+        let pdfCnt = 0;
+        let multiCnt = 0;
+        scopedEvents.forEach(ev => {
+          const srcs = (ev.sources && ev.sources.length) ? ev.sources : [{ source_name: ev.source_name, content_type: ev.content_type }];
+          if (srcs.length >= 2) multiCnt += 1;
+          srcs.forEach(s => {
+            if (s.source_name) uniqueSrcSet.add(s.source_name);
+            if (s.content_type === "pdf" || ev.content_type === "pdf") pdfCnt += 1;
+          });
+        });
+        document.getElementById("src-summary-total").textContent = `热点关联信源: ${uniqueSrcSet.size}`;
+        document.getElementById("src-summary-multi").textContent = `热点多源卡: ${multiCnt}`;
+        document.getElementById("src-summary-pdf").textContent = `热点 PDF: ${pdfCnt}`;
+      } else {
+        document.getElementById("src-summary-total").textContent = `总信源: ${srcSummary.total_sources || 0}`;
+        document.getElementById("src-summary-multi").textContent = `多卡共引: ${srcSummary.multi_cited_sources_count || 0}`;
+        document.getElementById("src-summary-pdf").textContent = `PDF 报告: ${srcSummary.pdf_sources_count || 0}`;
+      }
 
-      renderTrendSvg(events);
-      renderTopSourcesMatrix(events, srcSummary);
+      renderTrendSvg(scopedEvents);
+      renderTopSourcesMatrix(scopedEvents, srcSummary, activeWl);
     }
 
     function renderTrendSvg(events) {
@@ -3079,7 +3339,7 @@
       renderLiveFeed();
     }
 
-    function renderTopSourcesMatrix(events, srcSummary) {
+    function renderTopSourcesMatrix(events, srcSummary, activeWl = null) {
       const container = document.getElementById("top-sources-list");
       const hint = document.getElementById("active-source-hint");
       if (!container) return;
@@ -3116,7 +3376,13 @@
         .slice(0, 14);
 
       if (hint) {
-        hint.textContent = APP.selectedSourceKey ? `已筛信源: ${APP.selectedSourceLabel}` : "";
+        if (APP.selectedSourceKey) {
+          hint.textContent = `已筛信源: ${APP.selectedSourceLabel}`;
+        } else if (activeWl) {
+          hint.textContent = `🎯 已联动筛选热点「${activeWl.title.slice(0, 16)}」关联信源 (${ranked.length})`;
+        } else {
+          hint.textContent = "";
+        }
       }
 
       if (!ranked.length) {
@@ -3353,17 +3619,42 @@
       updateLiveSelectionBar();
     }
 
+    function toggleWatchlistFilter(wlId, title) {
+      if (APP.selectedWatchlistId === wlId) {
+        clearWatchlistFilter();
+        return;
+      }
+      filterByWatchlist(wlId, title);
+    }
+
     function filterByWatchlist(wlId, title) {
+      // Clear conflicting narrow filters so all 1-to-N linked events & sources appear cleanly
+      APP.selectedBU = "ALL";
+      APP.selectedDims.clear();
+      APP.selectedDate = null;
+      APP.selectedSourceKey = null;
+      APP.selectedSourceLabel = "";
       APP.selectedWatchlistId = wlId;
+      document.getElementById("live-keyword").value = "";
+      document.getElementById("live-heat").value = "ALL";
+      document.getElementById("live-importance").value = "1";
+      document.getElementById("live-density").value = "0";
+      document.getElementById("live-channel").value = "ALL";
+      document.querySelectorAll("#live-dimensions-filter input[type='checkbox']").forEach(cb => cb.checked = false);
+
       document.getElementById("active-wl-filter-banner").style.display = "block";
       document.getElementById("active-wl-filter-name").textContent = title;
+      renderWatchlistPanel();
+      renderBuTabs();
+      renderAnalyticsStrip();
       renderLiveFeed();
-      document.getElementById("bu-tabs-bar").scrollIntoView({ behavior: "smooth", block: "start" });
     }
 
     function clearWatchlistFilter() {
       APP.selectedWatchlistId = null;
       document.getElementById("active-wl-filter-banner").style.display = "none";
+      renderWatchlistPanel();
+      renderAnalyticsStrip();
       renderLiveFeed();
     }
 
@@ -3387,6 +3678,7 @@
       document.getElementById("toggle-multi-source").classList.remove("active");
       document.getElementById("toggle-pdf-only").classList.remove("active");
       document.querySelectorAll("#live-dimensions-filter input[type='checkbox']").forEach(cb => cb.checked = false);
+      renderWatchlistPanel();
       renderBuTabs();
       renderAnalyticsStrip();
       if (rerender) renderLiveFeed();
@@ -3417,7 +3709,11 @@
       if (APP.onlyPdf) chips.push({ label: "📄 仅 PDF 报告", clear: `toggleQuickFilter('pdf')` });
       if (APP.selectedDate) chips.push({ label: `📅 日期: ${APP.selectedDate}`, clear: `toggleDateFilter(${jsArg(APP.selectedDate)})` });
       if (APP.selectedSourceKey) chips.push({ label: `📰 信源: ${APP.selectedSourceLabel}`, clear: `toggleSourceFilter(${jsArg(APP.selectedSourceLabel)})` });
-      if (APP.selectedWatchlistId) chips.push({ label: `🎯 热点筛选`, clear: `clearWatchlistFilter()` });
+      if (APP.selectedWatchlistId) {
+        const wlObj = getWatchlistById(APP.selectedWatchlistId);
+        const wlLabel = wlObj ? `🎯 热点: ${wlObj.title.slice(0, 18)}` : "🎯 热点筛选";
+        chips.push({ label: wlLabel, clear: `clearWatchlistFilter()` });
+      }
       for (const dc of APP.selectedDims) {
         const lbl = dimMap[dc] ? dimMap[dc].label : dc;
         chips.push({ label: `维度: ${lbl}`, clear: `filterByDimension(${jsArg(dc)})` });
@@ -3597,7 +3893,7 @@
         if (readState === "UNREAD" && APP.readIds.has(ev.event_id)) return false;
         if (readState === "READ" && !APP.readIds.has(ev.event_id)) return false;
         if (readState === "STARRED" && !APP.starredIds.has(ev.event_id)) return false;
-        if (APP.selectedWatchlistId && ev.watchlist_id !== APP.selectedWatchlistId && !(ev.watchlist_ids || []).includes(APP.selectedWatchlistId)) return false;
+        if (APP.selectedWatchlistId && !eventMatchesWatchlist(ev, APP.selectedWatchlistId)) return false;
         if (APP.selectedDims.size > 0) {
           const evDims = ev.dimensions || [];
           if (![...APP.selectedDims].some(d => evDims.includes(d))) return false;

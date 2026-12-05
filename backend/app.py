@@ -61,6 +61,16 @@ class CreateWatchlistRequest(BaseModel):
     primary_bu: str = "GROUP"
     keywords: list[str] = Field(default_factory=list)
     linked_event_id: str | None = None
+    linked_event_ids: list[str] = Field(default_factory=list)
+    auto_cluster: bool = True
+
+
+class WatchlistClusterPreviewRequest(BaseModel):
+    anchor_event_id: str | None = None
+    title: str = ""
+    primary_bu: str = "GROUP"
+    keywords: list[str] = Field(default_factory=list)
+    max_matches: int = 15
 
 
 class ExtendWatchlistRequest(BaseModel):
@@ -248,6 +258,286 @@ def _tokenize_keywords(text: str) -> set[str]:
     return set(tokens)
 
 
+_GENERIC_CLUSTER_TERMS = {
+    "orange",
+    "orange group",
+    "orange france",
+    "orange business",
+    "group",
+    "telecom",
+    "telecommunications",
+    "mobile",
+    "network",
+    "france",
+    "europe",
+    "africa",
+    "2025",
+    "2026",
+    "2027",
+    "2028",
+    "2029",
+    "2030",
+    "news",
+    "press",
+    "release",
+    "announces",
+    "announced",
+    "launches",
+    "launch",
+    "report",
+    "集团",
+    "发布",
+    "宣布",
+    "合作",
+    "公司",
+    "业务",
+    "发展",
+    "市场",
+    "网络",
+}
+
+
+def _extract_event_specific_entities(ev: dict[str, Any]) -> list[str]:
+    ents = ev.get("entities") or {}
+    out: list[str] = []
+    for k in ("executives", "vendors_partners", "regulators", "competitors"):
+        for val in ents.get(k) or []:
+            s = str(val or "").strip()
+            if s and s.lower() not in _GENERIC_CLUSTER_TERMS and len(s) >= 2:
+                out.append(s)
+    return list(dict.fromkeys(out))
+
+
+def _discover_watchlist_cluster(
+    *,
+    active_events: list[dict[str, Any]],
+    active_embs: np.ndarray,
+    llm: LLMSearchClient,
+    anchor_event_id: str | None = None,
+    title: str = "",
+    primary_bu: str = "GROUP",
+    keywords: list[str] | None = None,
+    max_matches: int = 15,
+) -> dict[str, Any]:
+    """Lightweight 1-to-N clustering over active 30-day events using embeddings + entity/keyword signals."""
+    anchor_idx: int | None = None
+    anchor_ev: dict[str, Any] | None = None
+    if anchor_event_id:
+        for i, ev in enumerate(active_events):
+            if ev.get("event_id") == anchor_event_id:
+                anchor_idx = i
+                anchor_ev = ev
+                break
+
+    eff_title = (title or (anchor_ev.get("title") if anchor_ev else "") or "").strip()
+    eff_bu = (primary_bu or (anchor_ev.get("primary_bu") if anchor_ev else "GROUP") or "GROUP").upper()
+    if eff_bu not in VALID_BUS:
+        eff_bu = "GROUP"
+
+    user_kws = [str(k).strip() for k in (keywords or []) if str(k).strip()]
+    anchor_entities = _extract_event_specific_entities(anchor_ev) if anchor_ev else []
+    specific_kws = [k for k in user_kws if k.lower() not in _GENERIC_CLUSTER_TERMS and len(k) >= 2]
+    query_tokens = {
+        t
+        for t in _tokenize_keywords(f"{eff_title} {' '.join(specific_kws)} {' '.join(anchor_entities)}")
+        if t not in _GENERIC_CLUSTER_TERMS and len(t) >= 2
+    }
+
+    # 1. Obtain query vector: zero-latency lookup from active_embs for anchor event, else embed text
+    query_vec: np.ndarray | None = None
+    embedding_used = False
+    has_aligned_embs = active_embs.size > 0 and active_embs.ndim == 2 and active_embs.shape[0] == len(active_events)
+
+    if has_aligned_embs:
+        if anchor_idx is not None:
+            vec = active_embs[anchor_idx]
+            if float(np.linalg.norm(vec)) > 1e-12:
+                query_vec = vec
+                embedding_used = True
+        elif eff_title or user_kws:
+            try:
+                q_text = f"{eff_title}。{' '.join(user_kws[:6])}"
+                vec = llm.embed_text(q_text)
+                if vec.size == active_embs.shape[1] and float(np.linalg.norm(vec)) > 1e-12:
+                    query_vec = vec
+                    embedding_used = True
+            except Exception as exc:
+                logger.warning("Watchlist cluster preview embedding fallback: %s", exc)
+
+    sims_arr: np.ndarray | None = None
+    semantic_threshold = 0.76
+    if embedding_used and query_vec is not None and has_aligned_embs:
+        sims_arr = _cosine_similarities(query_vec, active_embs)
+        other_sims = [float(sims_arr[i]) for i in range(len(active_events)) if i != anchor_idx]
+        if len(other_sims) >= 5:
+            bg_median = float(np.median(other_sims))
+            # Self-calibrate threshold for high-baseline embeddings (e.g. gemini-embedding-001 ~0.64) vs sparse stub (~0.15)
+            semantic_threshold = max(0.72, min(0.84, bg_median + 0.135))
+        else:
+            semantic_threshold = 0.72
+
+    matched: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
+
+    for idx, ev in enumerate(active_events):
+        eid = ev.get("event_id", "")
+        is_anchor = anchor_idx is not None and idx == anchor_idx
+        cos_sim = float(sims_arr[idx]) if sims_arr is not None else 0.0
+
+        ev_entities = _extract_event_specific_entities(ev)
+        ev_ent_lower = {e.lower(): e for e in ev_entities}
+        shared_entities = [e for e in anchor_entities if e.lower() in ev_ent_lower]
+
+        ev_hay = (
+            f"{ev.get('title', '')} {ev.get('title_original', '')} {ev.get('summary', '')} "
+            f"{' '.join(ev.get('summary_points') or [])} {' '.join(ev_entities)}"
+        ).lower()
+        kw_hits = [k for k in specific_kws if k.lower() in ev_hay]
+
+        ev_tokens = {
+            t
+            for t in _tokenize_keywords(f"{ev.get('title', '')} {ev.get('title_original', '')} {' '.join(ev_entities)}")
+            if t not in _GENERIC_CLUSTER_TERMS and len(t) >= 2
+        }
+        shared_tokens = query_tokens & ev_tokens
+        token_jaccard = (len(shared_tokens) / max(1, len(query_tokens | ev_tokens))) if query_tokens else 0.0
+        same_bu = ev.get("primary_bu") == eff_bu or eff_bu in (ev.get("related_bus") or [])
+
+        reasons: list[str] = []
+        if is_anchor:
+            reasons.append("主锚点事件")
+        if embedding_used and cos_sim >= semantic_threshold:
+            reasons.append(f"语义高度相关 ({round(cos_sim * 100)}%)")
+        elif embedding_used and cos_sim >= semantic_threshold - 0.06:
+            reasons.append(f"语义相近 ({round(cos_sim * 100)}%)")
+        if shared_entities:
+            reasons.append(f"共现关键实体: {', '.join(shared_entities[:2])}")
+        if kw_hits:
+            reasons.append(f"命中关键词: {', '.join(kw_hits[:2])}")
+
+        # Composite score for ranking
+        composite = (
+            1.0
+            if is_anchor
+            else (
+                (0.70 * cos_sim if embedding_used else 0.0)
+                + min(0.22, len(shared_entities) * 0.11)
+                + min(0.25, len(kw_hits) * 0.12)
+                + min(0.18, token_jaccard * 0.45)
+                + (0.03 if same_bu else 0.0)
+            )
+        )
+
+        # Decision: strong 1-to-N cluster member vs optional candidate
+        is_strong = False
+        is_candidate = False
+        if is_anchor:
+            is_strong = True
+        elif embedding_used:
+            if cos_sim >= semantic_threshold:
+                is_strong = True
+            elif cos_sim >= semantic_threshold - 0.05 and (
+                len(shared_entities) >= 1 or len(kw_hits) >= 1 or (same_bu and len(shared_tokens) >= 2)
+            ):
+                is_strong = True
+            elif len(kw_hits) >= 2 and (same_bu or cos_sim >= semantic_threshold - 0.10):
+                is_strong = True
+            elif cos_sim >= semantic_threshold - 0.085 or (len(shared_entities) >= 1 and same_bu):
+                is_candidate = True
+        else:
+            if len(kw_hits) >= 2 or (len(kw_hits) >= 1 and len(shared_entities) >= 1) or token_jaccard >= 0.30:
+                is_strong = True
+            elif len(kw_hits) >= 1 or (len(shared_entities) >= 1 and same_bu) or token_jaccard >= 0.18:
+                is_candidate = True
+
+        if not (is_strong or is_candidate):
+            continue
+
+        ev_sources = [
+            str(s.get("source_name") or ev.get("source_name") or "").strip()
+            for s in (ev.get("sources") or [{"source_name": ev.get("source_name", "")}])
+            if str(s.get("source_name") or ev.get("source_name") or "").strip()
+        ]
+        item_payload = {
+            "event_id": eid,
+            "title": ev.get("title", ""),
+            "published_date": ev.get("published_date", ""),
+            "primary_bu": ev.get("primary_bu", "GROUP"),
+            "importance": int(ev.get("importance", 3)),
+            "source_name": ev.get("source_name", ""),
+            "sources": list(dict.fromkeys(ev_sources)),
+            "sources_count": len(ev.get("sources") or []) or 1,
+            "is_anchor": is_anchor,
+            "selected": is_strong,
+            "similarity": round(cos_sim, 4),
+            "similarity_pct": 100 if is_anchor else round(max(0.0, min(1.0, cos_sim if embedding_used else composite)) * 100),
+            "score": round(composite, 4),
+            "match_reasons": reasons or ["主题关联"],
+        }
+        if is_strong:
+            matched.append(item_payload)
+        else:
+            candidates.append(item_payload)
+
+    matched.sort(key=lambda x: (not x["is_anchor"], -x["score"], -x["importance"]))
+    matched = matched[: max(1, max_matches)]
+    candidates.sort(key=lambda x: (-x["score"], -x["importance"]))
+    candidates = candidates[:5]
+
+    # Aggregate 1-to-N cluster keywords & stats across matched events
+    matched_id_set = {m["event_id"] for m in matched}
+    matched_events_full = [ev for ev in active_events if ev.get("event_id") in matched_id_set]
+
+    kw_counts: dict[str, int] = {}
+    for kw in specific_kws:
+        kw_counts[kw] = kw_counts.get(kw, 0) + 3
+    for ev in matched_events_full:
+        for ent in _extract_event_specific_entities(ev):
+            kw_counts[ent] = kw_counts.get(ent, 0) + 2
+
+    suggested_keywords = [k for k, _ in sorted(kw_counts.items(), key=lambda x: (-x[1], len(x[0])))]
+    if anchor_ev:
+        orig_t = (anchor_ev.get("title_original") or "").strip()
+        if orig_t and len(orig_t) <= 72 and orig_t not in suggested_keywords:
+            suggested_keywords.insert(0, orig_t)
+    suggested_keywords = list(dict.fromkeys(suggested_keywords))[:6]
+    if not suggested_keywords and eff_title:
+        suggested_keywords = [eff_title[:48]]
+
+    # Build topic stats
+    all_sources: list[str] = []
+    bus_seen: list[str] = []
+    dates_seen: list[str] = []
+    for m in matched:
+        all_sources.extend(m["sources"])
+        if m["primary_bu"] not in bus_seen:
+            bus_seen.append(m["primary_bu"])
+        if m["published_date"]:
+            dates_seen.append(m["published_date"])
+
+    unique_sources = list(dict.fromkeys(all_sources))
+    dates_sorted = sorted(set(dates_seen))
+
+    return {
+        "anchor_event_id": anchor_event_id,
+        "suggested_title": eff_title,
+        "suggested_bu": eff_bu,
+        "suggested_keywords": suggested_keywords,
+        "embedding_used": embedding_used,
+        "semantic_threshold": round(semantic_threshold, 3),
+        "matched_events": matched,
+        "candidate_events": candidates,
+        "cluster_stats": {
+            "matched_count": len(matched),
+            "candidate_count": len(candidates),
+            "unique_sources_count": len(unique_sources),
+            "top_sources": unique_sources[:8],
+            "bus": bus_seen or [eff_bu],
+            "date_range": [dates_sorted[0], dates_sorted[-1]] if len(dates_sorted) >= 2 else dates_sorted,
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # FastAPI App Factory
 # ---------------------------------------------------------------------------
@@ -314,9 +604,29 @@ def create_app(
         taxonomy = load_taxonomy(cfg)
         state = archive.load_state()
         raw_watchlist = load_watchlist(cfg)
-        enriched_watchlist = [
-            enrich_watchlist_item(item, expire_days=cfg.watchlist_expire_days) for item in raw_watchlist
-        ]
+        active_events_list = active_feed.get("events") or []
+        active_by_id = {ev.get("event_id"): ev for ev in active_events_list if ev.get("event_id")}
+        enriched_watchlist = []
+        for item in raw_watchlist:
+            ew = enrich_watchlist_item(item, expire_days=cfg.watchlist_expire_days)
+            wid = ew["id"]
+            merged_ids = list(ew.get("linked_event_ids") or [])
+            for ev in active_events_list:
+                eid = ev.get("event_id")
+                if eid and (ev.get("watchlist_id") == wid or wid in (ev.get("watchlist_ids") or [])):
+                    if eid not in merged_ids:
+                        merged_ids.append(eid)
+            ew["linked_event_ids"] = merged_ids
+            active_linked = [active_by_id[eid] for eid in merged_ids if eid in active_by_id]
+            linked_src_names: set[str] = set()
+            for ev in active_linked:
+                for src in ev.get("sources") or [{"source_name": ev.get("source_name", "")}]:
+                    sn = str(src.get("source_name") or ev.get("source_name") or "").strip()
+                    if sn:
+                        linked_src_names.add(sn)
+            ew["active_linked_count"] = len(active_linked)
+            ew["linked_sources_count"] = len(linked_src_names)
+            enriched_watchlist.append(ew)
         clusters_summary = cluster_engine.load_latest_clusters()
         sources_registry = archive.load_sources_registry()
         storage_status = archive.storage.describe()
@@ -399,6 +709,21 @@ def create_app(
     # 4. Watchlist CRUD & State Machine Endpoints
     # -----------------------------------------------------------------------
 
+    @app.post("/api/watchlist/preview-cluster")
+    def preview_watchlist_cluster(req: WatchlistClusterPreviewRequest) -> dict[str, Any]:
+        active_feed, active_embs = archive.load_active_feed()
+        active_events = active_feed.get("events") or []
+        return _discover_watchlist_cluster(
+            active_events=active_events,
+            active_embs=active_embs,
+            llm=llm,
+            anchor_event_id=req.anchor_event_id,
+            title=req.title,
+            primary_bu=req.primary_bu,
+            keywords=req.keywords,
+            max_matches=max(1, min(30, int(req.max_matches or 15))),
+        )
+
     @app.post("/api/watchlist")
     def create_watchlist(req: CreateWatchlistRequest) -> dict[str, Any]:
         title = req.title.strip()
@@ -415,7 +740,38 @@ def create_app(
         wid = f"wl_{bu.lower()}_{slugify(norm_title, max_length=24)}_{short_hash(norm_title + utc_now_iso(), 4)}"
         keywords = [k.strip() for k in req.keywords if k and k.strip()] or [norm_title]
 
-        linked_ids = [req.linked_event_id] if req.linked_event_id else []
+        # Strict 1-to-N linking: merge explicit linked_event_ids + anchor linked_event_id,
+        # and run lightweight clustering over active_30d when auto_cluster is enabled & no explicit list was passed.
+        explicit_ids = list(
+            dict.fromkeys(
+                [str(eid).strip() for eid in (req.linked_event_ids or []) if str(eid).strip()]
+                + ([req.linked_event_id.strip()] if req.linked_event_id and req.linked_event_id.strip() else [])
+            )
+        )
+
+        cluster_info: dict[str, Any] | None = None
+        if req.auto_cluster and not req.linked_event_ids:
+            active_feed, active_embs = archive.load_active_feed()
+            active_events = active_feed.get("events") or []
+            if active_events:
+                cluster_info = _discover_watchlist_cluster(
+                    active_events=active_events,
+                    active_embs=active_embs,
+                    llm=llm,
+                    anchor_event_id=req.linked_event_id,
+                    title=norm_title,
+                    primary_bu=bu,
+                    keywords=keywords,
+                )
+                for m in cluster_info.get("matched_events") or []:
+                    eid = m.get("event_id")
+                    if eid and eid not in explicit_ids:
+                        explicit_ids.append(eid)
+
+        # Bidirectionally persist watchlist_ids onto all linked events (active_30d + monthly archive)
+        persisted_ids = archive.link_events_to_watchlist(wid, explicit_ids) if explicit_ids else []
+        final_linked_ids = list(dict.fromkeys(explicit_ids + persisted_ids))
+
         new_item = {
             "id": wid,
             "title": norm_title,
@@ -426,13 +782,15 @@ def create_app(
             "observation_due_date": (today + timedelta(days=cfg.watchlist_expire_days)).isoformat(),
             "extended_count": 0,
             "status": "ACTIVE",
-            "linked_event_ids": linked_ids,
+            "linked_event_ids": final_linked_ids,
             "last_checked_at": None,
         }
         watchlist.insert(0, new_item)
         save_watchlist(cfg, watchlist)
         return {
             "item": enrich_watchlist_item(new_item, expire_days=cfg.watchlist_expire_days),
+            "linked_count": len(final_linked_ids),
+            "cluster_preview": cluster_info,
             "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
         }
 
