@@ -2323,9 +2323,9 @@ def test_focus_first_lookback_window_and_refresh_audit_persistence(isolated_sett
     assert rdata["focus_only_mode"] is True
     assert rdata["lookback_days"] == 90
     assert rdata["include_default_queries"] is False
-    assert len(search_calls) == 1
-    assert search_calls[0]["days"] == 90
-    assert "5G SA launch" in search_calls[0]["query"]
+    assert len(search_calls) == 2  # Lane A (Authority Whitelist) + Lane C (Open Web)
+    assert all(c["days"] == 90 for c in search_calls)
+    assert all("5G SA launch" in c["query"] for c in search_calls)
     assert not any("Liudmila Climoc" in c["query"] for c in search_calls)
 
     # Verify added_sources includes both the recent active hit and the >30d historical archive hit
@@ -2341,7 +2341,8 @@ def test_focus_first_lookback_window_and_refresh_audit_persistence(isolated_sett
     assert persisted_state["last_extra_focus"] == "5G SA launch"
     assert persisted_state["last_lookback_days"] == 90
     assert persisted_state["last_include_default_queries"] is False
-    assert persisted_state["last_executed_queries"] == [search_calls[0]["query"]]
+    assert any(q.startswith("[权威白名单]") and "5G SA launch" in q for q in persisted_state["last_executed_queries"])
+    assert any(q == search_calls[-1]["query"] for q in persisted_state["last_executed_queries"])
     assert len(persisted_state["last_added_sources"]) == 2
 
 
@@ -2558,6 +2559,191 @@ def test_same_batch_dedup_and_duplicate_card_consolidation(isolated_settings: Se
     assert dedup[url_hash("https://stockwatch.pl/orange-polska-5g-sa-dup")]["event_id"] == master_id
     wl_after = load_watchlist(isolated_settings)
     assert wl_after[0]["linked_event_ids"] == [master_id]
+
+
+def test_phase1_three_lane_authority_rerank_and_corroborating_only_gate(isolated_settings: Settings) -> None:
+    """Verify Phase 1: three-lane include_domains routing, pre-fetch rerank, corroborating-only gate, and Brave locales."""
+    from backend.collector import IntelCollector, evaluate_source_quality
+    from backend.llm_search_client import BRAVE_LANG_MAP
+
+    # 1. Expanded Brave locales & upgraded taxonomy policy/RSS
+    for lang in ("en", "fr", "es", "pl", "ar", "ro", "nl", "sk", "de", "pt"):
+        assert lang in BRAVE_LANG_MAP
+
+    collector = IntelCollector(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    qp = collector.quality_policy
+    assert "tier1_domains_by_bu" in qp
+    assert "vendor_partner_domains" in qp
+    assert "corroborating_only_domains" in qp
+    fr_rss = collector.taxonomy["business_units"]["FRANCE"]["rss_seeds"]
+    assert not any("alloforfait.fr" in r for r in fr_rss)
+    assert any("arcep.fr" in r for r in fr_rss)
+
+    # 2. Pre-fetch reranker places OFFICIAL/PARTNER/VENDOR/TIER1 strictly ahead of TIER3_CORROBORATING_ONLY
+    today_iso = date.today().isoformat()
+    raw_cands = [
+        SearchResult(
+            title="Orange Polska 5G SA news snippet",
+            url="https://www.frandroid.com/telecom/orange-polska-5g-sa-blog",
+            snippet="Consumer tech blog recap of Orange Polska 5G SA.",
+            source_name="frandroid.com",
+            published_at=f"{today_iso}T09:00:00Z",
+            provider="tavily",
+            raw_content="x" * 700,
+        ),
+        SearchResult(
+            title="Orange Polska 5G SA network post",
+            url="https://www.linkedin.com/posts/orange-polska-5g-sa",
+            snippet="Short LinkedIn post.",
+            source_name="linkedin.com",
+            published_at=f"{today_iso}T09:00:00Z",
+            provider="brave_news",
+        ),
+        SearchResult(
+            title="Ericsson and Orange Polska validate 5G SA cloud-native core",
+            url="https://www.ericsson.com/en/news/2026/12/orange-polska-5g-sa",
+            snippet="Ericsson joint press release with Orange Polska on 5G SA.",
+            source_name="ericsson.com",
+            published_at=f"{today_iso}T08:00:00Z",
+            provider="tavily_authority",
+            raw_content="x" * 900,
+        ),
+        SearchResult(
+            title="Orange Polska oficjalnie gotowe do wdrozenia 5G SA",
+            url="https://biuroprasowe.orange.pl/informacje-prasowe/orange-polska-5g-sa-gotowe",
+            snippet="Official Orange Polska press room announcement on 5G SA.",
+            source_name="biuroprasowe.orange.pl",
+            published_at=f"{today_iso}T08:30:00Z",
+            provider="tavily_authority",
+            raw_content="x" * 1000,
+        ),
+    ]
+    ranked = collector._rerank_candidates(
+        raw_cands,
+        focus_terms=["5G SA", "Orange Polska"],
+        authority_domains=collector._resolve_authority_domains("EUROPE", {"code": "ORANGE_POLSKA"}),
+    )
+    ranked_hosts = [sr.source_name for sr in ranked]
+    assert ranked_hosts[0] == "biuroprasowe.orange.pl"
+    assert ranked_hosts[1] == "ericsson.com"
+    assert ranked_hosts[-1] in ("frandroid.com", "linkedin.com")
+
+    # 3. Three-lane routing on non-fast scoped refresh (Authority + Vendor + Open Web)
+    lane_calls: list[dict[str, Any]] = []
+
+    class LaneRecordingLLM(DeterministicStubLLM):
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            lane_calls.append(
+                {
+                    "query": query,
+                    "include_domains": kwargs.get("include_domains"),
+                    "ensemble": kwargs.get("ensemble"),
+                    "days": kwargs.get("days"),
+                }
+            )
+            return []
+
+    app = create_app(settings=isolated_settings, llm_client=LaneRecordingLLM())
+    client = TestClient(app)
+    resp = client.post(
+        "/api/refresh",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "EUROPE",
+            "sub_unit": "ORANGE_POLSKA",
+            "extra_focus": "5G SA Ericsson core",
+            "lookback_days": 30,
+            "fast_mode": False,
+            "confirmed_over_limit": True,
+        },
+    )
+    assert resp.status_code == 200
+    assert len(lane_calls) == 3
+    # Lane A: Authority Whitelist includes Orange Polska official + local trade + UKE
+    assert lane_calls[0]["include_domains"] is not None
+    assert "biuroprasowe.orange.pl" in lane_calls[0]["include_domains"]
+    assert "uke.gov.pl" in lane_calls[0]["include_domains"]
+    assert lane_calls[0]["ensemble"] is False
+    # Lane B: Vendor/Partner includes Ericsson & Nokia
+    assert lane_calls[1]["include_domains"] is not None
+    assert "ericsson.com" in lane_calls[1]["include_domains"]
+    assert "nokia.com" in lane_calls[1]["include_domains"]
+    assert lane_calls[1]["ensemble"] is False
+    # Lane C: Open-Web Ensemble
+    assert lane_calls[2]["include_domains"] is None
+    assert lane_calls[2]["ensemble"] is True
+
+    # 4. Corroborating-only gate: frandroid.com blocked from standalone insert, allowed to merge into existing official card
+    q_corrob = evaluate_source_quality(
+        url="https://www.frandroid.com/telecom/orange-france-2g-shutdown-recap",
+        title="Orange France 2G shutdown recap",
+        text="Orange France is completing its 2G shutdown schedule with ARCEP guidance affecting legacy handsets." * 6,
+        source_name="frandroid.com",
+        quality_policy=qp,
+        is_watchlist_hit=False,
+    )
+    assert q_corrob["authority_tier"] == "TIER3_CORROBORATING_ONLY"
+    assert q_corrob["corroborating_only"] is True
+
+    archive = ArchiveEngine(isolated_settings)
+    v0 = _unit_vec(5)
+    # Without existing card -> skipped_corroborating_only (no standalone primary card!)
+    skip_res = archive.ingest_event(
+        {
+            "title": "消费博客转述 Orange 法国 2G 退网进展",
+            "published_at": f"{today_iso}T10:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 3,
+            "summary_points": ["消费科技站转述 2G 退网新闻"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "frandroid.com",
+            "original_url": "https://www.frandroid.com/telecom/orange-france-2g-standalone-skip",
+        },
+        v0,
+        corroborating_only=True,
+    )
+    assert skip_res["action"] == "skipped_corroborating_only"
+
+    # Insert an official card first, then ingest corroborating_only frandroid article -> MUST merge as CORROBORATING!
+    off_res = archive.ingest_event(
+        {
+            "title": "Orange 法国官方确认本土 2G 网络全面退网完成",
+            "published_at": f"{today_iso}T09:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 4,
+            "summary_points": ["Orange 法国官方通告 2G 清频完成"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/france-2g-shutdown-official",
+        },
+        v0,
+        corroborating_only=False,
+    )
+    assert off_res["action"] == "inserted"
+
+    merge_res = archive.ingest_event(
+        {
+            "title": "消费博客佐证 Orange 法国 2G 退网完成",
+            "published_at": f"{today_iso}T11:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 3,
+            "summary_points": ["消费科技站补充终端用户影响细节"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "frandroid.com",
+            "original_url": "https://www.frandroid.com/telecom/orange-france-2g-merge-corrob",
+        },
+        _unit_vec(5, jitter=0.05),
+        corroborating_only=True,
+    )
+    assert merge_res["action"] == "merged"
+    assert merge_res["event_id"] == off_res["event_id"]
+    assert len(merge_res["event"]["sources"]) == 2
 
 
 

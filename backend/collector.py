@@ -56,6 +56,7 @@ _COLLECTOR_LOCK = threading.RLock()
 OFFICIAL_DOMAINS = {
     "orange.com",
     "newsroom.orange.com",
+    "techinsights.orange.com",
     "orange-business.com",
     "orangecyberdefense.com",
     "totem-towers.com",
@@ -63,12 +64,36 @@ OFFICIAL_DOMAINS = {
     "orange.fr",
     "orange.es",
     "orange.pl",
+    "biuroprasowe.orange.pl",
     "orange.be",
     "orange.ro",
+    "orange.sk",
+    "orange.lu",
+    "orange.md",
     "orange.ma",
     "orange.eg",
     "orange.ci",
+    "orange.jo",
+    "orange.cm",
+    "orange.tn",
+    "orange.bf",
+    "orange.ml",
+    "orange.mg",
+    "telecom.mu",
     "masorange.es",
+    "saladecomunicacion.masorange.es",
+}
+
+REGULATOR_DOMAINS = {
+    "arcep.fr",
+    "anfr.fr",
+    "cnmc.es",
+    "uke.gov.pl",
+    "bipt.be",
+    "anrt.ma",
+    "ec.europa.eu",
+    "berec.europa.eu",
+    "amf-france.org",
 }
 
 VENDOR_PARTNER_DOMAINS = {
@@ -85,6 +110,11 @@ VENDOR_PARTNER_DOMAINS = {
     "eutelsat.com",
     "capgemini.com",
     "bleucloud.fr",
+    "ekinops.com",
+    "nvidia.com",
+    "qualcomm.com",
+    "fortinet.com",
+    "paloaltonetworks.com",
 }
 
 # Domains known to block plain httpx crawlers or require JS; prefer Tavily cloud raw_content when available
@@ -359,7 +389,7 @@ def infer_source_channel(url: str, source_name: str = "") -> str:
     lower_name = source_name.lower()
     if "orange" in lower_name and ("newsroom" in lower_name or "official" in lower_name or "press" in lower_name or "business" in lower_name):
         return "OFFICIAL"
-    if "arcep" in host or "europa.eu" in host or "arcep" in lower_name or "anfr" in lower_name:
+    if any(host == d or host.endswith("." + d) for d in REGULATOR_DOMAINS) or "arcep" in lower_name or "anfr" in lower_name or "cnmc" in lower_name or "uke" in lower_name:
         return "PARTNER"
     return "MAINSTREAM_MEDIA"
 
@@ -540,12 +570,14 @@ def evaluate_source_quality(
     min_score = int(policy.get("min_density_score", 45))
     blocked = policy.get("blocked_domains") or []
     tier1_domains = [d.lower() for d in (policy.get("tier1_authority_domains") or [])]
+    corroborating_only_domains = [d.lower() for d in (policy.get("corroborating_only_domains") or [])]
 
     if _is_low_value_page(url, title, blocked_domains=blocked):
         return {
             "passed": False,
             "density_score": 10,
             "authority_tier": "BLOCKED",
+            "corroborating_only": False,
             "reason": "blocked_domain_or_retail_promo_pattern",
         }
 
@@ -553,6 +585,10 @@ def evaluate_source_quality(
     if host.startswith("www."):
         host = host[4:]
     lower_src = (source_name or "").lower()
+
+    is_corroborating_domain = any(
+        host == d or host.endswith("." + d) for d in corroborating_only_domains
+    )
 
     score = 22
     is_tier1 = any(host == d or host.endswith("." + d) for d in tier1_domains) or any(
@@ -571,6 +607,9 @@ def evaluate_source_quality(
     elif channel in ("VENDOR", "PARTNER"):
         score += 22
         authority_tier = "TIER1_5"
+    elif is_corroborating_domain:
+        score -= 4
+        authority_tier = "TIER3_CORROBORATING_ONLY"
     else:
         score += 10
         authority_tier = "TIER2"
@@ -608,12 +647,14 @@ def evaluate_source_quality(
         score += 8
 
     density_score = max(0, min(100, int(score)))
+    corroborating_only = bool(is_corroborating_domain and not is_watchlist_hit and density_score < 76)
     # Reject very thin non-Tier1 blurbs even if keywords match
-    if body_len < 140 and authority_tier == "TIER2" and not is_watchlist_hit:
+    if body_len < 140 and authority_tier in ("TIER2", "TIER3_CORROBORATING_ONLY") and not is_watchlist_hit:
         return {
             "passed": False,
             "density_score": min(density_score, 35),
             "authority_tier": authority_tier,
+            "corroborating_only": corroborating_only,
             "reason": "too_thin_non_authoritative_blurb",
         }
 
@@ -622,6 +663,7 @@ def evaluate_source_quality(
         "passed": passed,
         "density_score": density_score,
         "authority_tier": authority_tier,
+        "corroborating_only": corroborating_only,
         "reason": "ok" if passed else f"density_below_threshold({density_score}<{min_score})",
     }
 
@@ -1375,6 +1417,134 @@ class IntelCollector:
             "pdf_sources_count": registry.get("pdf_sources_count", 0),
         }
 
+    def _resolve_authority_domains(
+        self,
+        bu_code: str,
+        sub_unit_cfg: dict[str, Any] | None = None,
+    ) -> list[str]:
+        """Return targeted Tier-1 official/regulatory/trade domains for Tavily's Authority Whitelist lane."""
+        by_bu = self.quality_policy.get("tier1_domains_by_bu") or {}
+        base = list(by_bu.get((bu_code or "").upper()) or self.quality_policy.get("tier1_authority_domains") or [])
+        extra: list[str] = []
+        if sub_unit_cfg:
+            su_code = str(sub_unit_cfg.get("code") or "").upper()
+            su_domain_hints: dict[str, list[str]] = {
+                "ORANGE_POLSKA": ["biuroprasowe.orange.pl", "telko.in", "telepolis.pl", "uke.gov.pl"],
+                "ORANGE_ESPANA": ["saladecomunicacion.masorange.es", "masorange.es", "cincodias.elpais.com", "expansion.com", "eleconomista.es", "cnmc.es"],
+                "ORANGE_BELGIUM": ["orange.be", "bipt.be"],
+                "ORANGE_ROMANIA": ["orange.ro"],
+                "ORANGE_SLOVAKIA": ["orange.sk"],
+                "ORANGE_LUXEMBOURG": ["orange.lu"],
+                "ORANGE_MOLDOVA": ["orange.md"],
+                "ORANGE_SENEGAL": ["sonatel.sn", "agenceecofin.com"],
+                "ORANGE_MOROCCO": ["orange.ma", "anrt.ma", "agenceecofin.com"],
+                "ORANGE_EGYPT": ["orange.eg", "zawya.com"],
+                "ORANGE_JORDAN": ["orange.jo", "zawya.com"],
+                "MAURITIUS_TELECOM": ["telecom.mu"],
+                "ORANGE_CYBERDEFENSE": ["orangecyberdefense.com", "orange-business.com"],
+                "ORANGE_INNOVATION": ["techinsights.orange.com", "newsroom.orange.com"],
+                "ORANGE_WHOLESALE": ["newsroom.orange.com", "subtelforum.com", "capacitymedia.com"],
+                "TOTEM": ["totem-towers.com", "newsroom.orange.com"],
+                "ORANGE_CONCESSIONS": ["newsroom.orange.com", "arcep.fr", "lesechos.fr"],
+            }
+            extra.extend(su_domain_hints.get(su_code, []))
+        merged = list(dict.fromkeys(str(d).strip().lower() for d in (extra + base) if str(d).strip()))
+        return merged[:25]
+
+    def _resolve_vendor_domains(self) -> list[str]:
+        """Return strategic vendor/partner newsroom domains for Tavily's Vendor/Partner lane."""
+        cfg = self.quality_policy.get("vendor_partner_domains") or list(VENDOR_PARTNER_DOMAINS)
+        return list(dict.fromkeys(str(d).strip().lower() for d in cfg if str(d).strip()))[:20]
+
+    def _rerank_candidates(
+        self,
+        candidates: list[SearchResult],
+        *,
+        focus_terms: list[str] | None = None,
+        authority_domains: list[str] | None = None,
+    ) -> list[SearchResult]:
+        """Zero-LLM pre-fetch reranker prioritizing authority tier, focus relevance, freshness, and content depth."""
+        if len(candidates) <= 1:
+            return list(candidates)
+
+        tier1_set = {
+            str(d).strip().lower()
+            for d in ((self.quality_policy.get("tier1_authority_domains") or []) + (authority_domains or []))
+            if str(d).strip()
+        }
+        corrob_only_set = {
+            str(d).strip().lower()
+            for d in (self.quality_policy.get("corroborating_only_domains") or [])
+            if str(d).strip()
+        }
+        cleaned_focus = [
+            tok.lower()
+            for raw in (focus_terms or [])
+            for tok in re.split(r"[\s,，;；/|+]+", str(raw or "").strip())
+            if len(tok) >= 2 and tok.lower() not in {"orange", "the", "and", "for", "with", "from"}
+        ]
+        cleaned_focus = list(dict.fromkeys(cleaned_focus))[:12]
+        today_d = today_utc()
+
+        def _score(sr: SearchResult) -> tuple[float, int]:
+            url_l = (sr.url or "").lower()
+            host = urlparse(url_l).netloc
+            if host.startswith("www."):
+                host = host[4:]
+
+            channel = infer_source_channel(sr.url, sr.source_name)
+            is_tier1 = any(host == d or host.endswith("." + d) for d in tier1_set)
+            is_corrob = any(host == d or host.endswith("." + d) for d in corrob_only_set)
+
+            pts = 0.0
+            if channel == "OFFICIAL":
+                pts += 40.0
+            elif channel == "PARTNER":
+                pts += 34.0
+            elif channel == "VENDOR":
+                pts += 30.0
+            elif is_tier1:
+                pts += 26.0
+            elif is_corrob:
+                pts -= 18.0
+            else:
+                pts += 8.0
+
+            if sr.provider == "tavily_authority":
+                pts += 6.0
+            if is_pdf_url(url_l):
+                pts += 10.0
+            if "news.google.com" in host:
+                pts -= 4.0
+
+            title_l = (sr.title or "").lower()
+            snip_l = (sr.snippet or "").lower()
+            if cleaned_focus:
+                t_hits = sum(1 for t in cleaned_focus if t in title_l)
+                s_hits = sum(1 for t in cleaned_focus if t in snip_l and t not in title_l)
+                pts += min(24.0, t_hits * 8.0) + min(9.0, s_hits * 3.0)
+
+            if sr.published_at:
+                try:
+                    age_days = max(0, (today_d - parse_iso_date(sr.published_at)).days)
+                    if age_days <= 3:
+                        pts += 10.0
+                    elif age_days <= 7:
+                        pts += 7.0
+                    elif age_days <= 30:
+                        pts += 4.0
+                except Exception:
+                    pass
+
+            if len(sr.raw_content or "") >= 600:
+                pts += 6.0
+            elif len(sr.snippet or "") >= 160:
+                pts += 3.0
+
+            return (pts, len(sr.raw_content or ""))
+
+        return sorted(candidates, key=_score, reverse=True)
+
     def _process_candidate(
         self,
         *,
@@ -1449,8 +1619,17 @@ class IntelCollector:
         embed_input = f"{structured['title']}\n{structured['summary']}\n{structured.get('strategic_significance', '')}\n{structured['evidence_quote']}"
         embedding = self.llm.embed_text(embed_input)
 
-        res = self.archive.ingest_event(structured, embedding, raw_content=full_text)
+        res = self.archive.ingest_event(
+            structured,
+            embedding,
+            raw_content=full_text,
+            corroborating_only=bool(quality.get("corroborating_only")),
+        )
         dedup_seen_hashes.add(u_hash)
+        if res.get("action") == "skipped_corroborating_only":
+            self.archive.delete_stored_file(snap_path)
+            logger.info("Skipped standalone card for corroborating-only source (%s): %s", source_name, url)
+            return None
         return res
 
     def _fetch_rss_candidates(
@@ -1750,13 +1929,15 @@ class IntelCollector:
             save_watchlist(self.settings, updated_watchlist)
 
             # ---------------------------------------------------------------
-            # STEP 2: 5-BU Multilingual Atomic Search (Tavily+Brave) + RSS Fusion
+            # STEP 2: 5-BU Three-Lane Search (Authority Whitelist + Vendor + Open-Web) & RSS Fusion
             # ---------------------------------------------------------------
+            vendor_domains = self._resolve_vendor_domains()
             for bu_code in selected_bus:
                 bu_cfg = self.taxonomy["business_units"][bu_code]
+                bu_auth_domains = self._resolve_authority_domains(bu_code)
                 candidates: list[SearchResult] = []
 
-                # 2a. Atomic localized search queries via Tavily+Brave ensemble (highest signal + raw_content)
+                # 2a. Three-Lane Search: Lane A (Authority Whitelist), Lane B (Vendor/Partner), Lane C (Open-Web Ensemble)
                 if not skip_search:
                     atomic_queries = bu_cfg.get("search_queries") or []
                     if not atomic_queries:
@@ -1764,6 +1945,53 @@ class IntelCollector:
                         langs = bu_cfg.get("languages") or ["en"]
                         atomic_queries = [{"q": f"{kw} Orange", "lang": langs[0]} for kw in kws[:2]]
 
+                    # Lane A: Authority Whitelist (Official Newsrooms + Regulators + Tier-1 Telecom/Finance Trade)
+                    if atomic_queries and bu_auth_domains:
+                        first_q = atomic_queries[0]
+                        fq_str = first_q["q"] if isinstance(first_q, dict) else str(first_q)
+                        fq_lang = first_q.get("lang", "en") if isinstance(first_q, dict) else "en"
+                        try:
+                            candidates.extend(
+                                self.llm.web_search(
+                                    fq_str,
+                                    max_results=max(4, max_search_per_query),
+                                    days=max(7, lookback_days),
+                                    language=fq_lang,
+                                    ensemble=False,
+                                    include_raw_content=True,
+                                    include_domains=bu_auth_domains,
+                                )
+                            )
+                        except Exception as exc:
+                            logger.warning("BU %s authority-lane search failed: %s", bu_code, exc)
+
+                    # Lane B: Vendor / Partner Joint Releases (Ericsson, Nokia, Mistral, AWS, Telesat, etc.)
+                    if vendor_domains and bu_code in ("GROUP", "OB", "EUROPE", "FRANCE"):
+                        vendor_q = (
+                            '"Orange Business" OR "Orange Cyberdefense" cloud OR AI OR security OR network'
+                            if bu_code == "OB"
+                            else (
+                                '"Orange" France OR Europe 5G OR AI OR fiber OR satellite OR cloud'
+                                if bu_code in ("FRANCE", "EUROPE")
+                                else '"Orange" 5G OR AI-RAN OR satellite OR subsea OR quantum OR cloud'
+                            )
+                        )
+                        try:
+                            candidates.extend(
+                                self.llm.web_search(
+                                    vendor_q,
+                                    max_results=3,
+                                    days=max(14, lookback_days),
+                                    language="en",
+                                    ensemble=False,
+                                    include_raw_content=True,
+                                    include_domains=vendor_domains,
+                                )
+                            )
+                        except Exception as exc:
+                            logger.warning("BU %s vendor-lane search failed: %s", bu_code, exc)
+
+                    # Lane C: Open-Web Multilingual Ensemble (Tavily + Brave) for long-tail & local media discovery
                     for q_item in atomic_queries:
                         q_str = q_item["q"] if isinstance(q_item, dict) else str(q_item)
                         lang = q_item.get("lang", "en") if isinstance(q_item, dict) else "en"
@@ -1786,7 +2014,7 @@ class IntelCollector:
                 if not skip_rss:
                     candidates.extend(self._fetch_rss_candidates(bu_code, bu_cfg, cutoff_dt, max_per_feed=3))
 
-                # Pre-deduplicate candidates for this BU and prioritize rich/official sources
+                # Pre-deduplicate candidates for this BU and rerank by authority, relevance, freshness & depth
                 bu_unique: list[SearchResult] = []
                 bu_local_hashes: set[str] = set()
                 for sr in candidates:
@@ -1798,14 +2026,11 @@ class IntelCollector:
                     bu_local_hashes.add(uh)
                     bu_unique.append(sr)
 
-                # Prioritize: Tavily/Brave with raw_content or official domains before Google News redirect links
-                def _cand_priority(sr: SearchResult) -> tuple[int, int, int]:
-                    is_official = 1 if infer_source_channel(sr.url, sr.source_name) == "OFFICIAL" else 0
-                    has_raw = 1 if len(sr.raw_content) >= 200 else 0
-                    not_gnews = 0 if "news.google.com" in sr.url else 1
-                    return (is_official, has_raw, not_gnews)
-
-                bu_unique.sort(key=_cand_priority, reverse=True)
+                bu_unique = self._rerank_candidates(
+                    bu_unique,
+                    focus_terms=list(bu_cfg.get("keywords") or []),
+                    authority_domains=bu_auth_domains,
+                )
 
                 processed_bu = 0
                 for sr in bu_unique:
@@ -2776,9 +3001,57 @@ class IntelCollector:
                     expand_focus_with_llm=True,
                 )
                 hint_bu = est["bu"] if est["bu"] in VALID_BUS else "GROUP"
+                _, su_cfg_live = self._resolve_sub_unit(est["bu"], sub_unit)
+                scope_auth_domains = self._resolve_authority_domains(hint_bu, su_cfg_live)
+                vendor_domains = self._resolve_vendor_domains()
                 candidates: list[SearchResult] = []
                 per_query_max = 6 if len(queries_plan) <= 2 else 4
                 if not skip_search:
+                    # Lane A: Authority Whitelist (Official Newsrooms + Regulators + Tier-1 Telecom/Finance Trade)
+                    if queries_plan and not source_name and scope_auth_domains:
+                        q0 = queries_plan[0]
+                        executed_queries.append(f"[权威白名单] {q0['q']}")
+                        try:
+                            candidates.extend(
+                                self.llm.web_search(
+                                    q0["q"],
+                                    max_results=max(4, per_query_max),
+                                    days=effective_lookback_days,
+                                    language=q0.get("lang", "en"),
+                                    ensemble=False,
+                                    include_raw_content=True,
+                                    include_domains=scope_auth_domains,
+                                )
+                            )
+                        except Exception as exc:
+                            errors.append(f"Authority lane failed ({q0['q']}): {exc}")
+
+                    # Lane B: Vendor / Partner Joint Releases (when not fast_mode and topic touches tech/partners)
+                    if queries_plan and not fast_mode and not source_name and vendor_domains:
+                        q0 = queries_plan[0]
+                        q0_low = f"{q0['q']} {cleaned_extra_focus}".lower()
+                        vendor_trigger_terms = (
+                            "5g", "sa", "ran", "ai", "cloud", "satellite", "leo", "fiber", "ftth",
+                            "cyber", "quantum", "ericsson", "nokia", "mistral", "aws", "cisco", "telesat", "eutelsat",
+                        )
+                        if any(t in q0_low for t in vendor_trigger_terms):
+                            executed_queries.append(f"[供应商/伙伴] {q0['q']}")
+                            try:
+                                candidates.extend(
+                                    self.llm.web_search(
+                                        q0["q"],
+                                        max_results=3,
+                                        days=max(14, effective_lookback_days),
+                                        language="en",
+                                        ensemble=False,
+                                        include_raw_content=True,
+                                        include_domains=vendor_domains,
+                                    )
+                                )
+                            except Exception as exc:
+                                errors.append(f"Vendor lane failed ({q0['q']}): {exc}")
+
+                    # Lane C: Open-Web Multilingual Ensemble (Tavily + Brave)
                     for q_item in queries_plan:
                         executed_queries.append(q_item["q"])
                         try:
@@ -2794,7 +3067,7 @@ class IntelCollector:
                         except Exception as exc:
                             errors.append(f"Subset query failed ({q_item['q']}): {exc}")
 
-                # Filter & dedup candidates
+                # Filter, dedup & pre-fetch rerank candidates (Authority > Focus Relevance > Freshness > Depth)
                 unique_cands: list[SearchResult] = []
                 local_hashes: set[str] = set()
                 for sr in candidates:
@@ -2805,6 +3078,21 @@ class IntelCollector:
                         continue
                     local_hashes.add(uh)
                     unique_cands.append(sr)
+
+                focus_terms: list[str] = []
+                if cleaned_extra_focus:
+                    focus_terms.append(cleaned_extra_focus)
+                if cleaned_custom_kws:
+                    focus_terms.extend(cleaned_custom_kws)
+                if keyword and str(keyword).strip():
+                    focus_terms.append(str(keyword).strip())
+                if su_cfg_live:
+                    focus_terms.append(str(su_cfg_live.get("short_label") or ""))
+                unique_cands = self._rerank_candidates(
+                    unique_cands,
+                    focus_terms=focus_terms,
+                    authority_domains=scope_auth_domains,
+                )
 
                 max_proc = 6 if fast_mode else 10
                 for sr in unique_cands[:max_proc]:
