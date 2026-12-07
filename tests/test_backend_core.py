@@ -2060,6 +2060,102 @@ def test_source_drilldown_conflict_attribution_and_heuristic_fallback(isolated_s
     assert guard_resp.json()["entity_reports"][0]["evolution_verdict"] == "INSUFFICIENT_HISTORY"
 
 
+def test_bu_sub_unit_taxonomy_and_refresh_review_with_extra_focus(isolated_settings: Settings) -> None:
+    """Verify official 38 BU sub_units taxonomy and scoped refresh review/execution with sub_unit, custom_keywords, and extra_focus."""
+    recorded_queries: list[str] = []
+
+    class RecordingStubLLM(DeterministicStubLLM):
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            recorded_queries.append(query)
+            return [
+                SearchResult(
+                    title="Orange Cyberdefense expands AI threat detection across EMEA",
+                    url="https://www.orangecyberdefense.com/en/news/ai-threat-detection-2026",
+                    snippet="Orange Cyberdefense unveiled AI-augmented SOC capabilities for enterprise clients in EMEA.",
+                    source_name="orangecyberdefense.com",
+                    published_at="2026-12-06T09:00:00Z",
+                    provider="stub",
+                )
+            ]
+
+    app = create_app(settings=isolated_settings, llm_client=RecordingStubLLM())
+    client = TestClient(app)
+
+    # 1. Verify /api/dashboard exposes all 38 official sub_units across 5 BUs
+    dash = client.get("/api/dashboard")
+    assert dash.status_code == 200
+    bus = dash.json()["taxonomy"]["business_units"]
+    sub_counts = {k: len(v.get("sub_units") or []) for k, v in bus.items()}
+    assert sub_counts == {"GROUP": 4, "FRANCE": 3, "EUROPE": 7, "OMEA": 19, "OB": 5}
+
+    group_codes = {s["code"] for s in bus["GROUP"]["sub_units"]}
+    assert {"ORANGE_INNOVATION", "ORANGE_WHOLESALE", "TOTEM", "ORANGE_VENTURES"} == group_codes
+    france_codes = {s["code"] for s in bus["FRANCE"]["sub_units"]}
+    assert {"FRANCE_RETAIL", "FRANCE_PRO_PME", "ORANGE_CONCESSIONS"} == france_codes
+    omea_codes = {s["code"] for s in bus["OMEA"]["sub_units"]}
+    assert {"OMEA_MONEY_MAXIT", "MAURITIUS_TELECOM", "ORANGE_SENEGAL", "ORANGE_EGYPT"}.issubset(omea_codes)
+    ob_codes = {s["code"] for s in bus["OB"]["sub_units"]}
+    assert {"OB_FRANCE", "OB_EMEA", "OB_AMERICAS", "OB_APAC", "ORANGE_CYBERDEFENSE"} == ob_codes
+
+    # 2. Verify /api/refresh/estimate returns reviewable keywords, semantic_intent & queries_preview for sub_unit
+    est_resp = client.post(
+        "/api/refresh/estimate",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "OB",
+            "sub_unit": "ORANGE_CYBERDEFENSE",
+        },
+    )
+    assert est_resp.status_code == 200
+    est = est_resp.json()
+    assert est["valid_scope"] is True
+    assert est["scope_type"] == "sub_unit"
+    assert est["sub_unit"] == "ORANGE_CYBERDEFENSE"
+    assert len(est["default_keywords"]) >= 2
+    assert "Orange Cyberdefense" in est["semantic_intent"]
+    assert len(est["queries_preview"]) >= 1
+
+    # 3. Verify re-preview and execution with user-edited custom_keywords + extra_focus
+    est2_resp = client.post(
+        "/api/refresh/estimate",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "OB",
+            "sub_unit": "ORANGE_CYBERDEFENSE",
+            "custom_keywords": ["Orange Cyberdefense Mistral AI"],
+            "extra_focus": "NIS2 sovereign SOC expansion",
+        },
+    )
+    assert est2_resp.status_code == 200
+    est2 = est2_resp.json()
+    assert est2["applied_keywords"] == ["Orange Cyberdefense Mistral AI"]
+    assert "NIS2 sovereign SOC expansion" in est2["semantic_intent"]
+    preview_qs = " || ".join(q["q"] for q in est2["queries_preview"])
+    assert "Mistral AI" in preview_qs
+    assert "NIS2 sovereign SOC expansion" in preview_qs
+
+    run_resp = client.post(
+        "/api/refresh",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "OB",
+            "sub_unit": "ORANGE_CYBERDEFENSE",
+            "custom_keywords": ["Orange Cyberdefense Mistral AI"],
+            "extra_focus": "NIS2 sovereign SOC expansion",
+            "confirmed_over_limit": True,
+            "fast_mode": True,
+        },
+    )
+    assert run_resp.status_code == 200
+    run_data = run_resp.json()
+    assert run_data["scope_type"] == "sub_unit"
+    assert run_data["sub_unit"] == "ORANGE_CYBERDEFENSE"
+    assert run_data["extra_focus"] == "NIS2 sovereign SOC expansion"
+    assert any("Mistral AI" in q for q in recorded_queries)
+    assert any("NIS2 sovereign SOC expansion" in q for q in recorded_queries)
+
+
+
 
 
 

@@ -1139,6 +1139,198 @@
     }
     .bu-tab.active .tab-count { background: var(--orange); color: #FFFFFF; }
 
+    /* BU Dropdown Split Pills & Floating Menu */
+    .bu-tab-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: stretch;
+    }
+    .bu-tab-split {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 999px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      transition: all 0.15s ease;
+    }
+    .bu-tab-split:hover { border-color: var(--orange); }
+    .bu-tab-split.active {
+      background: var(--bg-dark);
+      border-color: var(--bg-dark);
+    }
+    .bu-tab-main-btn {
+      padding: 7px 10px 7px 13px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-weight: 700;
+      font-size: 12.5px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border-radius: 999px 0 0 999px;
+    }
+    .bu-tab-split.active .bu-tab-main-btn { color: #FFFFFF; }
+    .bu-tab-sub-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: rgba(255, 121, 0, 0.16);
+      color: #C2410C;
+      max-width: 145px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .bu-tab-split.active .bu-tab-sub-pill {
+      background: var(--orange);
+      color: #FFFFFF;
+    }
+    .bu-tab-caret-btn {
+      padding: 7px 10px 7px 6px;
+      border: none;
+      border-left: 1px solid rgba(148, 163, 184, 0.25);
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      border-radius: 0 999px 999px 0;
+      transition: background 0.12s ease;
+    }
+    .bu-tab-caret-btn:hover { background: rgba(148, 163, 184, 0.14); color: var(--text-primary); }
+    .bu-tab-split.active .bu-tab-caret-btn { color: #CBD5E1; border-left-color: rgba(255, 255, 255, 0.18); }
+    .bu-tab-split.active .bu-tab-caret-btn:hover { background: rgba(255, 255, 255, 0.12); color: #FFFFFF; }
+    .bu-tab-split .tab-count {
+      font-size: 11px;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.22);
+    }
+    .bu-tab-split.active .tab-count { background: rgba(255, 255, 255, 0.2); color: #FFFFFF; }
+
+    .bu-dropdown-menu {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      z-index: 45;
+      min-width: 270px;
+      max-width: 340px;
+      max-height: 410px;
+      overflow-y: auto;
+      background: #FFFFFF;
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+      padding: 6px;
+      display: none;
+    }
+    .bu-dropdown-menu.open { display: block; }
+    .bu-dd-group {
+      font-size: 10.5px;
+      font-weight: 800;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      padding: 7px 9px 3px;
+      margin-top: 3px;
+      border-top: 1px solid #F1F5F9;
+    }
+    .bu-dd-group:first-child { border-top: none; margin-top: 0; }
+    .bu-dd-item {
+      width: 100%;
+      border: none;
+      background: transparent;
+      text-align: left;
+      padding: 7px 9px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      transition: background 0.1s ease;
+    }
+    .bu-dd-item:hover { background: #FFF7ED; color: #C2410C; }
+    .bu-dd-item.selected {
+      background: #0F172A;
+      color: #FFFFFF;
+      font-weight: 700;
+    }
+    .bu-dd-item .dd-cnt {
+      font-size: 10.5px;
+      font-family: var(--font-mono);
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: #F1F5F9;
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+    .bu-dd-item.selected .dd-cnt {
+      background: var(--orange);
+      color: #FFFFFF;
+    }
+
+    /* Refresh Review Modal Keyword Chips & Query Preview */
+    .rf-kw-wall {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .rf-kw-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: #EFF6FF;
+      color: #1D4ED8;
+      border: 1px solid #BFDBFE;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .rf-kw-chip button {
+      border: none;
+      background: transparent;
+      color: #1D4ED8;
+      cursor: pointer;
+      font-size: 13px;
+      line-height: 1;
+      padding: 0 2px;
+      font-weight: 800;
+    }
+    .rf-kw-chip button:hover { color: #DC2626; }
+    .rf-query-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      font-family: var(--font-mono);
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+    .rf-lang-tag {
+      font-size: 10px;
+      font-weight: 800;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: #0F172A;
+      color: #FFFFFF;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+
     .live-grid {
       display: grid;
       grid-template-columns: 270px minmax(0, 1fr);
@@ -2702,37 +2894,68 @@
     </div>
   </div>
 
-  <!-- ======================== MODAL 6: SCOPED REFRESH DURATION GUARD (>2 MIN) ======================== -->
+  <!-- ======================== MODAL 6: SCOPED REFRESH REVIEW & FOCUS CONFIRMATION ======================== -->
   <div class="modal-backdrop" id="modal-refresh-estimate" onclick="if(event.target===this) closeModal('modal-refresh-estimate')">
-    <div class="modal-dialog" style="width:min(620px,95vw)">
+    <div class="modal-dialog" style="width:min(740px,96vw)">
       <div class="modal-head">
-        <h3>⏱️ 定向刷新耗时评估预警（超过 2 分钟）</h3>
+        <div>
+          <h3 id="refresh-modal-title">🔍 定向刷新复核与焦点补充</h3>
+          <div style="font-size:11px;color:#94A3B8;margin-top:2px">请复核本次定向刷新的范围、检索关键词与多语种语义，可按需增删关键词或补充关注焦点</div>
+        </div>
         <button class="modal-close" onclick="closeModal('modal-refresh-estimate')">×</button>
       </div>
       <div class="modal-body">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 13px;background:#FFF7ED;border:1px solid var(--orange-border);border-left:4px solid var(--orange);border-radius:8px;margin-bottom:12px;flex-wrap:wrap">
+        <div id="refresh-est-banner" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 13px;background:#F8FAFC;border:1px solid var(--border-strong);border-left:4px solid var(--cobalt);border-radius:8px;margin-bottom:12px;flex-wrap:wrap">
           <div>
-            <div style="font-size:11px;font-weight:700;color:#9A3412">当前选定刷新范围</div>
+            <div style="font-size:11px;font-weight:700;color:var(--text-secondary)">当前选定刷新范围</div>
             <div id="refresh-est-scope" style="font-size:13.5px;font-weight:800;color:var(--text-primary);margin-top:2px">--</div>
           </div>
           <div style="text-align:right">
-            <div style="font-size:11px;color:#9A3412">预估总耗时（建议阈值 ≤ 2 分钟）</div>
-            <div id="refresh-est-duration" style="font-size:19px;font-weight:800;color:#C2410C;font-family:var(--font-mono)">--</div>
+            <div id="refresh-est-duration-label" style="font-size:11px;color:var(--text-secondary)">预估总耗时</div>
+            <div id="refresh-est-duration" style="font-size:18px;font-weight:800;color:var(--cobalt);font-family:var(--font-mono)">--</div>
           </div>
         </div>
 
-        <div class="filter-label">预计耗时明细拆解</div>
-        <div id="refresh-est-breakdown" style="background:#F8FAFC;border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:12px;display:flex;flex-direction:column;gap:6px;font-size:12px"></div>
+        <div class="filter-group" style="margin-bottom:12px">
+          <div class="filter-label">
+            <span>① 本次检索关键词复核（点击 × 移除，或添加自定义词）</span>
+            <button type="button" class="btn btn-xs btn-outline" onclick="resetRefreshKeywordsToDefault()">↺ 恢复默认词</button>
+          </div>
+          <div id="refresh-kw-wall" class="rf-kw-wall"></div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <input type="text" id="refresh-kw-add-input" class="input" placeholder="输入额外关键词（逗号分隔，回车添加）" onkeydown="if(event.key==='Enter'){event.preventDefault();addRefreshKeywordFromInput();}" />
+            <button type="button" class="btn btn-sm btn-outline" onclick="addRefreshKeywordFromInput()">+ 添加词</button>
+          </div>
+        </div>
 
-        <div style="padding:10px 12px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;font-size:12px;color:#92400E">
-          <div style="font-weight:800;margin-bottom:5px">💡 建议进一步缩小范围以加快刷新速度：</div>
+        <div class="filter-group" style="margin-bottom:12px">
+          <div class="filter-label">
+            <span>② 补充焦点输入框（可选：自然语言语义或专项议题）</span>
+            <button type="button" class="btn btn-xs btn-primary" id="btn-refresh-repreview" onclick="repreviewRefreshEstimate()">🔄 刷新语义与查询预览</button>
+          </div>
+          <textarea id="refresh-extra-focus" class="textarea" rows="2" placeholder="例：重点关注 2026 Q4 5G SA 频谱、ARCEP 退网最新进展、SecNumCloud 认证或最新高管发言..."></textarea>
+        </div>
+
+        <div style="background:#F8FAFC;border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:12px">
+          <div class="filter-label" style="margin-bottom:5px">③ 检索语义意图 &amp; 实际多语种 Query 预览</div>
+          <div id="refresh-semantic-intent" style="font-size:12px;color:var(--text-primary);margin-bottom:8px;line-height:1.5">--</div>
+          <div id="refresh-queries-preview" style="display:flex;flex-direction:column;gap:5px"></div>
+        </div>
+
+        <details style="background:#F8FAFC;border:1px solid var(--border);border-radius:8px;padding:8px 12px;margin-bottom:10px">
+          <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--text-secondary)">⏱️ 查看预计耗时明细拆解</summary>
+          <div id="refresh-est-breakdown" style="margin-top:8px;display:flex;flex-direction:column;gap:5px;font-size:12px"></div>
+        </details>
+
+        <div id="refresh-overlimit-box" style="display:none;padding:10px 12px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;font-size:12px;color:#92400E">
+          <div style="font-weight:800;margin-bottom:5px">⚠️ 预计耗时超过 2 分钟建议阈值，可进一步缩小范围或启用快速模式：</div>
           <ul id="refresh-est-suggestions" style="padding-left:18px;margin:0;display:flex;flex-direction:column;gap:3px"></ul>
         </div>
       </div>
       <div class="modal-foot" style="flex-wrap:wrap">
-        <button class="btn btn-outline" onclick="closeModal('modal-refresh-estimate')">取消并缩小范围</button>
+        <button class="btn btn-outline" onclick="closeModal('modal-refresh-estimate')">取消</button>
         <button class="btn btn-primary" id="btn-confirm-fast-refresh" onclick="confirmScopedRefresh(true)">⚡ 快速定向刷新</button>
-        <button class="btn btn-orange" id="btn-confirm-full-refresh" onclick="confirmScopedRefresh(false)">仍按当前范围执行</button>
+        <button class="btn btn-orange" id="btn-confirm-full-refresh" onclick="confirmScopedRefresh(false)">🚀 确认执行定向刷新</button>
       </div>
     </div>
   </div>
@@ -2835,6 +3058,8 @@
       dashboard: null,
       activeView: "live",
       selectedBU: "ALL",
+      selectedSubUnit: null,
+      openBuDropdown: null,
       selectedWatchlistId: null,
       selectedDims: new Set(),
       selectedDate: null,
@@ -2862,6 +3087,8 @@
       refreshInProgress: false,
       pendingRefreshScope: null,
       pendingRefreshEstimate: null,
+      pendingRefreshKeywords: [],
+      pendingRefreshDefaultKeywords: [],
       wlPreviewData: null,
       wlPreviewSelectedIds: new Set(),
       lastDimAnalysis: null,
@@ -3016,16 +3243,57 @@
       return r > 0 ? `${m} 分 ${r} 秒` : `${m} 分钟`;
     }
 
+    function getBuSubUnits(buCode) {
+      const bus = (APP.dashboard && APP.dashboard.taxonomy && APP.dashboard.taxonomy.business_units) || {};
+      const cfg = bus[buCode];
+      return (cfg && Array.isArray(cfg.sub_units)) ? cfg.sub_units : [];
+    }
+
+    function findSubUnitConfig(subUnitCode, buHint = null) {
+      if (!subUnitCode) return null;
+      const code = String(subUnitCode).toUpperCase();
+      const bus = (APP.dashboard && APP.dashboard.taxonomy && APP.dashboard.taxonomy.business_units) || {};
+      if (buHint && bus[buHint]) {
+        const hit = (bus[buHint].sub_units || []).find(s => String(s.code || "").toUpperCase() === code);
+        if (hit) return { bu: buHint, ...hit };
+      }
+      for (const [bKey, bCfg] of Object.entries(bus)) {
+        const hit = (bCfg.sub_units || []).find(s => String(s.code || "").toUpperCase() === code);
+        if (hit) return { bu: bKey, ...hit };
+      }
+      return null;
+    }
+
+    function eventMatchesSubUnit(ev, subUnitObj) {
+      if (!subUnitObj) return true;
+      const terms = (subUnitObj.match_terms || []).map(t => String(t || "").trim().toLowerCase()).filter(Boolean);
+      if (!terms.length) return true;
+      const ents = ev.entities || {};
+      const entStr = [
+        ...(ents.executives || []),
+        ...(ents.vendors_partners || []),
+        ...(ents.regulators || []),
+        ...(ents.competitors || []),
+      ].join(" ");
+      const hay = `${ev.title || ""} ${ev.title_original || ""} ${ev.summary || ""} ${(ev.summary_points || []).join(" ")} ${ev.strategic_significance || ""} ${ev.future_impact || ""} ${ev.evidence_quote_zh || ""} ${ev.evidence_quote || ""} ${ev.source_name || ""} ${entStr}`.toLowerCase();
+      return terms.some(t => hay.includes(t));
+    }
+
     function getCurrentRefreshScope() {
+      const suCfg = APP.selectedSubUnit ? findSubUnitConfig(APP.selectedSubUnit, APP.selectedBU !== "ALL" ? APP.selectedBU : null) : null;
+      const suCode = suCfg ? suCfg.code : null;
+      const suShort = suCfg ? (suCfg.short_label || suCfg.label || suCfg.code) : "";
+
       // Priority 1: Selected Watchlist Card
       if (APP.selectedWatchlistId) {
         const wl = getWatchlistById(APP.selectedWatchlistId);
         return {
           scope_type: "watchlist",
           bu: (wl && wl.primary_bu) || "ALL",
+          sub_unit: suCode,
           watchlist_id: APP.selectedWatchlistId,
           label: "刷新当前热点",
-          tooltip: `仅定向刷新热点「${(wl && wl.title) || APP.selectedWatchlistId}」（不做全局扫描）`,
+          tooltip: `点击复核检索词并定向刷新热点「${(wl && wl.title) || APP.selectedWatchlistId}」`,
         };
       }
 
@@ -3035,10 +3303,11 @@
         return {
           scope_type: "filtered_subset",
           bu: APP.selectedBU,
+          sub_unit: suCode,
           event_ids: ids,
           matched_count: ids.length,
           label: `刷新已勾选 (${ids.length}条)`,
-          tooltip: `仅针对已勾选的 ${ids.length} 条情报关联主题与信源执行定向刷新`,
+          tooltip: `点击复核检索词并对已勾选的 ${ids.length} 条情报关联议题执行定向刷新`,
         };
       }
 
@@ -3076,6 +3345,7 @@
         return {
           scope_type: "filtered_subset",
           bu: APP.selectedBU,
+          sub_unit: suCode,
           keyword: kw || null,
           dimensions: [...APP.selectedDims],
           source_name: APP.selectedSourceLabel || null,
@@ -3085,18 +3355,30 @@
           only_pdf: APP.onlyPdf,
           event_ids: vis.slice(0, 8).map(e => e.event_id),
           matched_count: vis.length,
-          label: `刷新筛选子集 (${vis.length}条)`,
-          tooltip: `针对当前综合过滤后的 ${vis.length} 条信源子集执行定向刷新（刷新前评估耗时）`,
+          label: suShort ? `刷新 ${suShort} 子集 (${vis.length}条)` : `刷新筛选子集 (${vis.length}条)`,
+          tooltip: `点击复核检索词并对当前筛选子集（${vis.length} 条）执行定向刷新`,
         };
       }
 
-      // Priority 4: Specific Business Unit selected (excluding ALL)
+      // Priority 4: Specific Sub-Unit selected under a Business Unit
+      if (suCfg && APP.selectedBU && APP.selectedBU !== "ALL") {
+        return {
+          scope_type: "sub_unit",
+          bu: APP.selectedBU,
+          sub_unit: suCode,
+          label: `刷新 ${APP.selectedBU} · ${suShort}`,
+          tooltip: `点击复核检索词并定向刷新 ${APP.selectedBU} · ${suCfg.label || suShort}`,
+        };
+      }
+
+      // Priority 5: Specific Business Unit selected (excluding ALL)
       if (APP.selectedBU && APP.selectedBU !== "ALL") {
         return {
           scope_type: "bu",
           bu: APP.selectedBU,
+          sub_unit: null,
           label: `刷新 ${APP.selectedBU} 板块`,
-          tooltip: `针对 ${APP.selectedBU} (${BU_LABELS[APP.selectedBU] || APP.selectedBU}) 板块执行定向刷新（不做全局刷新）`,
+          tooltip: `点击复核检索词并对 ${APP.selectedBU} (${BU_LABELS[APP.selectedBU] || APP.selectedBU}) 板块执行定向刷新`,
         };
       }
 
@@ -4006,29 +4288,120 @@
     }
 
     // =========================================================================
-    // Live Feed: BU Tabs, Multi-Dimensional Sidebar, High-Density Cards
+    // Live Feed: BU Tabs (with Sub-Unit Dropdowns), Multi-Dimensional Sidebar
     // =========================================================================
     function renderBuTabs() {
-      const events = (APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+      const events = (APP.dashboard && APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
       const counts = { ALL: events.length };
+      const buEventsMap = {};
       for (const b of BU_ORDER.slice(1)) {
-        counts[b] = events.filter(e => e.primary_bu === b || (e.related_bus || []).includes(b)).length;
+        const list = events.filter(e => e.primary_bu === b || (e.related_bus || []).includes(b));
+        buEventsMap[b] = list;
+        counts[b] = list.length;
       }
-      document.getElementById("bu-tabs-bar").innerHTML = BU_ORDER.map(code => `
-        <button class="bu-tab ${APP.selectedBU === code ? "active" : ""}" onclick="selectBuTab('${code}')">
-          <span>${BU_LABELS[code]}</span>
-          <span class="tab-count">${counts[code] || 0}</span>
-        </button>
-      `).join("");
+
+      document.getElementById("bu-tabs-bar").innerHTML = BU_ORDER.map(code => {
+        if (code === "ALL") {
+          return `
+            <button type="button" class="bu-tab ${APP.selectedBU === "ALL" ? "active" : ""}" onclick="selectBuTab('ALL')">
+              <span>${BU_LABELS[code]}</span>
+              <span class="tab-count">${counts[code] || 0}</span>
+            </button>
+          `;
+        }
+
+        const subUnits = getBuSubUnits(code);
+        const isActive = APP.selectedBU === code;
+        const activeSub = isActive && APP.selectedSubUnit ? findSubUnitConfig(APP.selectedSubUnit, code) : null;
+        const isOpen = APP.openBuDropdown === code;
+        const buEvents = buEventsMap[code] || [];
+
+        // Group sub-units while preserving declaration order
+        const groupedItems = [];
+        let lastGroup = null;
+        subUnits.forEach(su => {
+          const grp = su.group || "";
+          if (grp && grp !== lastGroup) {
+            groupedItems.push(`<div class="bu-dd-group">${esc(grp)}</div>`);
+            lastGroup = grp;
+          }
+          const subCnt = buEvents.filter(ev => eventMatchesSubUnit(ev, su)).length;
+          const isSubSel = isActive && APP.selectedSubUnit === su.code;
+          groupedItems.push(`
+            <button type="button" class="bu-dd-item ${isSubSel ? "selected" : ""}" onclick="selectSubUnit('${code}', ${jsArg(su.code)}, event)">
+              <span>${esc(su.label || su.short_label || su.code)}</span>
+              <span class="dd-cnt">${subCnt}</span>
+            </button>
+          `);
+        });
+
+        const activeSubBadge = activeSub
+          ? `<span class="bu-tab-sub-pill" title="${esc(activeSub.label || activeSub.short_label)}">${esc(activeSub.short_label || activeSub.code)}</span>`
+          : "";
+
+        return `
+          <div class="bu-tab-wrap" data-bu-wrap="${code}">
+            <div class="bu-tab-split ${isActive ? "active" : ""}">
+              <button type="button" class="bu-tab-main-btn" onclick="selectBuTab('${code}')" title="点击查看 ${esc(BU_LABELS[code])} 全部情报">
+                <span>${esc(BU_LABELS[code])}</span>
+                ${activeSubBadge}
+                <span class="tab-count">${counts[code] || 0}</span>
+              </button>
+              ${subUnits.length ? `
+                <button type="button" class="bu-tab-caret-btn" onclick="toggleBuDropdown('${code}', event)" aria-expanded="${isOpen}" title="展开 ${esc(BU_LABELS[code])} 细分业务/子网列表">▾</button>
+              ` : ""}
+            </div>
+            ${subUnits.length ? `
+              <div class="bu-dropdown-menu ${isOpen ? "open" : ""}" onclick="event.stopPropagation()">
+                <button type="button" class="bu-dd-item ${isActive && !APP.selectedSubUnit ? "selected" : ""}" onclick="selectSubUnit('${code}', null, event)">
+                  <span>📌 全部 ${esc(BU_LABELS[code])}</span>
+                  <span class="dd-cnt">${counts[code] || 0}</span>
+                </button>
+                ${groupedItems.join("")}
+              </div>
+            ` : ""}
+          </div>
+        `;
+      }).join("");
+
       updateRefreshButtonLabel();
       updateBatchArchiveButton();
     }
 
+    function toggleBuDropdown(bu, evt) {
+      if (evt) evt.stopPropagation();
+      APP.openBuDropdown = APP.openBuDropdown === bu ? null : bu;
+      renderBuTabs();
+    }
+
+    function closeAllBuDropdowns() {
+      if (!APP.openBuDropdown) return;
+      APP.openBuDropdown = null;
+      renderBuTabs();
+    }
+
     function selectBuTab(bu) {
       APP.selectedBU = bu;
+      APP.selectedSubUnit = null;
+      APP.openBuDropdown = null;
       renderBuTabs();
       renderLiveFeed();
     }
+
+    function selectSubUnit(bu, subUnitCode, evt) {
+      if (evt) evt.stopPropagation();
+      APP.selectedBU = bu;
+      APP.selectedSubUnit = subUnitCode || null;
+      APP.openBuDropdown = null;
+      renderBuTabs();
+      renderLiveFeed();
+    }
+
+    document.addEventListener("click", function (e) {
+      if (APP.openBuDropdown && !e.target.closest(".bu-tab-wrap")) {
+        closeAllBuDropdowns();
+      }
+    });
 
     function renderDimensionFilters() {
       const dims = APP.dashboard.dimensions || [];
@@ -4250,6 +4623,8 @@
 
     function resetLiveFilters(rerender = true) {
       APP.selectedBU = "ALL";
+      APP.selectedSubUnit = null;
+      APP.openBuDropdown = null;
       APP.selectedDims.clear();
       APP.selectedWatchlistId = null;
       APP.selectedDate = null;
@@ -4286,6 +4661,11 @@
       const readState = (document.getElementById("live-read-state") || {}).value || "ALL";
 
       if (APP.selectedBU !== "ALL") chips.push({ label: `板块: ${APP.selectedBU}`, clear: `selectBuTab('ALL')` });
+      if (APP.selectedSubUnit) {
+        const suObj = findSubUnitConfig(APP.selectedSubUnit, APP.selectedBU !== "ALL" ? APP.selectedBU : null);
+        const suTxt = suObj ? (suObj.short_label || suObj.label || APP.selectedSubUnit) : APP.selectedSubUnit;
+        chips.push({ label: `细分/子网: ${suTxt}`, clear: `selectSubUnit(${jsArg(APP.selectedBU)}, null)` });
+      }
       if (kw) chips.push({ label: `关键词/实体: ${kw}`, clear: `document.getElementById('live-keyword').value='';renderLiveFeed()` });
       if (heat !== "ALL") chips.push({ label: `窗口: ${heat}`, clear: `document.getElementById('live-heat').value='ALL';renderLiveFeed()` });
       if (minImp > 1) chips.push({ label: `星级: ★${minImp}+`, clear: `document.getElementById('live-importance').value='1';renderLiveFeed()` });
@@ -4468,8 +4848,13 @@
       const readState = (document.getElementById("live-read-state") || {}).value || "ALL";
       const sortMode = document.getElementById("live-sort").value;
 
+      const activeSubObj = APP.selectedSubUnit
+        ? findSubUnitConfig(APP.selectedSubUnit, APP.selectedBU !== "ALL" ? APP.selectedBU : null)
+        : null;
+
       let filtered = events.filter(ev => {
         if (APP.selectedBU !== "ALL" && ev.primary_bu !== APP.selectedBU && !(ev.related_bus || []).includes(APP.selectedBU)) return false;
+        if (activeSubObj && !eventMatchesSubUnit(ev, activeSubObj)) return false;
         if (heat !== "ALL" && ev.heat_status !== heat) return false;
         if (Number(ev.importance || 0) < minImp) return false;
         if (Number(ev.info_density_score ?? 60) < minDensity) return false;
@@ -4771,12 +5156,121 @@
     function closeAuditDrawer() { document.getElementById("audit-drawer").classList.remove("open"); }
 
     // =========================================================================
-    // Scoped Refresh Action (Pre-Flight Duration Estimate + >2 Min Guard Modal)
+    // Scoped Refresh Action (Always-Show Keyword/Semantic Review + Focus Modal)
     // =========================================================================
-    function renderRefreshEstimateModal(est) {
+    function renderRefreshKeywordWall() {
+      const wall = document.getElementById("refresh-kw-wall");
+      if (!wall) return;
+      const kws = APP.pendingRefreshKeywords || [];
+      if (!kws.length) {
+        wall.innerHTML = `<span style="font-size:11.5px;color:var(--text-muted)">（当前无自定义关键词，将按默认范围检索或依据下方补充焦点检索）</span>`;
+        return;
+      }
+      wall.innerHTML = kws.map((kw, idx) => `
+        <span class="rf-kw-chip">
+          <span>${esc(kw)}</span>
+          <button type="button" onclick="removeRefreshKeyword(${idx})" title="移除此检索词">×</button>
+        </span>
+      `).join("");
+    }
+
+    function removeRefreshKeyword(idx) {
+      APP.pendingRefreshKeywords.splice(idx, 1);
+      renderRefreshKeywordWall();
+      repreviewRefreshEstimate();
+    }
+
+    function addRefreshKeywordFromInput() {
+      const inp = document.getElementById("refresh-kw-add-input");
+      if (!inp) return;
+      const raw = inp.value.trim();
+      if (!raw) return;
+      const parts = raw.split(/[,，;\n]+/).map(s => s.trim()).filter(Boolean);
+      const existingLow = new Set((APP.pendingRefreshKeywords || []).map(k => k.toLowerCase()));
+      parts.forEach(p => {
+        if (!existingLow.has(p.toLowerCase())) {
+          APP.pendingRefreshKeywords.push(p);
+          existingLow.add(p.toLowerCase());
+        }
+      });
+      inp.value = "";
+      renderRefreshKeywordWall();
+      repreviewRefreshEstimate();
+    }
+
+    function resetRefreshKeywordsToDefault() {
+      APP.pendingRefreshKeywords = [...(APP.pendingRefreshDefaultKeywords || [])];
+      renderRefreshKeywordWall();
+      repreviewRefreshEstimate();
+    }
+
+    function getPendingRefreshOverrides() {
+      const cur = (APP.pendingRefreshKeywords || []).map(k => String(k).trim()).filter(Boolean);
+      const def = (APP.pendingRefreshDefaultKeywords || []).map(k => String(k).trim()).filter(Boolean);
+      const kwChanged = cur.length !== def.length || cur.some((k, i) => k !== def[i]);
+      const extraFocusEl = document.getElementById("refresh-extra-focus");
+      const extraFocus = extraFocusEl ? extraFocusEl.value.trim() : "";
+      return {
+        custom_keywords: kwChanged ? cur : [],
+        extra_focus: extraFocus || null,
+      };
+    }
+
+    function renderRefreshEstimateModal(est, isInitial = true) {
+      if (isInitial) {
+        APP.pendingRefreshDefaultKeywords = [...(est.default_keywords || [])];
+        APP.pendingRefreshKeywords = [...(est.applied_keywords || est.default_keywords || [])];
+        const extraEl = document.getElementById("refresh-extra-focus");
+        if (extraEl) extraEl.value = est.extra_focus || "";
+        const addEl = document.getElementById("refresh-kw-add-input");
+        if (addEl) addEl.value = "";
+      }
+
       document.getElementById("refresh-est-scope").textContent = est.scope_label || "--";
       document.getElementById("refresh-est-duration").textContent =
         `约 ${formatDurationZh(est.estimated_seconds)} (${est.estimated_seconds}s)`;
+
+      const banner = document.getElementById("refresh-est-banner");
+      const durEl = document.getElementById("refresh-est-duration");
+      const durLbl = document.getElementById("refresh-est-duration-label");
+      const overBox = document.getElementById("refresh-overlimit-box");
+      if (est.exceeds_limit) {
+        if (banner) {
+          banner.style.background = "#FFF7ED";
+          banner.style.borderColor = "var(--orange-border)";
+          banner.style.borderLeftColor = "var(--orange)";
+        }
+        if (durEl) durEl.style.color = "#C2410C";
+        if (durLbl) durLbl.textContent = "预估总耗时（超过 2 分钟建议阈值）";
+        if (overBox) overBox.style.display = "block";
+      } else {
+        if (banner) {
+          banner.style.background = "#F8FAFC";
+          banner.style.borderColor = "var(--border-strong)";
+          banner.style.borderLeftColor = "var(--cobalt)";
+        }
+        if (durEl) durEl.style.color = "var(--cobalt)";
+        if (durLbl) durLbl.textContent = "预估总耗时（建议阈值 ≤ 2 分钟）";
+        if (overBox) overBox.style.display = "none";
+      }
+
+      renderRefreshKeywordWall();
+
+      const semEl = document.getElementById("refresh-semantic-intent");
+      if (semEl) semEl.textContent = est.semantic_intent || "按当前选定范围执行多语种高密度情报采集";
+
+      const qBox = document.getElementById("refresh-queries-preview");
+      const qList = est.queries_preview || [];
+      if (qBox) {
+        qBox.innerHTML = qList.length
+          ? qList.map(item => `
+              <div class="rf-query-row">
+                <span class="rf-lang-tag">${esc(item.lang || "en")}</span>
+                <span>${esc(item.q || "")}</span>
+              </div>
+            `).join("")
+          : `<div style="font-size:11.5px;color:var(--text-muted)">将依据当前范围默认策略执行采集</div>`;
+      }
 
       const bd = est.breakdown || [];
       document.getElementById("refresh-est-breakdown").innerHTML = bd.map(row => `
@@ -4787,8 +5281,8 @@
       `).join("");
 
       const sugs = est.narrowing_suggestions || [
-        "点击单张热点卡片定向刷新（预计约 45 秒）",
-        "叠加关键词、维度或信源筛选进一步收敛子集",
+        "点击单张热点卡片或细分板块子网定向刷新（预计约 45 秒）",
+        "在上方删减次要检索词或补充更具体的焦点进一步收敛",
       ];
       document.getElementById("refresh-est-suggestions").innerHTML =
         sugs.map(s => `<li>${esc(s)}</li>`).join("");
@@ -4805,10 +5299,39 @@
       }
     }
 
+    async function repreviewRefreshEstimate() {
+      const scope = APP.pendingRefreshScope;
+      if (!scope) return;
+      const btn = document.getElementById("btn-refresh-repreview");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ 更新预览中...";
+      }
+      try {
+        const overrides = getPendingRefreshOverrides();
+        const est = await apiFetch("/api/refresh/estimate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...scope, ...overrides }),
+        });
+        if (est && est.valid_scope) {
+          APP.pendingRefreshEstimate = est;
+          renderRefreshEstimateModal(est, false);
+        }
+      } catch (err) {
+        showToast(`更新检索预览失败: ${err.message}`, "error");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "🔄 刷新语义与查询预览";
+        }
+      }
+    }
+
     async function triggerRefresh() {
       const scope = getCurrentRefreshScope();
       if (!scope) {
-        showToast("请先选定业务板块、热点卡片、筛选条件或勾选子集后再刷新", "error");
+        showToast("请先选定业务板块、子网/条线、热点卡片、筛选条件或勾选子集后再刷新", "error");
         updateRefreshButtonLabel();
         return;
       }
@@ -4816,7 +5339,7 @@
       const btn = document.getElementById("btn-refresh");
       APP.refreshInProgress = true;
       btn.disabled = true;
-      btn.textContent = "⏳ 评估刷新耗时...";
+      btn.textContent = "⏳ 加载刷新复核...";
 
       try {
         const est = await apiFetch("/api/refresh/estimate", {
@@ -4824,39 +5347,36 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(scope),
         });
+        APP.refreshInProgress = false;
+        updateRefreshButtonLabel();
+
         if (!est.valid_scope) {
-          APP.refreshInProgress = false;
-          updateRefreshButtonLabel();
           showToast(est.reason || "未选定有效刷新范围", "error");
           return;
         }
 
-        if (est.exceeds_limit) {
-          APP.refreshInProgress = false;
-          APP.pendingRefreshScope = scope;
-          APP.pendingRefreshEstimate = est;
-          updateRefreshButtonLabel();
-          renderRefreshEstimateModal(est);
-          openModal("modal-refresh-estimate");
-          return;
-        }
-
-        await executeScopedRefresh(scope, est, false, false);
+        // Always open the review & supplementary focus modal for user confirmation
+        APP.pendingRefreshScope = scope;
+        APP.pendingRefreshEstimate = est;
+        renderRefreshEstimateModal(est, true);
+        openModal("modal-refresh-estimate");
       } catch (err) {
         APP.refreshInProgress = false;
         updateRefreshButtonLabel();
-        showToast(`耗时评估失败: ${err.message}`, "error");
+        showToast(`加载刷新复核失败: ${err.message}`, "error");
       }
     }
 
     async function confirmScopedRefresh(fastMode = false) {
-      const scope = APP.pendingRefreshScope;
+      const baseScope = APP.pendingRefreshScope;
       const est = APP.pendingRefreshEstimate;
+      if (!baseScope) return;
+      const overrides = getPendingRefreshOverrides();
+      const finalScope = { ...baseScope, ...overrides };
       closeModal("modal-refresh-estimate");
       APP.pendingRefreshScope = null;
       APP.pendingRefreshEstimate = null;
-      if (!scope) return;
-      await executeScopedRefresh(scope, est, fastMode, true);
+      await executeScopedRefresh(finalScope, est, fastMode, true);
     }
 
     async function executeScopedRefresh(scope, est, fastMode, confirmedOverLimit) {
@@ -4864,6 +5384,7 @@
       const prog = document.getElementById("refresh-progress");
       const progText = document.getElementById("refresh-progress-text");
       const label = (est && est.scope_label) || scope.label || "选定范围";
+      const focusSuffix = scope.extra_focus ? ` · 聚焦「${scope.extra_focus.slice(0, 18)}」` : "";
       const estSec = fastMode && est && est.fast_mode_estimated_seconds
         ? est.fast_mode_estimated_seconds
         : (est && est.estimated_seconds) || 45;
@@ -4872,7 +5393,7 @@
       btn.disabled = true;
       btn.textContent = `⏳ 定向刷新中...`;
       prog.classList.add("visible");
-      progText.textContent = `正在定向刷新「${label}」（${fastMode ? "快速模式 · " : ""}预计约 ${formatDurationZh(estSec)}）...`;
+      progText.textContent = `正在定向刷新「${label}${focusSuffix}」（${fastMode ? "快速模式 · " : ""}预计约 ${formatDurationZh(estSec)}）...`;
 
       try {
         const res = await apiFetch("/api/refresh", {
@@ -6401,6 +6922,10 @@
     // =========================================================================
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
+        if (APP.openBuDropdown) {
+          closeAllBuDropdowns();
+          return;
+        }
         const drawer = document.getElementById("audit-drawer");
         if (drawer && drawer.classList.contains("open")) {
           closeAuditDrawer();

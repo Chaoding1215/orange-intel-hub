@@ -57,10 +57,13 @@ logger = logging.getLogger(__name__)
 
 
 class RefreshRequest(BaseModel):
-    scope_type: str = ""  # watchlist | bu | filtered_subset
+    scope_type: str = ""  # watchlist | bu | sub_unit | filtered_subset
     bu: str = "ALL"
+    sub_unit: str | None = None
     watchlist_id: str | None = None
     keyword: str | None = None
+    custom_keywords: list[str] = Field(default_factory=list)
+    extra_focus: str | None = None
     dimensions: list[str] = Field(default_factory=list)
     source_name: str | None = None
     source_channel: str | None = None
@@ -798,8 +801,11 @@ def create_app(
         return collector.estimate_scoped_refresh(
             scope_type=req.scope_type,
             bu=req.bu,
+            sub_unit=req.sub_unit,
             watchlist_id=req.watchlist_id,
             keyword=req.keyword,
+            custom_keywords=req.custom_keywords,
+            extra_focus=req.extra_focus,
             dimensions=req.dimensions,
             source_name=req.source_name,
             source_channel=req.source_channel,
@@ -819,8 +825,11 @@ def create_app(
         est = collector.estimate_scoped_refresh(
             scope_type=req.scope_type,
             bu=req.bu,
+            sub_unit=req.sub_unit,
             watchlist_id=req.watchlist_id,
             keyword=req.keyword,
+            custom_keywords=req.custom_keywords,
+            extra_focus=req.extra_focus,
             dimensions=req.dimensions,
             source_name=req.source_name,
             source_channel=req.source_channel,
@@ -847,8 +856,11 @@ def create_app(
             result = collector.run_scoped_refresh(
                 scope_type=req.scope_type,
                 bu=req.bu,
+                sub_unit=req.sub_unit,
                 watchlist_id=req.watchlist_id,
                 keyword=req.keyword,
+                custom_keywords=req.custom_keywords,
+                extra_focus=req.extra_focus,
                 dimensions=req.dimensions,
                 source_name=req.source_name,
                 source_channel=req.source_channel,
