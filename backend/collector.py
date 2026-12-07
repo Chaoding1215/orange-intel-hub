@@ -1166,9 +1166,17 @@ class IntelCollector:
         sim_threshold: float = 0.76,
         max_sources_per_card: int = 4,
         force: bool = False,
+        consolidate: bool = True,
     ) -> dict[str, Any]:
-        """Build M:N Card<->Source cross-citations and run event-level multi-source synthesis across linked sources."""
+        """Consolidate same-event duplicate cards, build M:N Card<->Source cross-citations, and run multi-source synthesis."""
         import numpy as np
+
+        # Phase 0: Consolidate duplicate cards covering the exact same event before cross-citing related cards
+        consolidation = (
+            self.archive.consolidate_duplicate_events(months=months)
+            if consolidate
+            else {"merged_cards_count": 0, "clusters_consolidated": 0, "merges": []}
+        )
 
         target_months = self.archive.list_archive_months()[: max(1, int(months))]
         month_records: dict[str, list[dict[str, Any]]] = {}
@@ -1357,6 +1365,8 @@ class IntelCollector:
         active_payload = self.archive.rebuild_active_feed()
         registry = self.archive.load_sources_registry()
         return {
+            "consolidated_cards_count": consolidation.get("merged_cards_count", 0),
+            "consolidated_clusters_count": consolidation.get("clusters_consolidated", 0),
             "cross_links_added": links_added,
             "resynthesized_events": resynthesized_count,
             "total_active_30d": active_payload["total"],

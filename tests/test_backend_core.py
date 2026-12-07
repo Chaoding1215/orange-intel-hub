@@ -31,8 +31,11 @@ from backend.config_utils import (
     atomic_write_jsonl,
     atomic_write_npy,
     load_settings,
+    load_watchlist,
     normalize_terminology,
     read_jsonl,
+    save_watchlist,
+    url_hash,
 )
 from backend.llm_search_client import SearchResult
 from backend.retrieval_cluster import RetrievalClusterEngine
@@ -2340,6 +2343,221 @@ def test_focus_first_lookback_window_and_refresh_audit_persistence(isolated_sett
     assert persisted_state["last_include_default_queries"] is False
     assert persisted_state["last_executed_queries"] == [search_calls[0]["query"]]
     assert len(persisted_state["last_added_sources"]) == 2
+
+
+def test_same_batch_dedup_and_duplicate_card_consolidation(isolated_settings: Settings) -> None:
+    """Verify real-time intra-batch dedup (without rebuilding active_30d) and anchor-gated consolidation of legacy duplicates."""
+    archive = ArchiveEngine(isolated_settings)
+    today = date.today()
+    d0 = today.isoformat()
+    d2 = (today - timedelta(days=2)).isoformat()
+
+    # Pre-seed an empty/stale active_30d.json to prove ingest_event no longer reads stale feed snapshots
+    archive.rebuild_active_feed(reference_date=today)
+
+    def _vec_with_cos(base: np.ndarray, ortho: np.ndarray, target_cos: float) -> np.ndarray:
+        sin_val = float(np.sqrt(max(0.0, 1.0 - target_cos * target_cos)))
+        v = target_cos * base + sin_val * ortho
+        return (v / float(np.linalg.norm(v))).astype(np.float32)
+
+    e0 = np.zeros((16,), dtype=np.float32)
+    e0[0] = 1.0
+    e1 = np.zeros((16,), dtype=np.float32)
+    e1[1] = 1.0
+    e2 = np.zeros((16,), dtype=np.float32)
+    e2[2] = 1.0
+    e3 = np.zeros((16,), dtype=np.float32)
+    e3[3] = 1.0
+
+    # 1. Same-batch Article 1 -> inserted
+    r1 = archive.ingest_event(
+        {
+            "title": "Orange Polska 与 Play 签署长期双边漫游协议",
+            "published_at": f"{d0}T07:40:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["双方签署长期双边国内漫游协议强化网络韧性"],
+            "source_channel": "OFFICIAL",
+            "source_name": "biuroprasowe.orange.pl",
+            "original_url": "https://biuroprasowe.orange.pl/play-roaming-official",
+            "entities": {"competitors": ["Play"]},
+        },
+        e0,
+        reference_date=today,
+    )
+    assert r1["action"] == "inserted"
+    eid1 = r1["event_id"]
+
+    # 2. Same-batch Article 2 (WITHOUT calling rebuild_active_feed!) cosine=0.95 >= 0.84 -> MUST merge immediately!
+    r2 = archive.ingest_event(
+        {
+            "title": "Play 与 Orange Polska 达成 2G/4G 国内漫游互备协议",
+            "published_at": f"{d0}T07:44:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 3,
+            "summary_points": ["波兰媒体报道双方互开基站提升农村与应急覆盖"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "telix.pl",
+            "original_url": "https://telix.pl/play-orange-roaming-same-batch",
+            "entities": {"competitors": ["Play"]},
+        },
+        _vec_with_cos(e0, e1, 0.95),
+        reference_date=today,
+    )
+    assert r2["action"] == "merged"
+    assert r2["event_id"] == eid1
+
+    # 3. Same-batch Article 3: soft band cosine=0.825 + same BU + 2d gap + shared entity 'Play' -> MUST merge!
+    r3 = archive.ingest_event(
+        {
+            "title": "波兰两大运营商 Orange 与 Play 启动应急双网漫游灾备",
+            "published_at": f"{d2}T09:00:00Z",
+            "published_date": d2,
+            "primary_bu": "EUROPE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 3,
+            "summary_points": ["紧急情况下用户可自动切入对方网络"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "rmf.fm",
+            "original_url": "https://rmf.fm/play-orange-emergency-roaming",
+            "entities": {"competitors": ["Play"]},
+        },
+        _vec_with_cos(e0, e2, 0.825),
+        reference_date=today,
+    )
+    assert r3["action"] == "merged"
+    assert r3["event_id"] == eid1
+    assert len(r3["event"]["sources"]) == 3
+
+    # 4. Distinct article below soft band (cosine=0.79 < 0.815) -> stays separate
+    r4 = archive.ingest_event(
+        {
+            "title": "Orange Polska 公布 2027 年光纤入户资本开支指引",
+            "published_at": f"{d0}T10:00:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["MARKET_FINANCIAL"],
+            "importance": 3,
+            "summary_points": ["聚焦 FTTH 投资与 ARPU 提升"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "parkiet.com",
+            "original_url": "https://parkiet.com/orange-polska-ftth-capex",
+            "entities": {"competitors": ["Play"]},
+        },
+        _vec_with_cos(e0, e3, 0.79),
+        reference_date=today,
+    )
+    assert r4["action"] == "inserted"
+    assert r4["event_id"] != eid1
+
+    # 5. Legacy duplicate consolidation test: seed 2 duplicate 5G SA cards + 1 PRIVATE_LOCAL card with skip_semantic_dedup=True
+    b5g = np.zeros((16,), dtype=np.float32)
+    b5g[8] = 1.0
+    o5g = np.zeros((16,), dtype=np.float32)
+    o5g[9] = 1.0
+
+    d_a = archive.ingest_event(
+        {
+            "title": "Orange Polska 技术上已准备好随时推出 5G SA 商用网络",
+            "published_at": f"{d0}T12:00:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["技术团队已完成 5G SA 核心网就绪测试"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.pl",
+            "original_url": "https://newsroom.orange.pl/5g-sa-ready-official",
+            "entities": {"vendors_partners": ["Ericsson"]},
+        },
+        b5g,
+        skip_semantic_dedup=True,
+        reference_date=today,
+    )
+    d_b = archive.ingest_event(
+        {
+            "title": "Orange Polska：5G SA 已就绪，正等待商业场景落地",
+            "published_at": f"{d0}T12:01:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 3,
+            "summary_points": ["波兰媒体援引管理层表态称 5G SA 随时可启用"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "stockwatch.pl",
+            "original_url": "https://stockwatch.pl/orange-polska-5g-sa-dup",
+            "entities": {"vendors_partners": ["Ericsson"]},
+        },
+        _vec_with_cos(b5g, o5g, 0.94),
+        skip_semantic_dedup=True,
+        reference_date=today,
+    )
+    d_priv = archive.ingest_event(
+        {
+            "title": "【内部独家】Orange Polska 5G SA 商用启动时间表与定价策略",
+            "published_at": f"{d0}T12:02:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 5,
+            "summary_points": ["内部独家信源，必须保留独立卡片不被公网新闻吸收"],
+            "source_channel": "PRIVATE_LOCAL",
+            "source_name": "本地私有信源",
+            "original_url": "private://local/orange-polska-5g-sa-memo",
+        },
+        _vec_with_cos(b5g, o5g, 0.96),
+        skip_semantic_dedup=True,
+        reference_date=today,
+    )
+    master_id = d_a["event_id"]
+    slave_id = d_b["event_id"]
+    priv_id = d_priv["event_id"]
+
+    # Attach watchlist to slave_id so we verify watchlist remapping on consolidation
+    save_watchlist(
+        isolated_settings,
+        [
+            {
+                "id": "wl_5gsa_test",
+                "title": "Orange Polska 5G SA 追踪",
+                "primary_bu": "EUROPE",
+                "status": "ACTIVE",
+                "created_date": d0,
+                "last_updated_date": d0,
+                "observation_due_date": (today + timedelta(days=7)).isoformat(),
+                "keywords": ["Orange Polska", "5G SA"],
+                "linked_event_ids": [slave_id],
+            }
+        ],
+    )
+
+    dry = archive.consolidate_duplicate_events(months=2, dry_run=True, reference_date=today)
+    assert dry["merged_cards_count"] == 1
+    assert dry["merges"][0]["master_event_id"] == master_id
+
+    real = archive.consolidate_duplicate_events(months=2, dry_run=False, reference_date=today)
+    assert real["merged_cards_count"] == 1
+    assert real["clusters_consolidated"] == 1
+
+    feed_after, _ = archive.load_active_feed()
+    active_ids = {e["event_id"] for e in feed_after["events"]}
+    assert master_id in active_ids
+    assert slave_id not in active_ids
+    assert priv_id in active_ids  # PRIVATE_LOCAL strictly preserved
+
+    master_ev = next(e for e in feed_after["events"] if e["event_id"] == master_id)
+    assert len(master_ev["sources"]) == 2
+    assert master_ev["synthesis_mode"] == "MULTI_SOURCE"
+
+    # Verify url_dedup_index & watchlist were remapped from slave_id -> master_id
+    dedup = archive.load_url_dedup_index()
+    assert dedup[url_hash("https://stockwatch.pl/orange-polska-5g-sa-dup")]["event_id"] == master_id
+    wl_after = load_watchlist(isolated_settings)
+    assert wl_after[0]["linked_event_ids"] == [master_id]
 
 
 
