@@ -125,4 +125,44 @@ gcloud run revisions list --service=orange-intel-hub --region=europe-west1
 gcloud run services update-traffic orange-intel-hub --region=europe-west1 --to-revisions=<上一个REVISION名称>=100
 ```
 
+---
+
+## 独立预发测试通道（Staging · 方案 1A，不碰 `main` 与生产数据）
+
+当新功能尚不满足合并 `main` 的条件、但又想在任意电脑/手机浏览器测试**完整实时版前后端看板**（含所有读写操作）时，可使用独立的预发通道：
+
+- **独立服务**：`orange-intel-hub-staging`（`min-instances=0`，空闲零费用；绝不影响正式服务 `orange-intel-hub` 与生产 Jobs）
+- **独立镜像包**：`orange-intel-hub-staging`（与生产镜像 `orange-intel-hub` 在 Artifact Registry 中独立保留最近 2 个版本，互不顶掉）
+- **独立数据目录**：默认绑定隔离的 Google Drive 目录 `orange-intel-hub-data-staging`（`1j535_FIqoE1I0unCu1wdT-aV7AVD1pu4`），亦可设为 `STAGING_STORAGE_BACKEND=local` 做纯临时沙箱；内置硬防线禁止误绑生产目录 `orange-intel-hub-data`
+- **复用现有密钥**：自动复用 Secret Manager 中已有的 `GEMINI_API_KEY`、`GDRIVE_OAUTH_TOKEN_JSON`、`DASHBOARD_AUTH_PASS` 等，无需重复建密钥
+
+### 一次性初始化（在 Google Cloud Shell 执行，约 2 分钟）
+
+1. **拉取 `staging` 分支并运行初始化脚本**：
+   ```bash
+   export PROJECT_ID="你的GCP项目ID"
+   export REGION="europe-west1"
+   cd ~/orange-intel-hub
+   git fetch origin && git checkout staging && git pull origin staging
+   chmod +x deploy/setup_staging.sh
+   ./deploy/setup_staging.sh
+   ```
+2. **绑定 `^staging$` 自动构建触发器（约 1 分钟）**：
+   - 打开脚本输出的 Cloud Build Triggers 链接；
+   - **Name**：`Push-to-staging-auto-deployment`；
+   - **Event**：`Push to a branch`；
+   - **Source**：`Chaoding1215/orange-intel-hub`；
+   - **Branch**：填 `^staging$`；
+   - **Configuration**：选 `Cloud Build configuration file`，路径填 **`cloudbuild.staging.yaml`**；
+   - 点击 **Create** 即可。
+
+### 日常预发测试闭环
+1. 在任意特性分支开发完成后，推送到 `staging` 分支进行公网完整验收（完全不触碰 `main`）：
+   ```bash
+   git push origin HEAD:staging --force-with-lease
+   ```
+2. 等待约 2–3 分钟，打开固定的预发公网地址 `https://orange-intel-hub-staging-xxxx.run.app` 完整测试（看板顶部会显示 `orange-intel-hub-data-staging` 以区分正式版）。
+3. 确认全部验收通过后，再将特性分支提 PR 合并至 `main` 发布正式版。
+
 > **OAuth Refresh Token 长效提醒**：请确认生成该 OAuth2 客户端的 GCP 项目在「OAuth 同意屏幕 (OAuth consent screen)」处于 **In production（已发布）** 状态（若停留在 Testing 状态，Google 会令 Refresh Token 在 7 天后失效）。
+

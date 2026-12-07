@@ -1,0 +1,154 @@
+# Google Cloud Build CI/CD pipeline for Orange Group Global Intelligence Hub (STAGING / PREVIEW)
+#
+# Purpose (Option 1A — Isolated Staging Channel):
+#   Trigger on push to ^staging$ so you can test incomplete or in-progress features on a real
+#   public HTTPS Cloud Run URL WITHOUT merging to `main` or touching production resources.
+#
+# Strict Production Isolation:
+#   - Pushes ONLY to Artifact Registry package `orange-intel-hub-staging` (keeps latest 2 versions
+#     independently from production `orange-intel-hub`).
+#   - Updates ONLY Cloud Run Service `orange-intel-hub-staging` (bound to isolated Google Drive
+#     folder `orange-intel-hub-data-staging` or ephemeral local storage).
+#   - NEVER modifies production `orange-intel-hub`, `orange-intel-daily-job`, or
+#     `orange-intel-monthly-cluster-job`.
+
+substitutions:
+  _REGION: europe-west1
+  _REPO: orange-intel
+  _IMAGE: orange-intel-hub-staging
+  _PROD_IMAGE: orange-intel-hub
+  _TAG: latest
+  _SERVICE: orange-intel-hub-staging
+  _DEPLOY: "true"
+
+timeout: 1200s
+
+steps:
+  # 1. Build unified container image (reuse staging :latest cache, falling back to prod :latest on first run)
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        BASE_URI="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}"
+        PROD_URI="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_PROD_IMAGE}"
+        CACHE_IMG="$${BASE_URI}:latest"
+        if ! docker pull "$${CACHE_IMG}" >/dev/null 2>&1; then
+          CACHE_IMG="$${PROD_URI}:latest"
+          docker pull "$${CACHE_IMG}" >/dev/null 2>&1 || true
+        fi
+        TAG_ARGS=("-t" "$${BASE_URI}:${_TAG}")
+        if [[ -n "${SHORT_SHA}" ]]; then
+          TAG_ARGS+=("-t" "$${BASE_URI}:${SHORT_SHA}")
+        fi
+        docker build --cache-from "$${CACHE_IMG}" "$${TAG_ARGS[@]}" .
+
+  # 2. CI gate: execute full backend & API test suite against the freshly built staging image
+  #    (Uses STORAGE_BACKEND=local + PYTHONPATH=/app so zero live Drive writes occur during tests)
+  - id: test
+    name: "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:${_TAG}"
+    entrypoint: python
+    env:
+      - PYTHONPATH=/app
+      - STORAGE_BACKEND=local
+      - GDRIVE_ROOT_FOLDER_ID=
+      - GDRIVE_TRANSPORT=auto
+      - HOME=/tmp
+      - PYTHONDONTWRITEBYTECODE=1
+    args:
+      - -m
+      - pytest
+      - -q
+      - --tb=short
+      - -o
+      - cache_dir=/tmp/pytest_cache
+      - tests/test_backend_core.py
+
+  # 3. Push verified staging image tag(s) to isolated Artifact Registry package
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        if [[ "${_IMAGE}" == "orange-intel-hub" ]]; then
+          echo "ERROR: Refusing to push staging build to production image '${_IMAGE}'." >&2
+          exit 1
+        fi
+        BASE_URI="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}"
+        docker push "$${BASE_URI}:${_TAG}"
+        if [[ -n "${SHORT_SHA}" && "${SHORT_SHA}" != "${_TAG}" ]]; then
+          docker push "$${BASE_URI}:${SHORT_SHA}"
+        fi
+
+  # 4. Roll out new revision to isolated Staging Cloud Run Service (preserves staging env vars & secrets)
+  - id: deploy-staging-service
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        if [[ "${_DEPLOY}" != "true" ]]; then
+          echo "Skipping Staging Cloud Run deploy (_DEPLOY=${_DEPLOY})"
+          exit 0
+        fi
+        if [[ "${_SERVICE}" == "orange-intel-hub" ]]; then
+          echo "ERROR: Refusing to deploy staging build to production service '${_SERVICE}'." >&2
+          exit 1
+        fi
+        if ! gcloud run services describe "${_SERVICE}" --region="${_REGION}" >/dev/null 2>&1; then
+          echo "ERROR: Staging service '${_SERVICE}' does not exist in '${_REGION}' yet." >&2
+          echo "Run ./deploy/setup_staging.sh once in Google Cloud Shell to bootstrap it first." >&2
+          exit 1
+        fi
+        DEPLOY_TAG="${SHORT_SHA}"
+        if [[ -z "$${DEPLOY_TAG}" ]]; then
+          DEPLOY_TAG="${_TAG}"
+        fi
+        IMG="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:$${DEPLOY_TAG}"
+        echo "==> Updating Staging Cloud Run Service '${_SERVICE}' to $${IMG}"
+        gcloud run services update "${_SERVICE}" \
+          --region="${_REGION}" \
+          --image="$${IMG}"
+
+  # 5. Post-deploy health probe on Staging service (supports public & IAM-protected Cloud Run)
+  - id: verify-staging-health
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        if [[ "${_DEPLOY}" != "true" ]]; then
+          echo "Skipping staging post-deploy health check (_DEPLOY=${_DEPLOY})"
+          exit 0
+        fi
+        URL=$$(gcloud run services describe "${_SERVICE}" --region="${_REGION}" --format='value(status.url)')
+        echo "==> Probing Staging Service: $${URL}/health"
+        for i in 1 2 3 4; do
+          CODE=$$(curl -sS -o /tmp/health.out -w '%{http_code}' "$${URL}/health" || echo "000")
+          if [[ "$${CODE}" == "401" || "$${CODE}" == "403" ]]; then
+            echo "   Got HTTP $${CODE}; retrying with GCP identity token..."
+            TOKEN=$$(gcloud auth print-identity-token --audiences="$${URL}" 2>/dev/null || gcloud auth print-identity-token 2>/dev/null || true)
+            if [[ -n "$${TOKEN}" ]]; then
+              CODE=$$(curl -sS -H "Authorization: Bearer $${TOKEN}" -o /tmp/health.out -w '%{http_code}' "$${URL}/health" || echo "000")
+            fi
+          fi
+          if [[ "$${CODE}" == "200" ]]; then
+            echo "==> Staging Health OK (HTTP 200) — URL: $${URL}"
+            cat /tmp/health.out
+            echo ""
+            exit 0
+          fi
+          echo "   Attempt $${i}: HTTP $${CODE} — $$(head -c 300 /tmp/health.out 2>/dev/null || true)"
+          sleep 4
+        done
+        echo "ERROR: Staging /health probe failed after retries (last HTTP $${CODE})" >&2
+        exit 1
+
+options:
+  logging: CLOUD_LOGGING_ONLY
