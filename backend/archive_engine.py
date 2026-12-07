@@ -16,9 +16,11 @@ from backend.config_utils import (
     Settings,
     load_settings,
     load_taxonomy,
+    load_watchlist,
     normalize_event_terminology,
     normalize_url,
     parse_iso_date,
+    save_watchlist,
     short_hash,
     slugify,
     today_utc,
@@ -30,6 +32,50 @@ from backend.storage_backend import StorageBackend, build_storage_backend, get_s
 logger = logging.getLogger(__name__)
 
 VALID_BUS = {"GROUP", "FRANCE", "EUROPE", "OMEA", "OB"}
+_GENERIC_ENTITY_NAMES = {"orange", "orange group", "orange sa"}
+
+
+def _extract_non_generic_entities(ev: dict[str, Any]) -> set[str]:
+    """Extract normalized non-generic named entities for soft-band same-event verification."""
+    ents = ev.get("entities") or {}
+    out: set[str] = set()
+    for key in ("executives", "vendors_partners", "regulators", "competitors"):
+        for val in (ents.get(key) or []):
+            cleaned = re.sub(r"\s+", " ", str(val or "").strip()).lower()
+            if cleaned and len(cleaned) >= 2 and cleaned not in _GENERIC_ENTITY_NAMES:
+                out.add(cleaned)
+    return out
+
+
+def is_same_event_match(
+    sim: float,
+    ev_a: dict[str, Any],
+    ev_b: dict[str, Any],
+    *,
+    hard_threshold: float = 0.84,
+    soft_threshold: float | None = None,
+    max_day_gap: int = 10,
+) -> bool:
+    """Two-tier same-event matcher: hard cosine threshold OR soft threshold with compatible BU, close dates, and shared entity."""
+    if sim >= hard_threshold:
+        return True
+    eff_soft = soft_threshold if soft_threshold is not None else max(0.78, round(hard_threshold - 0.025, 4))
+    if sim < eff_soft:
+        return False
+    bu_a = str(ev_a.get("primary_bu") or "GROUP").upper()
+    bu_b = str(ev_b.get("primary_bu") or "GROUP").upper()
+    rel_a = {str(x).upper() for x in (ev_a.get("related_bus") or [])}
+    rel_b = {str(x).upper() for x in (ev_b.get("related_bus") or [])}
+    if not (bu_a == bu_b or bu_a in rel_b or bu_b in rel_a):
+        return False
+    try:
+        da = parse_iso_date(ev_a.get("published_date") or ev_a.get("published_at"))
+        db = parse_iso_date(ev_b.get("published_date") or ev_b.get("published_at"))
+        if abs((da - db).days) > max_day_gap:
+            return False
+    except Exception:
+        return False
+    return bool(_extract_non_generic_entities(ev_a) & _extract_non_generic_entities(ev_b))
 
 
 def _clean_snapshot_markdown(raw_text: str) -> str:
@@ -514,29 +560,49 @@ class ArchiveEngine:
             "verification_status": event.get("verification_status") or "VERIFIED",
         }
 
-    def _load_recent_vectors_for_dedup(self, ref_date: date | None = None) -> tuple[list[dict[str, Any]], np.ndarray]:
-        """Load 30-day active feed + vectors (or fall back to scanning last 2 months)."""
+    def _load_recent_vectors_for_dedup(
+        self,
+        ref_date: date | None = None,
+        *,
+        extra_months: list[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], np.ndarray]:
+        """Load live events & vectors directly from monthly archives so same-batch inserts are immediately visible."""
         ref = ref_date or today_utc()
-        feed_data = self.storage.read_json("feed/active_30d.json", default=None)
-        arr = self.storage.read_npy("feed/embeddings_30d.npy")
-        if feed_data and arr is not None:
-            events = feed_data.get("events") or []
-            if len(events) == arr.shape[0] and arr.ndim == 2:
-                return events, arr
-
         cutoff = ref - timedelta(days=self.settings.active_window_days)
+        extra_set = {m for m in (extra_months or []) if m}
+        months_to_scan = list(dict.fromkeys(_recent_year_months(ref, 2) + list(extra_set)))
+
         events_out: list[dict[str, Any]] = []
         vecs_out: list[np.ndarray] = []
-        for ym in _recent_year_months(ref, 2):
+        seen_ids: set[str] = set()
+        for ym in months_to_scan:
             month_events = self.read_month_events(ym)
+            if not month_events:
+                continue
             month_embs = self.read_month_embeddings(ym)
             for ev in month_events:
-                if parse_iso_date(ev.get("published_date")) >= cutoff and ev["event_id"] in month_embs:
+                eid = ev.get("event_id")
+                if not eid or eid in seen_ids:
+                    continue
+                if ev.get("archived_from_feed") or ev.get("manually_archived"):
+                    continue
+                if eid not in month_embs:
+                    continue
+                if ym not in extra_set and parse_iso_date(ev.get("published_date")) < cutoff:
+                    continue
+                vec = month_embs[eid]
+                if vec.size > 0:
+                    seen_ids.add(eid)
                     events_out.append(ev)
-                    vecs_out.append(month_embs[ev["event_id"]])
+                    vecs_out.append(_l2_normalize_vec(vec))
+
         if not vecs_out:
             return [], np.zeros((0, 0), dtype=np.float32)
-        return events_out, np.vstack(vecs_out).astype(np.float32)
+        target_dim = vecs_out[-1].shape[0]
+        aligned = [(e, v) for e, v in zip(events_out, vecs_out) if v.shape[0] == target_dim]
+        if not aligned:
+            return [], np.zeros((0, 0), dtype=np.float32)
+        return [x[0] for x in aligned], np.vstack([x[1] for x in aligned]).astype(np.float32)
 
     def _merge_into_existing_event(
         self,
@@ -550,16 +616,26 @@ class ArchiveEngine:
             return None
 
         target = records[target_idx]
-        existing_hashes = {s.get("url_hash") for s in (target.get("sources") or []) if s.get("url_hash")}
+        existing_by_hash: dict[str, dict[str, Any]] = {
+            s.get("url_hash"): s for s in (target.get("sources") or []) if s.get("url_hash")
+        }
         added_new_source = False
         for src in incoming.get("sources") or []:
-            if src.get("url_hash") not in existing_hashes:
-                s_copy = dict(src)
-                if s_copy.get("role") == "PRIMARY":
-                    s_copy["role"] = "CORROBORATING"
-                target.setdefault("sources", []).append(s_copy)
-                existing_hashes.add(s_copy.get("url_hash"))
-                added_new_source = True
+            sh = src.get("url_hash")
+            if sh and sh in existing_by_hash:
+                # Upgrade CROSS_REFERENCE -> CORROBORATING if an incoming primary/corroborating source matches
+                if existing_by_hash[sh].get("role") == "CROSS_REFERENCE" and src.get("role") != "CROSS_REFERENCE":
+                    existing_by_hash[sh]["role"] = "CORROBORATING"
+                    existing_by_hash[sh].pop("cited_from_event_id", None)
+                    added_new_source = True
+                continue
+            s_copy = dict(src)
+            if s_copy.get("role") == "PRIMARY":
+                s_copy["role"] = "CORROBORATING"
+            target.setdefault("sources", []).append(s_copy)
+            if sh:
+                existing_by_hash[sh] = s_copy
+            added_new_source = True
 
         target["source_ids"] = list(
             dict.fromkeys(
@@ -576,6 +652,10 @@ class ArchiveEngine:
         target["related_bus"] = list(dict.fromkeys((target.get("related_bus") or []) + (incoming.get("related_bus") or [])))
         target["dimensions"] = list(dict.fromkeys((target.get("dimensions") or []) + (incoming.get("dimensions") or [])))
         target["importance"] = max(int(target.get("importance", 3)), int(incoming.get("importance", 3)))
+        target["info_density_score"] = max(
+            int(target.get("info_density_score", 60)),
+            int(incoming.get("info_density_score", 60)),
+        )
 
         wl_ids = list(dict.fromkeys((target.get("watchlist_ids") or []) + (incoming.get("watchlist_ids") or [])))
         if wl_ids:
@@ -602,7 +682,7 @@ class ArchiveEngine:
         allow_multi_card_source: bool = False,
         reference_date: date | None = None,
     ) -> dict[str, Any]:
-        """Dual-track archival ingest with 2-level deduplication (URL hash + 30d cosine similarity) and M:N source support."""
+        """Dual-track archival ingest with 2-level deduplication (URL hash + live cosine/entity similarity) and M:N source support."""
         event = self._prepare_event_record(raw_event, raw_content=raw_content)
         norm_vec = _l2_normalize_vec(embedding)
         u_hash = event["url_hash"]
@@ -619,14 +699,34 @@ class ArchiveEngine:
             }
 
         if not skip_semantic_dedup and norm_vec.size > 0:
-            recent_events, recent_mat = self._load_recent_vectors_for_dedup(ref_date=reference_date)
+            recent_events, recent_mat = self._load_recent_vectors_for_dedup(
+                ref_date=reference_date,
+                extra_months=[event["archive_month"]],
+            )
             if len(recent_events) > 0 and recent_mat.size > 0:
                 sims = _cosine_similarities(norm_vec, recent_mat)
                 if sims.size > 0:
-                    best_idx = int(np.argmax(sims))
-                    best_sim = float(sims[best_idx])
-                    if best_sim > self.settings.dedup_similarity_threshold:
-                        matched = recent_events[best_idx]
+                    incoming_private = event.get("source_channel") == "PRIVATE_LOCAL"
+                    top_indices = np.argsort(sims)[::-1][:3]
+                    matched: dict[str, Any] | None = None
+                    matched_sim = 0.0
+                    for idx_np in top_indices:
+                        idx = int(idx_np)
+                        cand = recent_events[idx]
+                        if (cand.get("source_channel") == "PRIVATE_LOCAL") != incoming_private:
+                            continue
+                        sim_val = float(sims[idx])
+                        if is_same_event_match(
+                            sim_val,
+                            event,
+                            cand,
+                            hard_threshold=self.settings.dedup_similarity_threshold,
+                        ):
+                            matched = cand
+                            matched_sim = sim_val
+                            break
+
+                    if matched is not None:
                         merged = self._merge_into_existing_event(
                             matched["event_id"],
                             matched["archive_month"],
@@ -650,7 +750,7 @@ class ArchiveEngine:
                             return {
                                 "action": "merged",
                                 "event_id": merged["event_id"],
-                                "similarity": round(best_sim, 4),
+                                "similarity": round(matched_sim, 4),
                                 "event": merged,
                             }
 
@@ -684,6 +784,347 @@ class ArchiveEngine:
             "action": "inserted",
             "event_id": event["event_id"],
             "event": event,
+        }
+
+    def consolidate_duplicate_events(
+        self,
+        *,
+        months: int = 2,
+        hard_threshold: float | None = None,
+        soft_threshold: float | None = None,
+        max_day_gap: int = 10,
+        dry_run: bool = False,
+        reference_date: date | None = None,
+    ) -> dict[str, Any]:
+        """Anchor-gated consolidation of duplicate cards across recent months into canonical multi-source events."""
+        eff_hard = float(hard_threshold) if hard_threshold is not None else float(self.settings.dedup_similarity_threshold)
+        eff_soft = float(soft_threshold) if soft_threshold is not None else max(0.78, round(eff_hard - 0.025, 4))
+
+        target_months = self.list_archive_months()[: max(1, int(months))]
+        month_records: dict[str, list[dict[str, Any]]] = {}
+        emb_by_id: dict[str, np.ndarray] = {}
+        candidates: list[tuple[str, int, dict[str, Any], np.ndarray]] = []
+
+        for ym in target_months:
+            recs = self.read_month_events(ym)
+            month_records[ym] = recs
+            m_embs = self.read_month_embeddings(ym)
+            emb_by_id.update(m_embs)
+            for idx, ev in enumerate(recs):
+                if ev.get("archived_from_feed") or ev.get("manually_archived"):
+                    continue
+                if ev.get("source_channel") == "PRIVATE_LOCAL":
+                    continue
+                eid = ev.get("event_id")
+                vec = m_embs.get(eid) if eid else None
+                if vec is not None and vec.size > 0:
+                    candidates.append((ym, idx, ev, _l2_normalize_vec(vec)))
+
+        if len(candidates) < 2:
+            return {
+                "status": "ok",
+                "dry_run": dry_run,
+                "merged_cards_count": 0,
+                "clusters_consolidated": 0,
+                "merges": [],
+            }
+
+        target_dim = candidates[0][3].shape[0]
+        candidates = [c for c in candidates if c[3].shape[0] == target_dim]
+        n = len(candidates)
+        if n < 2:
+            return {
+                "status": "ok",
+                "dry_run": dry_run,
+                "merged_cards_count": 0,
+                "clusters_consolidated": 0,
+                "merges": [],
+            }
+
+        mat = np.vstack([c[3] for c in candidates]).astype(np.float32)
+        sim_matrix = (mat @ mat.T).astype(np.float32)
+
+        def _anchor_priority(ev: dict[str, Any]) -> tuple[int, int, int, int, int]:
+            is_official = 1 if ev.get("source_channel") == "OFFICIAL" else 0
+            own_srcs = sum(1 for s in (ev.get("sources") or []) if s.get("role") != "CROSS_REFERENCE")
+            imp = int(ev.get("importance", 3))
+            density = int(ev.get("info_density_score", 60))
+            try:
+                pub_ord = -parse_iso_date(ev.get("published_date")).toordinal()
+            except Exception:
+                pub_ord = 0
+            return (is_official, own_srcs, imp, density, pub_ord)
+
+        matched_pairs: list[tuple[float, int, int]] = []
+        for i in range(n):
+            for j in range(i + 1, n):
+                s_val = float(sim_matrix[i, j])
+                if s_val < eff_soft:
+                    continue
+                if is_same_event_match(
+                    s_val,
+                    candidates[i][2],
+                    candidates[j][2],
+                    hard_threshold=eff_hard,
+                    soft_threshold=eff_soft,
+                    max_day_gap=max_day_gap,
+                ):
+                    matched_pairs.append((s_val, i, j))
+        matched_pairs.sort(reverse=True)
+
+        # Anchor-gated greedy clustering (prevents transitive drift across distinct sub-topics)
+        root_of: dict[int, int] = {i: i for i in range(n)}
+        members_of: dict[int, list[int]] = {i: [i] for i in range(n)}
+
+        for _, i, j in matched_pairs:
+            ri = root_of[i]
+            rj = root_of[j]
+            if ri == rj:
+                continue
+            if _anchor_priority(candidates[ri][2]) >= _anchor_priority(candidates[rj][2]):
+                master, slave = ri, rj
+            else:
+                master, slave = rj, ri
+
+            # Verify every member of slave's cluster genuinely matches the master anchor itself
+            master_ev = candidates[master][2]
+            all_match_anchor = True
+            for m_idx in members_of[slave]:
+                sim_m = float(sim_matrix[master, m_idx])
+                if not is_same_event_match(
+                    sim_m,
+                    master_ev,
+                    candidates[m_idx][2],
+                    hard_threshold=eff_hard,
+                    soft_threshold=eff_soft,
+                    max_day_gap=max_day_gap,
+                ):
+                    all_match_anchor = False
+                    break
+            if not all_match_anchor:
+                continue
+
+            for m_idx in members_of[slave]:
+                root_of[m_idx] = master
+                members_of[master].append(m_idx)
+            del members_of[slave]
+
+        merge_groups = [
+            (master, [m for m in mems if m != master])
+            for master, mems in members_of.items()
+            if len(mems) > 1
+        ]
+
+        merges_report: list[dict[str, Any]] = []
+        if not merge_groups:
+            return {
+                "status": "ok",
+                "dry_run": dry_run,
+                "merged_cards_count": 0,
+                "clusters_consolidated": 0,
+                "merges": [],
+            }
+
+        id_remap: dict[str, tuple[str, str]] = {}  # slave_event_id -> (master_event_id, master_month)
+        removed_by_month: dict[str, set[str]] = {}
+        modified_months: set[str] = set()
+
+        for master_idx, slave_idxs in merge_groups:
+            m_ym, m_rec_idx, master_ev, _ = candidates[master_idx]
+            master_id = master_ev["event_id"]
+            slave_details: list[dict[str, Any]] = []
+
+            if dry_run:
+                for s_idx in slave_idxs:
+                    _, _, s_ev, _ = candidates[s_idx]
+                    slave_details.append(
+                        {
+                            "event_id": s_ev["event_id"],
+                            "title": s_ev.get("title", ""),
+                            "similarity": round(float(sim_matrix[master_idx, s_idx]), 4),
+                        }
+                    )
+                merges_report.append(
+                    {
+                        "master_event_id": master_id,
+                        "master_title": master_ev.get("title", ""),
+                        "absorbed": slave_details,
+                    }
+                )
+                continue
+
+            # Build deduplicated source list preserving master's PRIMARY first
+            by_hash: dict[str, dict[str, Any]] = {}
+            ordered_sources: list[dict[str, Any]] = []
+            for src in (master_ev.get("sources") or []):
+                sh = src.get("url_hash") or url_hash(src.get("original_url", ""))
+                s_copy = dict(src)
+                if sh:
+                    s_copy["url_hash"] = sh
+                    if sh not in by_hash:
+                        by_hash[sh] = s_copy
+                        ordered_sources.append(s_copy)
+                else:
+                    ordered_sources.append(s_copy)
+
+            absorbed_ids_in_group: set[str] = set()
+            for s_idx in slave_idxs:
+                s_ym, _, s_ev, _ = candidates[s_idx]
+                s_id = s_ev["event_id"]
+                absorbed_ids_in_group.add(s_id)
+                id_remap[s_id] = (master_id, m_ym)
+                removed_by_month.setdefault(s_ym, set()).add(s_id)
+                modified_months.add(s_ym)
+                slave_details.append(
+                    {
+                        "event_id": s_id,
+                        "title": s_ev.get("title", ""),
+                        "similarity": round(float(sim_matrix[master_idx, s_idx]), 4),
+                    }
+                )
+
+                for src in (s_ev.get("sources") or []):
+                    # Skip CROSS_REFERENCE copies pointing to master/peers during absorption
+                    if src.get("role") == "CROSS_REFERENCE":
+                        continue
+                    sh = src.get("url_hash") or url_hash(src.get("original_url", ""))
+                    if sh and sh in by_hash:
+                        if by_hash[sh].get("role") == "CROSS_REFERENCE":
+                            by_hash[sh]["role"] = "CORROBORATING"
+                            by_hash[sh].pop("cited_from_event_id", None)
+                        continue
+                    s_copy = dict(src)
+                    if sh:
+                        s_copy["url_hash"] = sh
+                        by_hash[sh] = s_copy
+                    if s_copy.get("role") == "PRIMARY":
+                        s_copy["role"] = "CORROBORATING"
+                    s_copy.pop("cited_from_event_id", None)
+                    ordered_sources.append(s_copy)
+
+                master_ev["related_bus"] = list(
+                    dict.fromkeys((master_ev.get("related_bus") or []) + (s_ev.get("related_bus") or []))
+                )
+                if s_ev.get("primary_bu") and s_ev["primary_bu"] != master_ev.get("primary_bu"):
+                    if s_ev["primary_bu"] not in master_ev["related_bus"]:
+                        master_ev["related_bus"].append(s_ev["primary_bu"])
+                master_ev["dimensions"] = list(
+                    dict.fromkeys((master_ev.get("dimensions") or []) + (s_ev.get("dimensions") or []))
+                )
+                master_ev["importance"] = max(
+                    int(master_ev.get("importance", 3)),
+                    int(s_ev.get("importance", 3)),
+                )
+                master_ev["info_density_score"] = max(
+                    int(master_ev.get("info_density_score", 60)),
+                    int(s_ev.get("info_density_score", 60)),
+                )
+                wl_ids = list(
+                    dict.fromkeys((master_ev.get("watchlist_ids") or []) + (s_ev.get("watchlist_ids") or []))
+                )
+                if wl_ids:
+                    master_ev["watchlist_ids"] = wl_ids
+                    if not master_ev.get("watchlist_id"):
+                        master_ev["watchlist_id"] = wl_ids[0]
+                m_ent = master_ev.setdefault("entities", {})
+                for key in ("executives", "vendors_partners", "regulators", "competitors"):
+                    m_ent[key] = list(
+                        dict.fromkeys((m_ent.get(key) or []) + ((s_ev.get("entities") or {}).get(key) or []))
+                    )
+
+                self.delete_stored_file(s_ev.get("markdown_path") or "")
+
+            # Drop redundant CROSS_REFERENCE entries that now point to absorbed slaves or master itself
+            cleaned_sources = [
+                s
+                for s in ordered_sources
+                if not (
+                    s.get("role") == "CROSS_REFERENCE"
+                    and (s.get("cited_from_event_id") in absorbed_ids_in_group or s.get("cited_from_event_id") == master_id)
+                )
+            ]
+            master_ev["sources"] = cleaned_sources
+            master_ev["source_ids"] = list(
+                dict.fromkeys(
+                    s.get("source_id") or self.make_source_id(s.get("url_hash", ""))
+                    for s in cleaned_sources
+                    if s.get("source_id") or s.get("url_hash")
+                )
+            )
+            if len(cleaned_sources) >= 2:
+                master_ev["synthesis_mode"] = "MULTI_SOURCE"
+                master_ev["needs_multisource_resynthesis"] = True
+
+            master_ev["markdown_path"] = self.write_event_markdown(master_ev)
+            month_records[m_ym][m_rec_idx] = master_ev
+            modified_months.add(m_ym)
+
+            merges_report.append(
+                {
+                    "master_event_id": master_id,
+                    "master_title": master_ev.get("title", ""),
+                    "total_sources_after": len(cleaned_sources),
+                    "absorbed": slave_details,
+                }
+            )
+
+        if dry_run:
+            return {
+                "status": "ok",
+                "dry_run": True,
+                "merged_cards_count": sum(len(m["absorbed"]) for m in merges_report),
+                "clusters_consolidated": len(merges_report),
+                "merges": merges_report,
+            }
+
+        # Persist updated months & prune absorbed slave embeddings
+        for ym in sorted(modified_months):
+            rem_set = removed_by_month.get(ym) or set()
+            kept = [r for r in month_records[ym] if r.get("event_id") not in rem_set]
+            self.write_month_events(ym, kept)
+            if rem_set:
+                self.prune_month_embeddings(ym, rem_set)
+
+        # Remap url_dedup_index entries pointing to absorbed slaves
+        if id_remap:
+            dedup_index = self.load_url_dedup_index()
+            dedup_changed = False
+            for _, meta in dedup_index.items():
+                cur_eid = meta.get("event_id")
+                if cur_eid in id_remap:
+                    new_eid, new_ym = id_remap[cur_eid]
+                    meta["event_id"] = new_eid
+                    meta["archive_month"] = new_ym
+                    dedup_changed = True
+                if isinstance(meta.get("event_ids"), list):
+                    remapped = list(
+                        dict.fromkeys(id_remap[e][0] if e in id_remap else e for e in meta["event_ids"])
+                    )
+                    if remapped != meta["event_ids"]:
+                        meta["event_ids"] = remapped
+                        dedup_changed = True
+            if dedup_changed:
+                self.save_url_dedup_index(dedup_index)
+
+            # Remap watchlist linked_event_ids pointing to absorbed slaves
+            wl = load_watchlist(self.settings)
+            wl_changed = False
+            for item in wl:
+                links = item.get("linked_event_ids") or []
+                remapped = list(dict.fromkeys(id_remap[e][0] if e in id_remap else e for e in links))
+                if remapped != links:
+                    item["linked_event_ids"] = remapped
+                    wl_changed = True
+            if wl_changed:
+                save_watchlist(self.settings, wl)
+
+        self.rebuild_active_feed(reference_date=reference_date)
+        return {
+            "status": "ok",
+            "dry_run": False,
+            "merged_cards_count": len(id_remap),
+            "clusters_consolidated": len(merges_report),
+            "merges": merges_report,
         }
 
     # -----------------------------------------------------------------------
