@@ -502,6 +502,8 @@ class LLMSearchClient:
                 base_params["freshness"] = "pw"
             elif days <= 31:
                 base_params["freshness"] = "pm"
+            elif days <= 366:
+                base_params["freshness"] = "py"
         lang_code = BRAVE_LANG_MAP.get((language or "").lower())
         if lang_code:
             base_params["search_lang"] = lang_code

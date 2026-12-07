@@ -46,6 +46,7 @@ from backend.config_utils import (
 from backend.llm_search_client import LLMSearchClient
 from backend.pdf_extractor import extract_pdf_bytes
 from backend.retrieval_cluster import RetrievalClusterEngine
+from backend.source_drilldown import SourceDrilldownEngine
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +195,22 @@ class ExportBriefRequest(BaseModel):
 class ClusterRunRequest(BaseModel):
     months: int = 3
     use_llm_insights: bool = True
+
+
+class DrilldownEntitiesRequest(BaseModel):
+    source_id: str | None = None
+    topic_override: str | None = None
+    max_entities: int = Field(default=4, ge=1, le=6)
+
+
+class DrilldownRunRequest(BaseModel):
+    source_id: str | None = None
+    focus_entities: list[str] = Field(default_factory=list)
+    topic_override: str | None = None
+    lookback_days: int = Field(default=365, ge=30, le=730)
+    max_entities: int = Field(default=3, ge=1, le=5)
+    enable_web_trace: bool = True
+    force_refresh: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -583,6 +600,7 @@ def create_app(
     archive = ArchiveEngine(cfg)
     collector = IntelCollector(cfg, archive=archive, llm_client=llm)
     cluster_engine = RetrievalClusterEngine(cfg, archive=archive, llm_client=llm)
+    drilldown_engine = SourceDrilldownEngine(cfg, archive=archive, llm=llm)
 
     app = FastAPI(
         title="Orange Group Global Intelligence Hub",
@@ -1702,6 +1720,71 @@ def create_app(
     def trigger_resynthesize() -> dict[str, Any]:
         with archive.storage.write_lock(owner="api.resynthesize", ttl_seconds=600, wait_timeout_seconds=30.0):
             return collector.cross_link_and_resynthesize(months=3)
+
+    # -----------------------------------------------------------------------
+    # 9. Targeted Active Source Drill-Down (Entity Stance & 1-Year Evolution)
+    # -----------------------------------------------------------------------
+
+    @app.post("/api/events/{event_id}/drilldown/entities")
+    def extract_drilldown_entities(
+        event_id: str,
+        payload: DrilldownEntitiesRequest | None = None,
+    ) -> dict[str, Any]:
+        req = payload or DrilldownEntitiesRequest()
+        try:
+            return drilldown_engine.extract_source_entities(
+                event_id,
+                source_id=req.source_id or None,
+                topic_override=req.topic_override,
+                max_entities=req.max_entities,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Drilldown entity extraction failed for %s", event_id)
+            raise HTTPException(status_code=500, detail=f"Entity extraction failed: {exc}") from exc
+
+    @app.post("/api/events/{event_id}/drilldown")
+    def run_source_drilldown(
+        event_id: str,
+        payload: DrilldownRunRequest | None = None,
+    ) -> dict[str, Any]:
+        req = payload or DrilldownRunRequest()
+        try:
+            return drilldown_engine.run_drilldown(
+                event_id,
+                source_id=req.source_id or None,
+                focus_entities=req.focus_entities or None,
+                topic_override=req.topic_override,
+                lookback_days=req.lookback_days,
+                max_entities=req.max_entities,
+                enable_web_trace=req.enable_web_trace,
+                force_refresh=req.force_refresh,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except StorageWriteLockError:
+            raise
+        except Exception as exc:
+            logger.exception("Source drilldown failed for %s", event_id)
+            raise HTTPException(status_code=500, detail=f"Source drilldown failed: {exc}") from exc
+
+    @app.get("/api/events/{event_id}/drilldowns")
+    def list_event_drilldowns(event_id: str, limit: int = 20) -> dict[str, Any]:
+        items = drilldown_engine.list_drilldowns(event_id=event_id, limit=limit)
+        return {"event_id": event_id, "total": len(items), "items": items}
+
+    @app.get("/api/drilldowns")
+    def list_all_drilldowns(limit: int = 30) -> dict[str, Any]:
+        items = drilldown_engine.list_drilldowns(event_id=None, limit=limit)
+        return {"total": len(items), "items": items}
+
+    @app.get("/api/drilldowns/{drilldown_id}")
+    def get_drilldown_report(drilldown_id: str) -> dict[str, Any]:
+        report = drilldown_engine.get_drilldown(drilldown_id)
+        if not report:
+            raise HTTPException(status_code=404, detail=f"Drilldown '{drilldown_id}' not found")
+        return report
 
     return app
 
