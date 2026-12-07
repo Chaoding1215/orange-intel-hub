@@ -30,6 +30,11 @@ BRAVE_LANG_MAP = {
     "es": "es",
     "pl": "pl",
     "ar": "ar",
+    "ro": "ro",
+    "nl": "nl",
+    "sk": "sk",
+    "de": "de",
+    "pt": "pt",
 }
 
 BRAVE_COUNTRY_MAP = {
@@ -37,6 +42,11 @@ BRAVE_COUNTRY_MAP = {
     "es": "ES",
     "pl": "PL",
     "ar": "MA",
+    "nl": "BE",
+    "de": "DE",
+    "pt": "PT",
+    "ro": "ALL",
+    "sk": "ALL",
     "en": "ALL",
 }
 
@@ -297,15 +307,27 @@ class LLMSearchClient:
         language: str | None = None,
         ensemble: bool = True,
         include_raw_content: bool = True,
+        include_domains: list[str] | None = None,
     ) -> list[SearchResult]:
         """Execute live web search returning strictly verified source URLs (never LLM-fabricated).
 
-        When both Tavily and Brave keys are present and `ensemble=True`, queries both engines in
-        parallel and merges/deduplicates by normalized URL so Tavily's cloud-extracted full text
-        and Brave's multilingual regional news coverage reinforce each other.
+        When `include_domains` is supplied and Tavily is configured, runs Tavily's domain-scoped
+        search lane directly so official/regulatory/Tier-1 authority sources are never crowded out.
+        Otherwise, when both Tavily and Brave keys are present and `ensemble=True`, queries both
+        engines in parallel and merges/deduplicates by normalized URL.
         """
         has_tavily = bool(self.settings.tavily_api_key)
         has_brave = bool(self.settings.brave_search_api_key)
+        cleaned_domains = [str(d).strip().lower() for d in (include_domains or []) if str(d).strip()]
+
+        if cleaned_domains and has_tavily:
+            return self._safe_tavily(
+                query,
+                max_results=max_results,
+                days=days,
+                include_raw_content=include_raw_content,
+                include_domains=cleaned_domains,
+            )
 
         if has_tavily and has_brave and ensemble:
             tavily_res: list[SearchResult] = []
@@ -339,6 +361,7 @@ class LLMSearchClient:
                 max_results=max_results,
                 days=days,
                 include_raw_content=include_raw_content,
+                include_domains=cleaned_domains or None,
             )
             if results:
                 return results
@@ -362,6 +385,7 @@ class LLMSearchClient:
         max_results: int,
         days: int | None,
         include_raw_content: bool,
+        include_domains: list[str] | None = None,
     ) -> list[SearchResult]:
         try:
             return self._search_tavily(
@@ -369,6 +393,7 @@ class LLMSearchClient:
                 max_results=max_results,
                 days=days,
                 include_raw_content=include_raw_content,
+                include_domains=include_domains,
             )
         except Exception as exc:
             logger.warning("Tavily search failed for '%s': %s", query, exc)
@@ -436,6 +461,7 @@ class LLMSearchClient:
         max_results: int = 5,
         days: int | None = 7,
         include_raw_content: bool = True,
+        include_domains: list[str] | None = None,
     ) -> list[SearchResult]:
         is_news_window = bool(days and days <= 30)
         payload: dict[str, Any] = {
@@ -448,6 +474,9 @@ class LLMSearchClient:
             "include_raw_content": include_raw_content,
             "exclude_domains": TAVILY_EXCLUDE_DOMAINS,
         }
+        cleaned_inc = [str(d).strip().lower() for d in (include_domains or []) if str(d).strip()]
+        if cleaned_inc:
+            payload["include_domains"] = cleaned_inc[:100]
         if days:
             if is_news_window:
                 payload["days"] = max(1, int(days))
@@ -471,7 +500,7 @@ class LLMSearchClient:
                     snippet=snippet,
                     source_name=_domain_to_source_name(raw_url),
                     published_at=item.get("published_date"),
-                    provider="tavily",
+                    provider="tavily_authority" if cleaned_inc else "tavily",
                     raw_content=raw_body[:15000],
                 )
             )
@@ -526,6 +555,14 @@ class LLMSearchClient:
                 params=base_params,
                 headers=headers,
             )
+            if news_resp.status_code == 422 and ("search_lang" in base_params or "country" in base_params):
+                fallback_params = {k: v for k, v in base_params.items() if k not in ("search_lang", "country")}
+                self._throttle_brave()
+                news_resp = self._http.get(
+                    "https://api.search.brave.com/res/v1/news/search",
+                    params=fallback_params,
+                    headers=headers,
+                )
             if news_resp.status_code == 200:
                 data = news_resp.json()
                 for item in data.get("results", []):
@@ -559,6 +596,14 @@ class LLMSearchClient:
                 params=base_params,
                 headers=headers,
             )
+            if web_resp.status_code == 422 and ("search_lang" in base_params or "country" in base_params):
+                fallback_params = {k: v for k, v in base_params.items() if k not in ("search_lang", "country")}
+                self._throttle_brave()
+                web_resp = self._http.get(
+                    "https://api.search.brave.com/res/v1/web/search",
+                    params=fallback_params,
+                    headers=headers,
+                )
             web_resp.raise_for_status()
             data = web_resp.json()
             for item in data.get("web", {}).get("results", []):

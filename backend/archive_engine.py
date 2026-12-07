@@ -680,6 +680,7 @@ class ArchiveEngine:
         raw_content: str | None = None,
         skip_semantic_dedup: bool = False,
         allow_multi_card_source: bool = False,
+        corroborating_only: bool = False,
         reference_date: date | None = None,
     ) -> dict[str, Any]:
         """Dual-track archival ingest with 2-level deduplication (URL hash + live cosine/entity similarity) and M:N source support."""
@@ -753,6 +754,13 @@ class ArchiveEngine:
                                 "similarity": round(matched_sim, 4),
                                 "event": merged,
                             }
+
+        if corroborating_only:
+            return {
+                "action": "skipped_corroborating_only",
+                "event_id": "",
+                "event": event,
+            }
 
         # New Event: Dual-Track Write via StorageBackend
         event["markdown_path"] = self.write_event_markdown(event)
