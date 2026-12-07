@@ -1,3 +1,4 @@
 *.sh text eol=lf
-cloudbuild.yaml text eol=lf
+cloudbuild*.yaml text eol=lf
 Dockerfile text eol=lf
+
