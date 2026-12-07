@@ -2155,6 +2155,193 @@ def test_bu_sub_unit_taxonomy_and_refresh_review_with_extra_focus(isolated_setti
     assert any("NIS2 sovereign SOC expansion" in q for q in recorded_queries)
 
 
+def test_focus_first_lookback_window_and_refresh_audit_persistence(isolated_settings: Settings) -> None:
+    """Verify focus-first suppression of broad default queries, configurable lookback_days, and state.json audit persistence."""
+    search_calls: list[dict[str, Any]] = []
+    today = date.today()
+    recent_iso = (today - timedelta(days=2)).isoformat()
+    historical_iso = (today - timedelta(days=65)).isoformat()
+
+    class FocusAuditStubLLM(DeterministicStubLLM):
+        @property
+        def has_gemini_key(self) -> bool:
+            return False
+
+        def generate_json(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if "historical-milestone" in prompt or "spectrum roadmap" in prompt.lower():
+                return {
+                    "is_relevant_to_orange": True,
+                    "is_relevant_to_watchlist": False,
+                    "is_high_signal_intelligence": True,
+                    "title": "Orange Polska 公布 5G SA 3.6 GHz 频谱与 15 亿兹罗提投资路线图",
+                    "primary_bu": "EUROPE",
+                    "related_bus": ["GROUP"],
+                    "dimensions": ["STRATEGY_TECH", "SERVICE_POLICY"],
+                    "importance": 4,
+                    "summary_points": [
+                        "Orange Polska 向波兰监管机构 UKE 披露 5G SA 独立组网频谱部署时间表。",
+                        "计划投入超过 15 亿兹罗提资本开支用于独立 5G 与 FTTH 基础设施升级。",
+                        "聚焦 3.6 GHz C-band 核心城区覆盖与企业级低时延切片场景。",
+                    ],
+                    "strategic_significance": "明确波兰市场向 5G SA 演进的资本开支节奏与频谱路径。",
+                    "future_impact": "未来 6-18 个月将推动波兰 B2B 专网与网络切片商业化。",
+                    "evidence_quote": "Orange Polska detailed its 5G SA deployment schedule with UKE.",
+                    "evidence_quote_zh": "Orange Polska 向 UKE 详细说明了其 5G SA 部署计划。",
+                    "language": "en",
+                    "published_date": historical_iso,
+                    "entities": {"regulators": ["UKE"], "vendors_partners": ["Ericsson"]},
+                }
+            return {
+                "is_relevant_to_orange": True,
+                "is_relevant_to_watchlist": False,
+                "is_high_signal_intelligence": True,
+                "title": "Orange Polska 在华沙与克拉科夫启动 5G SA 商用首发测试",
+                "primary_bu": "EUROPE",
+                "related_bus": ["GROUP"],
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 5,
+                "summary_points": [
+                    "Orange Polska 联合爱立信在波兰启动 5G SA 独立组网商用首发测试。",
+                    "支持云原生 5G 核心网、网络切片及 1.2 Gbps 峰值速率，首期投资 5 亿兹罗提。",
+                    "率先覆盖华沙与克拉科夫核心企业与工业园区客户。",
+                ],
+                "strategic_significance": "标志着 Orange 欧洲子网继法国/西班牙后加速推进 5G SA 独立组网商业落地。",
+                "future_impact": "预计将加速波兰企业级切片服务变现，带动竞品 Play 与 Plus 跟进。",
+                "evidence_quote": "Orange Polska announced the commercial debut of 5G SA services in Poland.",
+                "evidence_quote_zh": "Orange Polska 宣布在波兰正式开启 5G SA 服务商业首发。",
+                "language": "en",
+                "published_date": recent_iso,
+                "entities": {"vendors_partners": ["Ericsson"]},
+            }
+
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            search_calls.append({"query": query, "days": kwargs.get("days"), "language": kwargs.get("language")})
+            return [
+                SearchResult(
+                    title="Orange Polska launches 5G SA commercial trials across Poland",
+                    url="https://newsroom.orange.pl/orange-polska-5g-sa-launch-recent",
+                    snippet=(
+                        "Orange Polska officially launched 5G SA standalone network trials with Ericsson core "
+                        "supporting network slicing and 1.2 Gbps peak speeds across Warsaw and Krakow."
+                    ),
+                    source_name="newsroom.orange.pl",
+                    published_at=f"{recent_iso}T08:30:00Z",
+                    provider="stub",
+                    raw_content=(
+                        "Orange Polska announced the commercial debut of 5G SA (Standalone) services in Poland, "
+                        "deploying a cloud-native 5G Core with Ericsson and targeting enterprise slicing and low-latency "
+                        "industrial use cases with 500M PLN network investment across Warsaw and Krakow. "
+                        "Executives highlighted that the 5G SA architecture unlocks differentiated SLA enterprise connectivity, "
+                        "energy-efficient RAN automation, and sovereign network capabilities aligned with Orange Group's "
+                        "Trust the Future 2026-2028 strategy and European telecom modernization benchmarks."
+                    ),
+                ),
+                SearchResult(
+                    title="Orange Polska 5G SA spectrum roadmap milestone in Q3",
+                    url="https://www.lightreading.com/5g/orange-polska-5g-sa-historical-milestone",
+                    snippet=(
+                        "Orange Polska outlined its 5G SA standalone spectrum strategy and 3.6 GHz C-band deployment "
+                        "roadmap with Polish regulator UKE."
+                    ),
+                    source_name="lightreading.com",
+                    published_at=f"{historical_iso}T10:00:00Z",
+                    provider="stub",
+                    raw_content=(
+                        "Two months earlier, Orange Polska detailed its 5G SA deployment schedule with Polish telecom "
+                        "regulator UKE and infrastructure partners, committing over 1.5 billion PLN CapEx to standalone 5G "
+                        "3.6 GHz C-band sites and nationwide FTTH expansion. The announcement emphasized spectrum efficiency, "
+                        "core network virtualization, and multi-year investment discipline to sustain EBITDAaL growth across "
+                        "the Polish mobile and fixed broadband market while preparing for industrial 5G slicing adoption."
+                    ),
+                ),
+            ]
+
+    app = create_app(settings=isolated_settings, llm_client=FocusAuditStubLLM())
+    client = TestClient(app)
+
+    # 1. Focus-first default: extra_focus WITHOUT custom_keywords suppresses broad Orange Polska defaults
+    est_focus = client.post(
+        "/api/refresh/estimate",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "EUROPE",
+            "sub_unit": "ORANGE_POLSKA",
+            "extra_focus": "5G SA launch",
+            "lookback_days": 90,
+        },
+    )
+    assert est_focus.status_code == 200
+    ef = est_focus.json()
+    assert ef["focus_only_mode"] is True
+    assert ef["lookback_days"] == 90
+    assert ef["include_default_queries"] is False
+    preview_qs_focus = [q["q"] for q in ef["queries_preview"]]
+    assert len(preview_qs_focus) == 1
+    assert "5G SA launch" in preview_qs_focus[0]
+    assert not any("Liudmila Climoc" in q or "Play" in q for q in preview_qs_focus)
+
+    # 2. Opt-in stacking: include_default_queries=True includes broad Orange Polska defaults alongside focus
+    est_stacked = client.post(
+        "/api/refresh/estimate",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "EUROPE",
+            "sub_unit": "ORANGE_POLSKA",
+            "extra_focus": "5G SA launch",
+            "lookback_days": 90,
+            "include_default_queries": True,
+        },
+    )
+    assert est_stacked.status_code == 200
+    es = est_stacked.json()
+    assert es["focus_only_mode"] is False
+    assert es["include_default_queries"] is True
+    preview_qs_stacked = [q["q"] for q in es["queries_preview"]]
+    assert len(preview_qs_stacked) >= 2
+    assert any("5G SA launch" in q for q in preview_qs_stacked)
+    assert any("Liudmila Climoc" in q or "Play" in q for q in preview_qs_stacked)
+
+    # 3. Execute focus-first refresh with lookback_days=90 and verify search days, added_sources & state.json audit
+    run_resp = client.post(
+        "/api/refresh",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "EUROPE",
+            "sub_unit": "ORANGE_POLSKA",
+            "extra_focus": "5G SA launch",
+            "lookback_days": 90,
+            "include_default_queries": False,
+            "confirmed_over_limit": True,
+            "fast_mode": True,
+        },
+    )
+    assert run_resp.status_code == 200
+    rdata = run_resp.json()
+    assert rdata["focus_only_mode"] is True
+    assert rdata["lookback_days"] == 90
+    assert rdata["include_default_queries"] is False
+    assert len(search_calls) == 1
+    assert search_calls[0]["days"] == 90
+    assert "5G SA launch" in search_calls[0]["query"]
+    assert not any("Liudmila Climoc" in c["query"] for c in search_calls)
+
+    # Verify added_sources includes both the recent active hit and the >30d historical archive hit
+    added = rdata["added_sources"]
+    assert len(added) == 2
+    by_url = {item["original_url"]: item for item in added}
+    assert by_url["https://newsroom.orange.pl/orange-polska-5g-sa-launch-recent"]["in_active_30d"] is True
+    assert by_url["https://www.lightreading.com/5g/orange-polska-5g-sa-historical-milestone"]["in_active_30d"] is False
+
+    # Verify state.json persisted full audit trail
+    persisted_state = app.state.archive.load_state()
+    assert persisted_state["last_sub_unit"] == "ORANGE_POLSKA"
+    assert persisted_state["last_extra_focus"] == "5G SA launch"
+    assert persisted_state["last_lookback_days"] == 90
+    assert persisted_state["last_include_default_queries"] is False
+    assert persisted_state["last_executed_queries"] == [search_calls[0]["query"]]
+    assert len(persisted_state["last_added_sources"]) == 2
+
+
 
 
 

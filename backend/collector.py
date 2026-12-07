@@ -1940,14 +1940,19 @@ class IntelCollector:
             return []
         out: list[dict[str, str]] = []
         if expand_with_llm and self.llm.has_gemini_key:
+            lang_hint = (
+                f"Generate 2 concise web news search queries: 1 in English ('en') and 1 in the local market language ('{lang}')."
+                if lang and lang != "en"
+                else "Generate 1 to 2 concise English ('en') web news search queries."
+            )
             try:
                 raw = self.llm.generate_json(
                     (
                         f"Target Orange entity/scope: {anchor}\n"
                         f"User supplementary focus: {focus}\n"
-                        "Generate 1 to 2 concise web news search queries (in English or French/local language as appropriate) "
-                        "that combine the Orange entity with the user's focus. Return JSON: "
-                        '{"queries": [{"q": "...", "lang": "en"}]}'
+                        f"{lang_hint} Faithfully translate any Chinese or non-local terms in the user's focus into precise telecom/industry keywords "
+                        "(e.g. '5G SA首发' -> '5G SA standalone launch'), strictly stay on the user's focus topic without adding unrelated generic topics, "
+                        'and include the exact target Orange entity name. Return JSON: {"queries": [{"q": "...", "lang": "en"}]}'
                     ),
                     temperature=0.1,
                 )
@@ -1971,6 +1976,7 @@ class IntelCollector:
         keyword: str | None = None,
         custom_keywords: list[str] | None = None,
         extra_focus: str | None = None,
+        include_default_queries: bool = False,
         dimensions: list[str] | None = None,
         source_name: str | None = None,
         event_ids: list[str] | None = None,
@@ -2014,8 +2020,23 @@ class IntelCollector:
             elif sn:
                 site_prefix = f'"{sn}" '
 
-        # User-reviewed custom keywords take top priority when explicitly provided
         cleaned_custom_kws = [str(k).strip() for k in (custom_keywords or []) if str(k).strip()]
+        cleaned_extra_focus = re.sub(r"\s+", " ", str(extra_focus or "").strip())
+        has_extra_focus = bool(cleaned_extra_focus)
+        focus_only_mode = bool(has_extra_focus and not include_default_queries and not cleaned_custom_kws)
+
+        # 1. Supplementary natural-language / topic focus takes highest priority (Focus-First)
+        if has_extra_focus:
+            for fq in self._build_extra_focus_queries(
+                cleaned_extra_focus,
+                anchor=anchor,
+                lang=bu_lang,
+                site_prefix=site_prefix,
+                expand_with_llm=expand_focus_with_llm,
+            ):
+                _add_q(fq["q"], fq["lang"])
+
+        # 2. User-reviewed custom keywords (when explicitly modified in review modal)
         if cleaned_custom_kws:
             for ck in cleaned_custom_kws[:4]:
                 low_ck = ck.lower()
@@ -2025,20 +2046,21 @@ class IntelCollector:
                     q_body = f'"{anchor}" {ck}'
                 _add_q(f"{site_prefix}{q_body}", bu_lang)
 
-        # Supplementary natural-language / keyword focus from confirmation modal
-        if extra_focus and str(extra_focus).strip():
-            for fq in self._build_extra_focus_queries(
-                str(extra_focus).strip(),
-                anchor=anchor,
-                lang=bu_lang,
-                site_prefix=site_prefix,
-                expand_with_llm=expand_focus_with_llm,
-            ):
-                _add_q(fq["q"], fq["lang"])
-
-        # Sub-unit default search queries (when user didn't replace them with custom_keywords)
-        if su_cfg and not cleaned_custom_kws:
+        # 3. Sub-unit / BU default broad queries: suppressed in focus-only mode unless user opts in
+        if su_cfg and not cleaned_custom_kws and (not has_extra_focus or include_default_queries):
             for item in (su_cfg.get("search_queries") or [])[:2]:
+                q_s = item["q"] if isinstance(item, dict) else str(item)
+                q_l = item.get("lang", bu_lang) if isinstance(item, dict) else bu_lang
+                _add_q(f"{site_prefix}{q_s}", q_l)
+        elif (
+            not su_cfg
+            and bu_code != "ALL"
+            and bu_code in (self.taxonomy.get("business_units") or {})
+            and has_extra_focus
+            and include_default_queries
+            and not cleaned_custom_kws
+        ):
+            for item in (self.taxonomy["business_units"][bu_code].get("search_queries") or [])[:2]:
                 q_s = item["q"] if isinstance(item, dict) else str(item)
                 q_l = item.get("lang", bu_lang) if isinstance(item, dict) else bu_lang
                 _add_q(f"{site_prefix}{q_s}", q_l)
@@ -2048,9 +2070,9 @@ class IntelCollector:
             base = kw_clean if "orange" in kw_clean.lower() else f'"{anchor}" {kw_clean}'
             _add_q(f"{site_prefix}{base}", bu_lang)
 
-        # Selected dimensions -> use top dimension keywords
+        # Selected dimensions -> use top dimension keywords (skip when focus-only mode to keep laser focus)
         dim_list = [str(d).strip() for d in (dimensions or []) if str(d).strip()]
-        if dim_list:
+        if dim_list and not focus_only_mode:
             all_dims = {d["code"]: d for d in load_dimensions(self.settings)}
             bu_hint = f"{anchor} " if su_cfg else ("" if bu_code in ("ALL", "GROUP") else f"{bu_code} ")
             for dc in dim_list[:3]:
@@ -2068,7 +2090,7 @@ class IntelCollector:
             _add_q(f"{site_prefix}Orange {bu_hint}telecom", bu_lang)
 
         # Specific event_ids (checked subset or filtered result subset) -> derive targeted topic queries
-        if event_ids and not cleaned_custom_kws:
+        if event_ids and not cleaned_custom_kws and not focus_only_mode:
             ev_list = active_events
             if ev_list is None:
                 feed, _ = self.archive.load_active_feed()
@@ -2116,6 +2138,8 @@ class IntelCollector:
         keyword: str | None = None,
         custom_keywords: list[str] | None = None,
         extra_focus: str | None = None,
+        lookback_days: int | None = None,
+        include_default_queries: bool = False,
         dimensions: list[str] | None = None,
         source_name: str | None = None,
         source_channel: str | None = None,
@@ -2133,10 +2157,17 @@ class IntelCollector:
         su_code = str(su_cfg.get("code") or "") if su_cfg else None
         su_label = str(su_cfg.get("label") or su_cfg.get("short_label") or "") if su_cfg else ""
         su_short = str(su_cfg.get("short_label") or su_label) if su_cfg else ""
+        effective_lookback_days = max(1, min(365, int(lookback_days))) if lookback_days else 7
+        lookback_lbl = (
+            f"近 1 年（{effective_lookback_days} 天）"
+            if effective_lookback_days >= 365
+            else f"最近 {effective_lookback_days} 天"
+        )
         dims = [d for d in (dimensions or []) if str(d).strip()]
         ev_ids = [e for e in (event_ids or []) if str(e).strip()]
         cleaned_custom_kws = [str(k).strip() for k in (custom_keywords or []) if str(k).strip()]
         cleaned_extra_focus = re.sub(r"\s+", " ", str(extra_focus or "").strip())
+        focus_only_mode = bool(cleaned_extra_focus and not include_default_queries and not cleaned_custom_kws)
 
         has_subset_filter = bool(
             (keyword and keyword.strip())
@@ -2177,6 +2208,9 @@ class IntelCollector:
                 "applied_keywords": [],
                 "semantic_intent": "",
                 "extra_focus": "",
+                "lookback_days": effective_lookback_days,
+                "include_default_queries": bool(include_default_queries),
+                "focus_only_mode": False,
                 "queries_preview": [],
             }
 
@@ -2210,6 +2244,9 @@ class IntelCollector:
                     "applied_keywords": [],
                     "semantic_intent": "",
                     "extra_focus": cleaned_extra_focus,
+                    "lookback_days": effective_lookback_days,
+                    "include_default_queries": bool(include_default_queries),
+                    "focus_only_mode": focus_only_mode,
                     "queries_preview": [],
                 }
             scope_label = f"热点卡片：{wl_obj.get('title', watchlist_id)}"
@@ -2220,8 +2257,6 @@ class IntelCollector:
             primary_q = " ".join(eff_kws[:2]) if len(eff_kws) >= 2 else (eff_kws[0] if eff_kws else str(wl_obj.get("title", "")))
             if primary_q and "orange" not in primary_q.lower():
                 primary_q = f"Orange {primary_q}"
-            if primary_q:
-                queries_preview.append({"q": primary_q, "lang": wl_lang})
             if cleaned_extra_focus:
                 queries_preview.extend(
                     self._build_extra_focus_queries(
@@ -2230,8 +2265,15 @@ class IntelCollector:
                         lang=wl_lang,
                     )
                 )
-            semantic_intent = f"持续追踪热点「{wl_obj.get('title', '')}」最新续报与权威印证" + (
-                f"；补充聚焦：{cleaned_extra_focus}" if cleaned_extra_focus else ""
+            if primary_q and (not focus_only_mode):
+                queries_preview.append({"q": primary_q, "lang": wl_lang})
+            semantic_intent = (
+                f"聚焦追踪热点「{wl_obj.get('title', '')}」下的专项焦点「{cleaned_extra_focus}」（已屏蔽泛化默认词 · 回溯 {lookback_lbl}）"
+                if focus_only_mode
+                else (
+                    f"持续追踪热点「{wl_obj.get('title', '')}」最新续报与权威印证（回溯 {lookback_lbl}）"
+                    + (f"；叠加聚焦：{cleaned_extra_focus}" if cleaned_extra_focus else "")
+                )
             )
             query_count = 0 if skip_search else max(1, len(queries_preview))
             expected_candidates = min(8, query_count * 4) if not skip_search else 0
@@ -2241,7 +2283,7 @@ class IntelCollector:
             total_sec = search_sec + proc_sec + enrich_sec + storage_sec
             fast_sec = max(20, total_sec - 8)
             breakdown = [
-                {"step": f"热点定向双引擎检索（{query_count} 组查询）", "seconds": search_sec},
+                {"step": f"热点定向双引擎检索（{query_count} 组查询 · 回溯 {lookback_lbl}）", "seconds": search_sec},
                 {"step": f"正文抓取、向量去重与结构化入库（预计 {expected_candidates} 条）", "seconds": proc_sec},
                 {"step": "增量研判与热点状态刷新", "seconds": enrich_sec},
                 {"step": "Google Drive 云端归档同步" if is_gdrive else "本地归档写入", "seconds": storage_sec},
@@ -2254,6 +2296,7 @@ class IntelCollector:
                 keyword=keyword,
                 custom_keywords=cleaned_custom_kws,
                 extra_focus=cleaned_extra_focus,
+                include_default_queries=include_default_queries,
                 dimensions=dims,
                 source_name=source_name,
                 event_ids=ev_ids,
@@ -2308,7 +2351,17 @@ class IntelCollector:
                     if su_cfg and su_cfg.get("semantic_focus")
                     else f"定向采集「{' · '.join(parts) if parts else '当前筛选子集'}」关联的高密度权威动态"
                 )
-            semantic_intent = base_sem + (f"；补充聚焦：{cleaned_extra_focus}" if cleaned_extra_focus else "")
+            if focus_only_mode:
+                semantic_intent = (
+                    f"聚焦优先模式：严格围绕「{su_label or scope_label}」下的补充焦点「{cleaned_extra_focus}」检索"
+                    f"（已屏蔽泛化默认词，执行时自动多语种扩展 · 回溯 {lookback_lbl}）"
+                )
+            else:
+                semantic_intent = (
+                    base_sem
+                    + (f"；叠加聚焦：{cleaned_extra_focus}" if cleaned_extra_focus else "")
+                    + f"（回溯 {lookback_lbl}）"
+                )
 
             expected_candidates = min(14, max(3, query_count * 3 + (2 if eff_subset_size > 12 else 0))) if not skip_search else 0
             search_sec = query_count * 11
@@ -2318,25 +2371,28 @@ class IntelCollector:
             total_sec = search_sec + proc_sec + followup_sec + enrich_sec + storage_sec
             fast_sec = max(25, search_sec + min(proc_sec, 20) + min(enrich_sec, 16) + storage_sec)
             breakdown = [
-                {"step": f"定向多语种检索（{query_count} 组精准查询）", "seconds": search_sec},
+                {"step": f"定向多语种检索（{query_count} 组精准查询 · 回溯 {lookback_lbl}）", "seconds": search_sec},
                 {"step": f"候选信源清洗与入库（预计 {expected_candidates} 条）", "seconds": proc_sec},
                 {"step": "高优线索二轮深挖" + ("（快速模式已跳过）" if followup_sec == 0 else ""), "seconds": followup_sec},
                 {"step": "中文化研判与多源综合", "seconds": enrich_sec},
                 {"step": "Google Drive 云端同步" if is_gdrive else "本地归档写入", "seconds": storage_sec},
             ]
             suggestions = [
-                "在上方删减次要检索词或补充更具体的焦点，可将查询收敛至 1–2 组（预计 40–65 秒）",
+                "在上方填写补充焦点即可自动进入聚焦优先模式，屏蔽泛化默认词（预计 40–65 秒）",
+                "如需补采 7 天前的里程碑事件，请在上方将回溯窗口切换为 30 天 / 90 天 / 近 1 年",
                 "或直接使用「⚡ 快速定向刷新」跳过二轮深挖以显著缩短耗时",
             ]
 
         else:  # resolved_type == "bu"
             bu_cfg = (self.taxonomy.get("business_units") or {}).get(bu_code) or {}
             default_keywords = [str(k).strip() for k in (bu_cfg.get("keywords") or []) if str(k).strip()]
+            has_bu_overrides = bool(cleaned_custom_kws or cleaned_extra_focus or (lookback_days and int(lookback_days) != 7))
             if cleaned_custom_kws or cleaned_extra_focus:
                 queries_preview = self._build_scoped_subset_queries(
                     bu=bu_code,
                     custom_keywords=cleaned_custom_kws,
                     extra_focus=cleaned_extra_focus,
+                    include_default_queries=include_default_queries,
                 )
             else:
                 for item in (bu_cfg.get("search_queries") or []):
@@ -2349,19 +2405,25 @@ class IntelCollector:
                 for w in watchlist
                 if str(w.get("status", "")).upper() != "ARCHIVED" and w.get("primary_bu") == bu_code
             ]
-            wl_count = 0 if (cleaned_custom_kws or cleaned_extra_focus) else len(wl_in_bu)
+            wl_count = 0 if has_bu_overrides else len(wl_in_bu)
             query_count = 0 if skip_search else (atomic_q_cnt + wl_count)
-            rss_count = 0 if (skip_rss or fast_mode or cleaned_custom_kws or cleaned_extra_focus) else 4
+            rss_count = 0 if (skip_rss or fast_mode or has_bu_overrides) else 4
             bu_lbl = bu_cfg.get("label") or bu_code
             scope_label = (
                 f"业务板块：{bu_code}（{bu_lbl} · 自定义焦点 {atomic_q_cnt} 组检索）"
                 if (cleaned_custom_kws or cleaned_extra_focus)
                 else f"业务板块：{bu_code}（含 {wl_count} 个板块热点 + {atomic_q_cnt} 组多语种检索）"
             )
-            semantic_intent = (
-                f"全面追踪 Orange {bu_lbl}（{bu_code}）核心战略、监管政策、网络演进与商业动态"
-                + (f"；补充聚焦：{cleaned_extra_focus}" if cleaned_extra_focus else "")
-            )
+            if focus_only_mode:
+                semantic_intent = (
+                    f"聚焦优先模式：严格围绕 Orange {bu_lbl}（{bu_code}）下的补充焦点「{cleaned_extra_focus}」检索"
+                    f"（已屏蔽板块默认泛化词 · 回溯 {lookback_lbl}）"
+                )
+            else:
+                semantic_intent = (
+                    f"全面追踪 Orange {bu_lbl}（{bu_code}）核心战略、监管政策、网络演进与商业动态（回溯 {lookback_lbl}）"
+                    + (f"；叠加聚焦：{cleaned_extra_focus}" if cleaned_extra_focus else "")
+                )
 
             search_sec = query_count * 10
             rss_sec = rss_count * 4
@@ -2375,7 +2437,7 @@ class IntelCollector:
                 search_sec + min(proc_sec, 32) + (18 if self.llm.has_gemini_key else 4) + storage_sec,
             )
             breakdown = [
-                {"step": f"板块热点与多语种检索（{wl_count} 热点 + {atomic_q_cnt} 原子查询）", "seconds": search_sec},
+                {"step": f"板块热点与多语种检索（{wl_count} 热点 + {atomic_q_cnt} 原子查询 · 回溯 {lookback_lbl}）", "seconds": search_sec},
                 {"step": "板块行业 RSS / Google News 抓取" + ("（已跳过）" if rss_sec == 0 else ""), "seconds": rss_sec},
                 {"step": f"候选正文提取与去重入库（预计 {expected_candidates} 条）", "seconds": proc_sec},
                 {"step": "高优线索二轮深挖" + ("（已跳过）" if followup_sec == 0 else ""), "seconds": followup_sec},
@@ -2384,7 +2446,7 @@ class IntelCollector:
             ]
             suggestions = [
                 f"在板块栏下拉选择 {bu_code} 下的具体子网/业务线（如具体国家或条线）进一步收敛范围",
-                "在上方删减不关注的关键词或填入具体补充焦点以缩小检索面",
+                "在上方填入具体补充焦点即可进入聚焦优先模式，屏蔽泛化默认词",
                 f"或选择下方「⚡ 快速定向刷新（约 {fast_sec} 秒）」跳过 RSS 与二轮深挖",
             ]
 
@@ -2401,6 +2463,9 @@ class IntelCollector:
             "applied_keywords": cleaned_custom_kws or default_keywords,
             "semantic_intent": semantic_intent,
             "extra_focus": cleaned_extra_focus,
+            "lookback_days": effective_lookback_days,
+            "include_default_queries": bool(include_default_queries),
+            "focus_only_mode": focus_only_mode,
             "queries_preview": queries_preview,
             "query_count": query_count,
             "rss_count": rss_count,
@@ -2424,6 +2489,8 @@ class IntelCollector:
         keyword: str | None = None,
         custom_keywords: list[str] | None = None,
         extra_focus: str | None = None,
+        lookback_days: int | None = None,
+        include_default_queries: bool = False,
         dimensions: list[str] | None = None,
         source_name: str | None = None,
         source_channel: str | None = None,
@@ -2445,6 +2512,8 @@ class IntelCollector:
             keyword=keyword,
             custom_keywords=custom_keywords,
             extra_focus=extra_focus,
+            lookback_days=lookback_days,
+            include_default_queries=include_default_queries,
             dimensions=dimensions,
             source_name=source_name,
             source_channel=source_channel,
@@ -2464,9 +2533,11 @@ class IntelCollector:
         has_user_overrides = bool(
             [str(k).strip() for k in (custom_keywords or []) if str(k).strip()]
             or str(extra_focus or "").strip()
+            or (lookback_days is not None and int(lookback_days) != 7)
+            or bool(include_default_queries)
         )
 
-        # Single Business Unit scope without user keyword/focus overrides -> delegate to single-BU run_daily
+        # Single Business Unit scope without user keyword/focus/window overrides -> delegate to single-BU run_daily
         if resolved_type == "bu" and not has_user_overrides:
             res = self.run_daily(
                 bu_filter=est["bu"],
@@ -2481,11 +2552,15 @@ class IntelCollector:
             res["sub_unit_label"] = est.get("sub_unit_label", "")
             res["applied_keywords"] = est.get("applied_keywords", [])
             res["extra_focus"] = est.get("extra_focus", "")
+            res["lookback_days"] = est.get("lookback_days", 7)
+            res["include_default_queries"] = bool(include_default_queries)
+            res["focus_only_mode"] = False
             res["executed_queries"] = [q["q"] for q in (est.get("queries_preview") or [])]
+            res["added_sources"] = []
             res["estimated_seconds"] = est["estimated_seconds"]
             return res
 
-        # Watchlist, Sub-Unit, Filtered-Subset, or BU with custom keywords/extra focus -> targeted fast pipeline
+        # Watchlist, Sub-Unit, Filtered-Subset, or BU with custom keywords/extra focus/lookback -> targeted fast pipeline
         with _COLLECTOR_LOCK:
             with self.archive.storage.write_lock(
                 owner=f"collector.scoped.{resolved_type}",
@@ -2500,6 +2575,8 @@ class IntelCollector:
                     keyword=keyword,
                     custom_keywords=custom_keywords,
                     extra_focus=extra_focus,
+                    lookback_days=lookback_days,
+                    include_default_queries=include_default_queries,
                     dimensions=dimensions,
                     source_name=source_name,
                     event_ids=event_ids,
@@ -2517,6 +2594,8 @@ class IntelCollector:
         keyword: str | None = None,
         custom_keywords: list[str] | None = None,
         extra_focus: str | None = None,
+        lookback_days: int | None = None,
+        include_default_queries: bool = False,
         dimensions: list[str] | None = None,
         source_name: str | None = None,
         event_ids: list[str] | None = None,
@@ -2528,7 +2607,14 @@ class IntelCollector:
             ref_date = now_dt.date()
             state = self.archive.load_state()
             window_hours = compute_lookback_hours(state, now=now_dt, max_hours=72)
-            lookback_days = max(1, math.ceil(window_hours / 24.0))
+            default_lookback_days = max(7, math.ceil(window_hours / 24.0))
+            effective_lookback_days = (
+                max(1, min(365, int(lookback_days))) if lookback_days else default_lookback_days
+            )
+
+            cleaned_custom_kws = [str(k).strip() for k in (custom_keywords or []) if str(k).strip()]
+            cleaned_extra_focus = re.sub(r"\s+", " ", str(extra_focus or "").strip())
+            focus_only_mode = bool(cleaned_extra_focus and not include_default_queries and not cleaned_custom_kws)
 
             all_dims = load_dimensions(self.settings)
             watchlist = load_watchlist(self.settings)
@@ -2538,35 +2624,80 @@ class IntelCollector:
             all_bus = list((self.taxonomy.get("business_units") or {}).keys())
             inserted_events: list[dict[str, Any]] = []
             merged_events: list[dict[str, Any]] = []
+            added_sources: list[dict[str, Any]] = []
             bu_breakdown: dict[str, int] = {b: 0 for b in all_bus}
             errors: list[str] = []
             watchlist_hits: list[dict[str, Any]] = []
             expired_ids: list[str] = []
             executed_queries: list[str] = []
 
+            def _record_added_source(action: str, ev: dict[str, Any], sr: SearchResult) -> None:
+                u_hash = url_hash(sr.url)
+                matched_src: dict[str, Any] | None = None
+                for s in (ev.get("sources") or []):
+                    if s.get("url_hash") == u_hash or (s.get("original_url") and s.get("original_url") == sr.url):
+                        matched_src = s
+                        break
+                src_id = (
+                    (matched_src or {}).get("source_id")
+                    or self.archive.make_source_id(u_hash)
+                )
+                src_name = (
+                    (matched_src or {}).get("source_name")
+                    or sr.source_name
+                    or ev.get("source_name")
+                    or "Web Source"
+                )
+                src_channel = (
+                    (matched_src or {}).get("source_channel")
+                    or ev.get("source_channel")
+                    or infer_source_channel(sr.url, src_name)
+                )
+                pub_date_str = str(ev.get("published_date") or "")
+                try:
+                    pub_d = parse_iso_date(pub_date_str or sr.published_at)
+                    in_active = (ref_date - pub_d).days <= self.settings.active_window_days
+                except Exception:
+                    in_active = True
+                added_sources.append(
+                    {
+                        "action": action,
+                        "event_id": ev.get("event_id", ""),
+                        "event_title": ev.get("title") or sr.title,
+                        "primary_bu": ev.get("primary_bu", "GROUP"),
+                        "source_id": src_id,
+                        "source_name": src_name,
+                        "source_channel": src_channel,
+                        "original_url": sr.url,
+                        "published_date": pub_date_str,
+                        "published_at": sr.published_at or ev.get("published_at") or "",
+                        "in_active_30d": in_active,
+                    }
+                )
+
             if resolved_type == "watchlist":
                 wl = next((w for w in watchlist if w.get("id") == watchlist_id), None)
                 if not wl:
                     raise RuntimeError(f"Watchlist item '{watchlist_id}' not found")
                 wid = wl["id"]
-                eff_kws = [str(k).strip() for k in (custom_keywords or []) if str(k).strip()] or (
-                    wl.get("keywords") or [wl.get("title", "")]
-                )
+                eff_kws = cleaned_custom_kws or (wl.get("keywords") or [wl.get("title", "")])
                 primary_query = " ".join(eff_kws[:2]) if len(eff_kws) >= 2 else eff_kws[0]
                 if "orange" not in primary_query.lower():
                     primary_query = f"Orange {primary_query}"
                 wl_lang = "fr" if wl.get("primary_bu") == "FRANCE" else ("es" if "españa" in wl.get("title", "").lower() else "en")
 
-                wl_queries = [{"q": primary_query, "lang": wl_lang}]
-                if extra_focus and str(extra_focus).strip():
+                wl_queries: list[dict[str, str]] = []
+                if cleaned_extra_focus:
                     wl_queries.extend(
                         self._build_extra_focus_queries(
-                            str(extra_focus).strip(),
+                            cleaned_extra_focus,
                             anchor=str(wl.get("title") or "Orange"),
                             lang=wl_lang,
                             expand_with_llm=True,
                         )
                     )
+                if not focus_only_mode:
+                    wl_queries.append({"q": primary_query, "lang": wl_lang})
 
                 hits_by_wl: dict[str, list[str]] = {}
                 if not skip_search:
@@ -2575,8 +2706,8 @@ class IntelCollector:
                         try:
                             results = self.llm.web_search(
                                 q_obj["q"],
-                                max_results=5,
-                                days=max(7, lookback_days),
+                                max_results=6 if len(wl_queries) <= 2 else 5,
+                                days=effective_lookback_days,
                                 language=q_obj.get("lang", wl_lang),
                                 ensemble=True,
                                 include_raw_content=True,
@@ -2602,9 +2733,11 @@ class IntelCollector:
                                         inserted_events.append(ev)
                                         bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
                                         hits_by_wl.setdefault(wid, []).append(ev["event_id"])
+                                        _record_added_source("inserted", ev, sr)
                                     elif res["action"] == "merged":
                                         merged_events.append(ev)
                                         hits_by_wl.setdefault(wid, []).append(ev["event_id"])
+                                        _record_added_source("merged", ev, sr)
                                 except Exception as exc:
                                     errors.append(f"Watchlist {wid} candidate error ({sr.url}): {exc}")
                         except Exception as exc:
@@ -2626,6 +2759,7 @@ class IntelCollector:
                     keyword=keyword,
                     custom_keywords=custom_keywords,
                     extra_focus=extra_focus,
+                    include_default_queries=include_default_queries,
                     dimensions=dimensions,
                     source_name=source_name,
                     event_ids=event_ids,
@@ -2633,14 +2767,15 @@ class IntelCollector:
                 )
                 hint_bu = est["bu"] if est["bu"] in VALID_BUS else "GROUP"
                 candidates: list[SearchResult] = []
+                per_query_max = 6 if len(queries_plan) <= 2 else 4
                 if not skip_search:
                     for q_item in queries_plan:
                         executed_queries.append(q_item["q"])
                         try:
                             sr_list = self.llm.web_search(
                                 q_item["q"],
-                                max_results=4,
-                                days=max(7, lookback_days),
+                                max_results=per_query_max,
+                                days=effective_lookback_days,
                                 language=q_item.get("lang", "en"),
                                 ensemble=True,
                                 include_raw_content=True,
@@ -2682,18 +2817,56 @@ class IntelCollector:
                         if res["action"] == "inserted":
                             inserted_events.append(ev)
                             bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
+                            _record_added_source("inserted", ev, sr)
                         elif res["action"] == "merged":
                             merged_events.append(ev)
+                            _record_added_source("merged", ev, sr)
                     except Exception as exc:
                         errors.append(f"Subset candidate error ({sr.url}): {exc}")
 
             # Only run post-enrichment when this scoped refresh actually added/merged events (huge speedup!)
             if inserted_events or merged_events:
-                self.localize_archive_to_chinese(months=1, batch_size=8)
+                enrich_months = 1
+                for ev in inserted_events + merged_events:
+                    try:
+                        pd = parse_iso_date(ev.get("published_date") or ev.get("published_at"))
+                        month_diff = (ref_date.year - pd.year) * 12 + (ref_date.month - pd.month) + 1
+                        if month_diff > enrich_months:
+                            enrich_months = min(12, month_diff)
+                    except Exception:
+                        pass
+                self.localize_archive_to_chinese(months=enrich_months, batch_size=8)
                 if self.llm.has_gemini_key and not fast_mode:
-                    self.audit_and_enrich_archive(months=1, batch_size=6)
-                    self.cross_link_and_resynthesize(months=1)
+                    self.audit_and_enrich_archive(months=enrich_months, batch_size=6)
+                    self.cross_link_and_resynthesize(months=enrich_months)
                 active_payload = self.archive.rebuild_active_feed(reference_date=ref_date)
+
+                # Refresh finalized Chinese titles & active-30d visibility on added_sources
+                active_by_id = {
+                    e.get("event_id"): e
+                    for e in (active_payload.get("events") or [])
+                    if e.get("event_id")
+                }
+                month_cache: dict[str, dict[str, dict[str, Any]]] = {}
+                for item in added_sources:
+                    eid = item.get("event_id") or ""
+                    latest_ev = active_by_id.get(eid)
+                    if latest_ev is not None:
+                        item["event_title"] = latest_ev.get("title") or item["event_title"]
+                        item["in_active_30d"] = True
+                    else:
+                        item["in_active_30d"] = False
+                        ym = str(item.get("published_date") or "")[:7]
+                        if len(ym) == 7:
+                            if ym not in month_cache:
+                                month_cache[ym] = {
+                                    e.get("event_id"): e
+                                    for e in self.archive.read_month_events(ym)
+                                    if e.get("event_id")
+                                }
+                            hist_ev = month_cache[ym].get(eid)
+                            if hist_ev:
+                                item["event_title"] = hist_ev.get("title") or item["event_title"]
             else:
                 active_payload, _ = self.archive.load_active_feed()
 
@@ -2703,7 +2876,13 @@ class IntelCollector:
                     "last_run_at": utc_now_iso(),
                     "last_mode": f"scoped:{resolved_type}",
                     "last_bu_filter": est["bu"],
+                    "last_sub_unit": est.get("sub_unit"),
                     "last_scope_label": est["scope_label"],
+                    "last_extra_focus": cleaned_extra_focus,
+                    "last_lookback_days": effective_lookback_days,
+                    "last_include_default_queries": bool(include_default_queries),
+                    "last_executed_queries": executed_queries,
+                    "last_added_sources": added_sources[:30],
                     "last_search_provider": getattr(self.llm, "search_provider_name", "unknown"),
                     "last_window_hours": window_hours,
                     "last_new_events_count": len(inserted_events),
@@ -2723,8 +2902,12 @@ class IntelCollector:
                 "sub_unit": est.get("sub_unit"),
                 "sub_unit_label": est.get("sub_unit_label", ""),
                 "applied_keywords": est.get("applied_keywords", []),
-                "extra_focus": est.get("extra_focus", ""),
+                "extra_focus": cleaned_extra_focus,
+                "lookback_days": effective_lookback_days,
+                "include_default_queries": bool(include_default_queries),
+                "focus_only_mode": focus_only_mode,
                 "executed_queries": executed_queries,
+                "added_sources": added_sources,
                 "estimated_seconds": est["estimated_seconds"],
                 "search_provider": new_state["last_search_provider"],
                 "window_hours": window_hours,
