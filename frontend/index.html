@@ -1330,6 +1330,48 @@
       text-transform: uppercase;
       flex-shrink: 0;
     }
+    .rf-options-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: #F8FAFC;
+      border: 1px solid var(--border);
+    }
+    .rf-mode-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: #EFF6FF;
+      color: #1D4ED8;
+      border: 1px solid #BFDBFE;
+    }
+    .rf-mode-pill.focus-only {
+      background: #FFF7ED;
+      color: #C2410C;
+      border-color: var(--orange-border);
+    }
+    .rf-audit-src-row {
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #FFFFFF;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .rf-audit-src-row:hover {
+      border-color: var(--border-strong);
+      background: #F8FAFC;
+    }
 
     .live-grid {
       display: grid;
@@ -2281,6 +2323,9 @@
           <span class="kbd-hint">/</span> 快速检索
           <span class="kbd-hint">Esc</span> 关闭弹窗
         </span>
+        <button type="button" class="btn btn-xs btn-outline" id="btn-last-refresh-audit" style="display:none" onclick="openLastRefreshAuditModal()" title="查看最近一次定向刷新的实际查询与新增/合并信源明细">
+          📋 最近刷新明细
+        </button>
         <div class="refresh-progress-bar" id="refresh-progress">
           <span class="spinner"></span>
           <span id="refresh-progress-text">正在执行热点优先检索与 5 大板块增量采集...</span>
@@ -2930,14 +2975,32 @@
 
         <div class="filter-group" style="margin-bottom:12px">
           <div class="filter-label">
-            <span>② 补充焦点输入框（可选：自然语言语义或专项议题）</span>
+            <span>② 补充焦点与回溯窗口（填写补充焦点后默认进入聚焦优先模式）</span>
             <button type="button" class="btn btn-xs btn-primary" id="btn-refresh-repreview" onclick="repreviewRefreshEstimate()">🔄 刷新语义与查询预览</button>
           </div>
-          <textarea id="refresh-extra-focus" class="textarea" rows="2" placeholder="例：重点关注 2026 Q4 5G SA 频谱、ARCEP 退网最新进展、SecNumCloud 认证或最新高管发言..."></textarea>
+          <textarea id="refresh-extra-focus" class="textarea" rows="2" placeholder="例：Orange Polska 5G SA 首发、2026 Q4 频谱拍卖、ARCEP 退网最新进展或高管发言..." onblur="repreviewRefreshEstimate()"></textarea>
+          <div class="rf-options-bar">
+            <div style="display:flex;align-items:center;gap:6px">
+              <label for="refresh-lookback-days" style="font-size:11.5px;font-weight:700;color:var(--text-secondary);white-space:nowrap">🕒 检索回溯窗口</label>
+              <select id="refresh-lookback-days" class="select" style="width:auto;min-width:168px;padding:4px 8px;font-size:12px" onchange="repreviewRefreshEstimate()">
+                <option value="7">最近 7 天（默认增量）</option>
+                <option value="30">最近 30 天（月内动态）</option>
+                <option value="90">最近 90 天（季度回溯）</option>
+                <option value="365">近 1 年（365 天历史里程碑）</option>
+              </select>
+            </div>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-secondary);cursor:pointer;user-select:none" title="未勾选时，只要填写了补充焦点，系统仅执行围绕该焦点的精准查询，屏蔽子网/板块默认泛化词">
+              <input type="checkbox" id="refresh-include-defaults" onchange="repreviewRefreshEstimate()" />
+              <span>同时叠加子网/板块默认泛化词</span>
+            </label>
+          </div>
         </div>
 
         <div style="background:#F8FAFC;border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:12px">
-          <div class="filter-label" style="margin-bottom:5px">③ 检索语义意图 &amp; 实际多语种 Query 预览</div>
+          <div class="filter-label" style="margin-bottom:5px;flex-wrap:wrap;gap:6px">
+            <span>③ 检索语义意图 &amp; 实际多语种 Query 预览</span>
+            <span id="refresh-focus-mode-badge" class="rf-mode-pill">🌐 常规范围模式 · 最近 7 天</span>
+          </div>
           <div id="refresh-semantic-intent" style="font-size:12px;color:var(--text-primary);margin-bottom:8px;line-height:1.5">--</div>
           <div id="refresh-queries-preview" style="display:flex;flex-direction:column;gap:5px"></div>
         </div>
@@ -2956,6 +3019,38 @@
         <button class="btn btn-outline" onclick="closeModal('modal-refresh-estimate')">取消</button>
         <button class="btn btn-primary" id="btn-confirm-fast-refresh" onclick="confirmScopedRefresh(true)">⚡ 快速定向刷新</button>
         <button class="btn btn-orange" id="btn-confirm-full-refresh" onclick="confirmScopedRefresh(false)">🚀 确认执行定向刷新</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== MODAL 6B: SCOPED REFRESH RESULT & SOURCE AUDIT ======================== -->
+  <div class="modal-backdrop" id="modal-refresh-result" onclick="if(event.target===this) closeModal('modal-refresh-result')">
+    <div class="modal-dialog" style="width:min(760px,96vw)">
+      <div class="modal-head">
+        <div>
+          <h3>📋 定向刷新执行结果与新增信源明细</h3>
+          <div style="font-size:11px;color:#94A3B8;margin-top:2px" id="refresh-res-sub">展示本轮实际下发的多语种查询与入库/合并信源（已持久化至 state.json）</div>
+        </div>
+        <button class="modal-close" onclick="closeModal('modal-refresh-result')">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="refresh-res-summary" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;background:#F8FAFC;border:1px solid var(--border-strong);border-left:4px solid var(--green);border-radius:8px;margin-bottom:12px;flex-wrap:wrap"></div>
+
+        <div style="background:#F8FAFC;border:1px solid var(--border);border-radius:8px;padding:9px 11px;margin-bottom:12px">
+          <div class="filter-label" style="margin-bottom:5px">
+            <span>实际执行的检索 Query（审计记录）</span>
+            <span id="refresh-res-meta-badges" style="display:inline-flex;gap:6px;flex-wrap:wrap"></span>
+          </div>
+          <div id="refresh-res-queries" style="display:flex;flex-direction:column;gap:4px"></div>
+        </div>
+
+        <div class="filter-label" style="margin-bottom:6px">
+          <span id="refresh-res-sources-title">本轮新增 / 合并信源列表</span>
+        </div>
+        <div id="refresh-res-sources" style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-outline" onclick="closeModal('modal-refresh-result')">关闭</button>
       </div>
     </div>
   </div>
@@ -3089,6 +3184,7 @@
       pendingRefreshEstimate: null,
       pendingRefreshKeywords: [],
       pendingRefreshDefaultKeywords: [],
+      lastRefreshResult: null,
       wlPreviewData: null,
       wlPreviewSelectedIds: new Set(),
       lastDimAnalysis: null,
@@ -3523,6 +3619,20 @@
       document.getElementById("hdr-last-refresh").textContent = formatTime(st.last_run_at || feed.generated_at);
       document.getElementById("hdr-provider-badge").textContent =
         `检索: ${cfg.search_provider || "gemini_grounding"} · 向量: ${cfg.embedding_provider || "gemini"}`;
+
+      const auditBtn = document.getElementById("btn-last-refresh-audit");
+      if (auditBtn) {
+        const hasAudit = Boolean(
+          APP.lastRefreshResult
+          || (Array.isArray(st.last_executed_queries) && st.last_executed_queries.length)
+          || (Array.isArray(st.last_added_sources) && st.last_added_sources.length)
+        );
+        auditBtn.style.display = hasAudit ? "inline-flex" : "none";
+        const cnt = APP.lastRefreshResult
+          ? (APP.lastRefreshResult.added_sources || []).length
+          : (Array.isArray(st.last_added_sources) ? st.last_added_sources.length : 0);
+        auditBtn.textContent = cnt > 0 ? `📋 最近刷新明细 (+${cnt})` : "📋 最近刷新明细";
+      }
 
       const highCount = events.filter(e => Number(e.importance || 0) >= 4).length;
       const privCount = events.filter(e => e.source_channel === "PRIVATE_LOCAL").length;
@@ -5210,10 +5320,22 @@
       const kwChanged = cur.length !== def.length || cur.some((k, i) => k !== def[i]);
       const extraFocusEl = document.getElementById("refresh-extra-focus");
       const extraFocus = extraFocusEl ? extraFocusEl.value.trim() : "";
+      const lbEl = document.getElementById("refresh-lookback-days");
+      const lookbackDays = lbEl ? Number(lbEl.value || 7) : 7;
+      const incDefEl = document.getElementById("refresh-include-defaults");
+      const includeDefaultQueries = incDefEl ? Boolean(incDefEl.checked) : false;
       return {
         custom_keywords: kwChanged ? cur : [],
         extra_focus: extraFocus || null,
+        lookback_days: Number.isFinite(lookbackDays) && lookbackDays > 0 ? lookbackDays : 7,
+        include_default_queries: includeDefaultQueries,
       };
+    }
+
+    function formatLookbackLabelZh(days) {
+      const d = Number(days || 7);
+      if (d >= 365) return `近 1 年（${d} 天）`;
+      return `最近 ${d} 天`;
     }
 
     function renderRefreshEstimateModal(est, isInitial = true) {
@@ -5224,6 +5346,10 @@
         if (extraEl) extraEl.value = est.extra_focus || "";
         const addEl = document.getElementById("refresh-kw-add-input");
         if (addEl) addEl.value = "";
+        const lbEl = document.getElementById("refresh-lookback-days");
+        if (lbEl) lbEl.value = String(est.lookback_days || 7);
+        const incDefEl = document.getElementById("refresh-include-defaults");
+        if (incDefEl) incDefEl.checked = Boolean(est.include_default_queries);
       }
 
       document.getElementById("refresh-est-scope").textContent = est.scope_label || "--";
@@ -5256,6 +5382,21 @@
 
       renderRefreshKeywordWall();
 
+      const modeBadge = document.getElementById("refresh-focus-mode-badge");
+      if (modeBadge) {
+        const lbLbl = formatLookbackLabelZh(est.lookback_days || 7);
+        if (est.focus_only_mode) {
+          modeBadge.className = "rf-mode-pill focus-only";
+          modeBadge.textContent = `🎯 聚焦优先模式（已屏蔽泛化默认词）· ${lbLbl}`;
+        } else if (est.extra_focus) {
+          modeBadge.className = "rf-mode-pill";
+          modeBadge.textContent = `🔀 补充焦点 + 默认词叠加 · ${lbLbl}`;
+        } else {
+          modeBadge.className = "rf-mode-pill";
+          modeBadge.textContent = `🌐 常规范围模式 · ${lbLbl}`;
+        }
+      }
+
       const semEl = document.getElementById("refresh-semantic-intent");
       if (semEl) semEl.textContent = est.semantic_intent || "按当前选定范围执行多语种高密度情报采集";
 
@@ -5282,7 +5423,7 @@
 
       const sugs = est.narrowing_suggestions || [
         "点击单张热点卡片或细分板块子网定向刷新（预计约 45 秒）",
-        "在上方删减次要检索词或补充更具体的焦点进一步收敛",
+        "在上方填写补充焦点即可进入聚焦优先模式，屏蔽泛化默认词",
       ];
       document.getElementById("refresh-est-suggestions").innerHTML =
         sugs.map(s => `<li>${esc(s)}</li>`).join("");
@@ -5379,12 +5520,140 @@
       await executeScopedRefresh(finalScope, est, fastMode, true);
     }
 
+    function openRefreshResultModal(audit) {
+      if (!audit) return;
+      const summaryEl = document.getElementById("refresh-res-summary");
+      const metaBadgesEl = document.getElementById("refresh-res-meta-badges");
+      const queriesEl = document.getElementById("refresh-res-queries");
+      const titleEl = document.getElementById("refresh-res-sources-title");
+      const listEl = document.getElementById("refresh-res-sources");
+
+      const newCnt = Number(audit.new_events_count || 0);
+      const mergedCnt = Number(audit.merged_events_count || 0);
+      const totalAdded = newCnt + mergedCnt;
+      const lookbackDays = Number(audit.lookback_days || 7);
+      const lbLbl = formatLookbackLabelZh(lookbackDays);
+      const extraFocus = String(audit.extra_focus || "").trim();
+      const queries = Array.isArray(audit.executed_queries) ? audit.executed_queries : [];
+      const sources = Array.isArray(audit.added_sources) ? audit.added_sources : [];
+      const runAt = audit.run_at ? formatTime(audit.run_at) : "刚刚";
+
+      if (summaryEl) {
+        summaryEl.style.borderLeftColor = totalAdded > 0 ? "var(--green)" : "var(--cobalt)";
+        summaryEl.innerHTML = `
+          <div>
+            <div style="font-size:11px;color:var(--text-secondary);font-weight:700">执行范围 · ${esc(runAt)} · ${esc(audit.search_provider || "tavily+brave")}</div>
+            <div style="font-size:13.5px;font-weight:800;color:var(--text-primary);margin-top:2px">${esc(audit.scope_label || "--")}</div>
+            ${extraFocus ? `<div style="font-size:12px;color:#C2410C;margin-top:3px;font-weight:700">🎯 补充焦点：${esc(extraFocus)}</div>` : ""}
+          </div>
+          <div style="text-align:right">
+            <div style="font-size:11px;color:var(--text-secondary)">本轮入库结果</div>
+            <div style="font-size:16px;font-weight:800;color:${totalAdded > 0 ? "#047857" : "var(--text-primary)"};font-family:var(--font-mono)">
+              新增 ${newCnt} · 合并 ${mergedCnt}
+            </div>
+          </div>
+        `;
+      }
+
+      if (metaBadgesEl) {
+        const focusBadge = audit.focus_only_mode
+          ? `<span class="rf-mode-pill focus-only">🎯 聚焦优先</span>`
+          : (extraFocus ? `<span class="rf-mode-pill">🔀 叠加默认词</span>` : "");
+        metaBadgesEl.innerHTML = `${focusBadge}<span class="rf-mode-pill">🕒 ${esc(lbLbl)}</span>`;
+      }
+
+      if (queriesEl) {
+        queriesEl.innerHTML = queries.length
+          ? queries.map((q, idx) => `
+              <div class="rf-query-row">
+                <span class="rf-lang-tag">Q${idx + 1}</span>
+                <span>${esc(typeof q === "string" ? q : (q.q || ""))}</span>
+              </div>
+            `).join("")
+          : `<div style="font-size:11.5px;color:var(--text-muted)">未记录到外部检索查询</div>`;
+      }
+
+      if (titleEl) {
+        titleEl.textContent = `本轮新增 / 合并信源明细（共 ${sources.length} 条）`;
+      }
+
+      if (listEl) {
+        if (!sources.length) {
+          listEl.innerHTML = `
+            <div style="padding:14px;border-radius:8px;background:#F8FAFC;border:1px dashed var(--border-strong);font-size:12.5px;color:var(--text-secondary);line-height:1.6">
+              本轮未发现新的高密度未去重信源（可能该议题在「${esc(lbLbl)}」内暂无新报道，或相关报道已在库中）。<br/>
+              💡 建议：如需补采更早发布的里程碑事件，可重新点击刷新并将「检索回溯窗口」调整为 <strong>30 天 / 90 天 / 近 1 年</strong>。
+            </div>
+          `;
+        } else {
+          listEl.innerHTML = sources.map((src, idx) => {
+            const isMerged = src.action === "merged";
+            const actionBadge = isMerged
+              ? `<span style="font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:4px;background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE">合并佐证</span>`
+              : `<span style="font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:4px;background:#ECFDF5;color:#047857;border:1px solid #A7F3D0">新增事件</span>`;
+            const archiveBadge = src.in_active_30d === false
+              ? `<span style="font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:4px;background:#FFFBEB;color:#B45309;border:1px solid #FDE68A" title="发布日期早于 30 天，已归入历史月档，可在「历史归档回调」检索">🗄️ 归入历史月档</span>`
+              : "";
+            const buTag = src.primary_bu
+              ? `<span style="font-size:10.5px;font-weight:700;color:var(--text-muted)">[${esc(src.primary_bu)}]</span>`
+              : "";
+            const pubStr = src.published_date || (src.published_at ? String(src.published_at).slice(0, 10) : "--");
+            const safeUrl = src.original_url || "";
+            return `
+              <div class="rf-audit-src-row">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <span style="font-family:var(--font-mono);font-size:11px;font-weight:800;color:var(--text-muted)">#${idx + 1}</span>
+                    ${actionBadge}
+                    ${archiveBadge}
+                    ${buTag}
+                    <span style="font-size:11.5px;font-weight:700;color:var(--cobalt)">${esc(src.source_name || "Web Source")}</span>
+                    <span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono)">${esc(pubStr)}</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    ${src.event_id ? `<button type="button" class="btn btn-xs btn-outline" onclick="closeModal('modal-refresh-result');openAuditDrawer(${jsArg(src.event_id)})">📄 查看归档</button>` : ""}
+                    ${safeUrl ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-outline">原文 ↗</a>` : ""}
+                  </div>
+                </div>
+                <div style="font-size:12.5px;font-weight:700;color:var(--text-primary);line-height:1.45">${esc(src.event_title || "--")}</div>
+                ${safeUrl ? `<div style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);word-break:break-all">${esc(safeUrl)}</div>` : ""}
+              </div>
+            `;
+          }).join("");
+        }
+      }
+
+      openModal("modal-refresh-result");
+    }
+
+    function openLastRefreshAuditModal() {
+      if (APP.lastRefreshResult) {
+        openRefreshResultModal(APP.lastRefreshResult);
+        return;
+      }
+      const st = (APP.dashboard && APP.dashboard.state) || {};
+      openRefreshResultModal({
+        scope_label: st.last_scope_label || st.last_bu_filter || "最近一次刷新",
+        extra_focus: st.last_extra_focus || "",
+        lookback_days: st.last_lookback_days || 7,
+        include_default_queries: Boolean(st.last_include_default_queries),
+        focus_only_mode: Boolean(st.last_extra_focus && !st.last_include_default_queries),
+        executed_queries: st.last_executed_queries || [],
+        added_sources: st.last_added_sources || [],
+        new_events_count: st.last_new_events_count || 0,
+        merged_events_count: st.last_merged_events_count || 0,
+        search_provider: st.last_search_provider || "tavily+brave",
+        run_at: st.last_run_at || "",
+      });
+    }
+
     async function executeScopedRefresh(scope, est, fastMode, confirmedOverLimit) {
       const btn = document.getElementById("btn-refresh");
       const prog = document.getElementById("refresh-progress");
       const progText = document.getElementById("refresh-progress-text");
       const label = (est && est.scope_label) || scope.label || "选定范围";
       const focusSuffix = scope.extra_focus ? ` · 聚焦「${scope.extra_focus.slice(0, 18)}」` : "";
+      const lbLbl = formatLookbackLabelZh(scope.lookback_days || (est && est.lookback_days) || 7);
       const estSec = fastMode && est && est.fast_mode_estimated_seconds
         ? est.fast_mode_estimated_seconds
         : (est && est.estimated_seconds) || 45;
@@ -5393,7 +5662,7 @@
       btn.disabled = true;
       btn.textContent = `⏳ 定向刷新中...`;
       prog.classList.add("visible");
-      progText.textContent = `正在定向刷新「${label}${focusSuffix}」（${fastMode ? "快速模式 · " : ""}预计约 ${formatDurationZh(estSec)}）...`;
+      progText.textContent = `正在定向刷新「${label}${focusSuffix}」（${lbLbl} · ${fastMode ? "快速模式 · " : ""}预计约 ${formatDurationZh(estSec)}）...`;
 
       try {
         const res = await apiFetch("/api/refresh", {
@@ -5405,11 +5674,16 @@
             confirmed_over_limit: Boolean(confirmedOverLimit),
           }),
         });
+        APP.lastRefreshResult = {
+          ...res,
+          run_at: (res.state && res.state.last_run_at) || new Date().toISOString(),
+        };
         showToast(
           `定向刷新完成（${res.scope_label || label}）：新增 ${res.new_events_count} 条，合并 ${res.merged_events_count} 条`,
           "success"
         );
         await loadDashboard();
+        openRefreshResultModal(APP.lastRefreshResult);
       } catch (err) {
         showToast(`刷新失败: ${err.message}`, "error");
       } finally {

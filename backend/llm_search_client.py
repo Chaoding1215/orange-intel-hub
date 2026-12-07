@@ -437,18 +437,22 @@ class LLMSearchClient:
         days: int | None = 7,
         include_raw_content: bool = True,
     ) -> list[SearchResult]:
+        is_news_window = bool(days and days <= 30)
         payload: dict[str, Any] = {
             "api_key": self.settings.tavily_api_key,
             "query": query,
             "search_depth": "advanced",
-            "topic": "news" if (days and days <= 30) else "general",
+            "topic": "news" if is_news_window else "general",
             "max_results": max_results,
             "include_answer": False,
             "include_raw_content": include_raw_content,
             "exclude_domains": TAVILY_EXCLUDE_DOMAINS,
         }
         if days:
-            payload["days"] = max(1, int(days))
+            if is_news_window:
+                payload["days"] = max(1, int(days))
+            else:
+                payload["time_range"] = "year"
 
         resp = self._http.post("https://api.tavily.com/search", json=payload)
         resp.raise_for_status()

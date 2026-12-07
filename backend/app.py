@@ -64,6 +64,8 @@ class RefreshRequest(BaseModel):
     keyword: str | None = None
     custom_keywords: list[str] = Field(default_factory=list)
     extra_focus: str | None = None
+    lookback_days: int | None = Field(default=None, ge=1, le=365)
+    include_default_queries: bool = False
     dimensions: list[str] = Field(default_factory=list)
     source_name: str | None = None
     source_channel: str | None = None
@@ -806,6 +808,8 @@ def create_app(
             keyword=req.keyword,
             custom_keywords=req.custom_keywords,
             extra_focus=req.extra_focus,
+            lookback_days=req.lookback_days,
+            include_default_queries=req.include_default_queries,
             dimensions=req.dimensions,
             source_name=req.source_name,
             source_channel=req.source_channel,
@@ -830,6 +834,8 @@ def create_app(
             keyword=req.keyword,
             custom_keywords=req.custom_keywords,
             extra_focus=req.extra_focus,
+            lookback_days=req.lookback_days,
+            include_default_queries=req.include_default_queries,
             dimensions=req.dimensions,
             source_name=req.source_name,
             source_channel=req.source_channel,
@@ -861,6 +867,8 @@ def create_app(
                 keyword=req.keyword,
                 custom_keywords=req.custom_keywords,
                 extra_focus=req.extra_focus,
+                lookback_days=req.lookback_days,
+                include_default_queries=req.include_default_queries,
                 dimensions=req.dimensions,
                 source_name=req.source_name,
                 source_channel=req.source_channel,
