@@ -1652,6 +1652,415 @@ def test_cloud_configs_cloud_run_auth_409_and_job_runner(
     assert conflict.json()["detail"]["holder"]["owner"] == "daily-job:1:daily"
 
 
+def test_source_drilldown_consistency_evolution_and_persistence(isolated_settings: Settings) -> None:
+    """Verify Step 1 entity extraction, Step 2 1-year timeline tracing with hard URL grounding, Step 3 consistency milestones/phrases, and zero-DB persistence."""
+    archive = ArchiveEngine(isolated_settings)
+    llm_stub = DeterministicStubLLM()
+
+    # Ingest 1-year historical archive events + current active event for ARCEP / 2G-3G shutdown
+    hist_mar = archive.ingest_event(
+        {
+            "title": "ARCEP 发布法国 2G 退网前期用户迁移评估指引",
+            "title_original": "ARCEP 2G sunset migration roadmap March 2026",
+            "published_at": "2026-03-15T09:00:00Z",
+            "published_date": "2026-03-15",
+            "primary_bu": "FRANCE",
+            "dimensions": ["REGULATORY_COMPLIANCE", "TECH_NETWORK"],
+            "importance": 4,
+            "summary_points": ["ARCEP 要求运营商提前公布 2G 退网路线图并保护车载应急呼叫设备。"],
+            "entities": {"executives": ["Jérôme Hénique"], "regulators": ["ARCEP"], "vendors_partners": [], "competitors": []},
+            "evidence_quote": "ARCEP urges operators to publish clear 2G sunset migration milestones.",
+            "source_channel": "REGULATOR_GOV",
+            "source_name": "arcep.fr",
+            "original_url": "https://www.arcep.fr/actualites/2026-03-2g-migration-roadmap",
+        },
+        embedding=llm_stub.embed_text("ARCEP 2G sunset migration roadmap"),
+        raw_content="ARCEP March 2026 guidance on 2G/3G shutdown.",
+        reference_date=date(2026, 12, 7),
+    )
+    assert hist_mar["action"] == "inserted"
+
+    current = archive.ingest_event(
+        {
+            "title": "ARCEP 确认法国 2G 退网将于 12 月 15 日落地并强化 3G 过渡建议",
+            "title_original": "ARCEP confirms December 2G shutdown and 3G transition rules",
+            "published_at": "2026-12-04T10:00:00Z",
+            "published_date": "2026-12-04",
+            "primary_bu": "FRANCE",
+            "dimensions": ["REGULATORY_COMPLIANCE", "TECH_NETWORK"],
+            "importance": 5,
+            "summary_points": ["ARCEP 与 Orange France 确认 2G 按期退网，同时要求运营商做好 3G 退网终端替换告知。"],
+            "entities": {"executives": ["Jérôme Hénique"], "regulators": ["ARCEP"], "vendors_partners": [], "competitors": []},
+            "evidence_quote": "ARCEP confirms France 2G shutdown on Dec 15 and sets 3G transition recommendations.",
+            "source_channel": "REGULATOR_GOV",
+            "source_name": "arcep.fr",
+            "original_url": "https://www.arcep.fr/actualites/2026-12-2g-3g-shutdown-rules",
+        },
+        embedding=llm_stub.embed_text("ARCEP 2G 3G shutdown December rules"),
+        raw_content="ARCEP December 2026 official press release on 2G/3G shutdown with MasOrange benchmark note.",
+        reference_date=date(2026, 12, 7),
+    )
+    assert current["action"] == "inserted"
+    event_id = current["event"]["event_id"]
+
+    class ConsistentDrilldownLLM(DeterministicStubLLM):
+        has_gemini_key = True
+
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            assert kwargs.get("days") == 365
+            return [
+                SearchResult(
+                    title="ARCEP mid-year 2G/3G shutdown readiness check",
+                    url="https://www.arcep.fr/actualites/2026-07-2g-readiness-check",
+                    snippet="In July 2026, ARCEP confirmed French operators remain on schedule for December 2G shutdown.",
+                    source_name="arcep.fr",
+                    published_at="2026-07-20T08:00:00Z",
+                    provider="tavily",
+                )
+            ]
+
+        def generate_json(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            schema = kwargs.get("response_schema")
+            schema_name = getattr(schema, "__name__", "")
+            if schema_name == "EntityExtractionLLMOutput":
+                return {
+                    "topic_focus": "法国 2G/3G 网络退网监管推进",
+                    "topic_keywords": ["ARCEP", "2G", "3G", "shutdown"],
+                    "source_core_consensus": "ARCEP 坚持按期推进 2G 退网，并提前前置 3G 终端替换风险治理。",
+                    "entities": [
+                        {
+                            "entity_name": "ARCEP",
+                            "entity_aliases": ["ARCEP"],
+                            "entity_type": "ORGANIZATION",
+                            "role_or_title": "法国电信监管机构",
+                            "core_stance": "确认 2G 按期退网并细化 3G 过渡用户保护要求。",
+                            "stance_polarity": "SUPPORTIVE",
+                            "evidence_quote": "ARCEP confirms France 2G shutdown on Dec 15.",
+                            "search_queries": ["ARCEP 2G 3G shutdown 2026"],
+                        },
+                        {
+                            "entity_name": "MasOrange",
+                            "entity_aliases": ["MasOrange"],
+                            "entity_type": "ORGANIZATION",
+                            "role_or_title": "欧洲对标运营商",
+                            "core_stance": "MasOrange 同步推进旧网退出。",
+                            "stance_polarity": "NEUTRAL",
+                            "evidence_quote": "",
+                            "search_queries": ["MasOrange 2G shutdown"],
+                        },
+                    ],
+                }
+            # Deliberately include an invalid evidence_id 'E999' to test hard grounding rejection
+            return {
+                "timeline_overview": "过去一年 ARCEP 围绕 2G/3G 退网从早期路线图指引逐步推进至中期评估与年底落地，立场高度连贯。",
+                "evolution_verdict": "CONSISTENT_EVOLUTION",
+                "verdict_confidence": 0.91,
+                "verdict_rationale": "全年三次公开发声均强调按期退网与用户保护并重，未出现延期或反转。",
+                "timeline": [
+                    {
+                        "date": "2026-03-15",
+                        "headline": "发布 2G 退网迁移前期指引",
+                        "stance_summary": "确立透明路线图与应急设备保护基线。",
+                        "stance_tag": "基线确立",
+                        "quote": "ARCEP urges operators to publish clear 2G sunset migration milestones.",
+                        "evidence_ids": ["E1"],
+                    },
+                    {
+                        "date": "2026-07-20",
+                        "headline": "中期进度核查确认按期推进",
+                        "stance_summary": "确认运营商整体节奏符合 12 月退网目标。",
+                        "stance_tag": "进度印证",
+                        "quote": "French operators remain on schedule for December 2G shutdown.",
+                        "evidence_ids": ["E2", "E999"],
+                    },
+                    {
+                        "date": "2026-12-04",
+                        "headline": "确认 12 月 15 日 2G 退网并延伸至 3G 监管建议",
+                        "stance_summary": "完成 2G 收官确认并将监管重心前移至 3G 过渡。",
+                        "stance_tag": "正式落地",
+                        "quote": "ARCEP confirms France 2G shutdown on Dec 15.",
+                        "evidence_ids": ["E0"],
+                    },
+                    {
+                        "date": "2026-01-01",
+                        "headline": "应被过滤的幻觉节点",
+                        "stance_summary": "仅引用不存在的 E999，必须被后端硬过滤丢弃。",
+                        "stance_tag": "幻觉",
+                        "evidence_ids": ["E999"],
+                    },
+                ],
+                "consistency_analysis": {
+                    "core_thread": "以用户无感迁移为底线，稳步推动法国 2G/3G 遗留网络按期退网。",
+                    "milestones": [
+                        {
+                            "date": "2026-03-15",
+                            "milestone_title": "退网迁移路线图定调",
+                            "evolution_significance": "明确运营商信息披露与应急设备兜底义务。",
+                            "viewpoint_phrase": "路线透明、应急兜底",
+                            "evidence_ids": ["E1"],
+                        },
+                        {
+                            "date": "2026-12-04",
+                            "milestone_title": "2G 按期落锤并无缝衔接 3G 治理",
+                            "evolution_significance": "从单一 2G 退网升级为 2G/3G 全周期退网治理。",
+                            "viewpoint_phrase": "按期退网、向3G前置治理",
+                            "evidence_ids": ["E0"],
+                        },
+                    ],
+                    "key_viewpoint_phrases": ["按期退网不动摇", "应急呼叫保护优先", "从2G收官延伸至3G前置治理"],
+                },
+                "conflict_analysis": {
+                    "has_material_conflict": False,
+                    "conflict_summary": "全年表态连贯一致，无显著冲突。",
+                },
+            }
+
+    app = create_app(settings=isolated_settings, llm_client=ConsistentDrilldownLLM())
+    client = TestClient(app)
+
+    # Step 1 preview endpoint
+    ent_resp = client.post(f"/api/events/{event_id}/drilldown/entities", json={"max_entities": 4})
+    assert ent_resp.status_code == 200
+    ent_data = ent_resp.json()
+    ent_names = [e["entity_name"] for e in ent_data["entities"]]
+    assert "ARCEP" in ent_names
+    assert "Orange España" in ent_names  # MasOrange strictly normalized
+    assert "MasOrange" not in ent_names
+
+    # Full 4-step drill-down focused on ARCEP
+    dd_resp = client.post(
+        f"/api/events/{event_id}/drilldown",
+        json={"focus_entities": ["ARCEP"], "lookback_days": 365, "enable_web_trace": True},
+    )
+    assert dd_resp.status_code == 200
+    dd = dd_resp.json()
+    assert dd["from_cache"] is False
+    assert dd["overall_verdict"] == "CONSISTENT_EVOLUTION"
+    assert len(dd["entity_reports"]) == 1
+
+    arcep_rep = dd["entity_reports"][0]
+    assert arcep_rep["evolution_verdict"] == "CONSISTENT_EVOLUTION"
+    assert arcep_rep["evidence_stats"]["archive_count"] == 1
+    assert arcep_rep["evidence_stats"]["web_trace_count"] == 1
+    # Hallucinated E999-only node must have been stripped; remaining 3 nodes ordered oldest -> newest with E0 last
+    assert len(arcep_rep["timeline"]) == 3
+    assert [t["date"] for t in arcep_rep["timeline"]] == ["2026-03-15", "2026-07-20", "2026-12-04"]
+    assert arcep_rep["timeline"][-1]["is_current_source"] is True
+    # Verify 100% real-source URL grounding (no E999 citation survived)
+    all_cite_ids = {c["evidence_id"] for t in arcep_rep["timeline"] for c in t["citations"]}
+    assert "E999" not in all_cite_ids
+    assert all(t["original_url"].startswith("https://www.arcep.fr/") for t in arcep_rep["timeline"])
+    # Step 3 milestones & viewpoint phrases
+    assert len(arcep_rep["consistency_analysis"]["milestones"]) == 2
+    assert "按期退网不动摇" in arcep_rep["consistency_analysis"]["key_viewpoint_phrases"]
+
+    # Zero-DB persistence check (JSON + Markdown + index.json)
+    json_rel = dd["json_path"].removeprefix("data/")
+    md_rel = dd["markdown_path"].removeprefix("data/")
+    assert archive.storage.exists(json_rel)
+    assert archive.storage.exists(md_rel)
+    assert archive.storage.exists("analytics/drilldowns/index.json")
+    assert "按期退网不动摇" in (archive.storage.read_text(md_rel) or "")
+
+    # Cache hit check & saved history listing / retrieval
+    dd_cached = client.post(
+        f"/api/events/{event_id}/drilldown",
+        json={"focus_entities": ["ARCEP"], "lookback_days": 365, "enable_web_trace": True},
+    )
+    assert dd_cached.status_code == 200
+    assert dd_cached.json()["from_cache"] is True
+    assert dd_cached.json()["drilldown_id"] == dd["drilldown_id"]
+
+    hist_list = client.get(f"/api/events/{event_id}/drilldowns")
+    assert hist_list.status_code == 200
+    assert hist_list.json()["total"] == 1
+
+    fetched = client.get(f"/api/drilldowns/{dd['drilldown_id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["drilldown_id"] == dd["drilldown_id"]
+
+
+def test_source_drilldown_conflict_attribution_and_heuristic_fallback(isolated_settings: Settings) -> None:
+    """Verify Step 4 conflict attribution with grounded arguments, insufficient-history guardrail, and offline heuristic fallback."""
+    archive = ArchiveEngine(isolated_settings)
+    llm_stub = DeterministicStubLLM()
+
+    # Early supportive event vs. recent delay/warning event for Orange Business sovereign cloud
+    archive.ingest_event(
+        {
+            "title": "Orange Business 确认加速 Bleu 主权云 2026 Q2 全面商用",
+            "title_original": "Orange Business confirms accelerated Bleu sovereign cloud launch Q2 2026",
+            "published_at": "2026-02-10T09:00:00Z",
+            "published_date": "2026-02-10",
+            "primary_bu": "OB",
+            "dimensions": ["TECH_NETWORK", "ECOSYSTEM_VENDOR"],
+            "importance": 4,
+            "summary_points": ["Orange Business 承诺加速 Bleu 主权云部署并在 2026 Q2 完成 SecNumCloud 认证与全面商用。"],
+            "entities": {"executives": ["Aliette Mousnier-Lompré"], "regulators": [], "vendors_partners": ["Bleu"], "competitors": []},
+            "evidence_quote": "Orange Business commits to accelerate Bleu sovereign cloud launch in Q2 2026.",
+            "source_channel": "OFFICIAL",
+            "source_name": "orange-business.com",
+            "original_url": "https://www.orange-business.com/en/press/bleu-q2-2026-launch",
+        },
+        embedding=llm_stub.embed_text("Orange Business Bleu sovereign cloud launch"),
+        reference_date=date(2026, 12, 7),
+    )
+
+    cur = archive.ingest_event(
+        {
+            "title": "Orange Business 警示 Bleu 主权云认证延期并下调年内政企迁移预期",
+            "title_original": "Orange Business warns of Bleu sovereign cloud certification delay and cuts migration target",
+            "published_at": "2026-12-05T10:00:00Z",
+            "published_date": "2026-12-05",
+            "primary_bu": "OB",
+            "dimensions": ["TECH_NETWORK", "ECOSYSTEM_VENDOR"],
+            "importance": 5,
+            "summary_points": ["受 SecNumCloud 审计周期拉长影响，Orange Business 警示 Bleu 全面商用推迟并下调年内迁移目标。"],
+            "entities": {"executives": ["Aliette Mousnier-Lompré"], "regulators": [], "vendors_partners": ["Bleu"], "competitors": []},
+            "evidence_quote": "Orange Business warns Bleu sovereign cloud certification delay forces a downward target revision.",
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "lesechos.fr",
+            "original_url": "https://www.lesechos.fr/tech/orange-business-bleu-delay-2026",
+        },
+        embedding=llm_stub.embed_text("Orange Business Bleu sovereign cloud delay"),
+        reference_date=date(2026, 12, 7),
+    )
+    event_id = cur["event"]["event_id"]
+    source_id = cur["event"]["sources"][0]["source_id"]
+
+    # 1) LLM Conflict Attribution mode
+    class ConflictDrilldownLLM(DeterministicStubLLM):
+        has_gemini_key = True
+
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            return []
+
+        def generate_json(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            schema_name = getattr(kwargs.get("response_schema"), "__name__", "")
+            if schema_name == "EntityExtractionLLMOutput":
+                return {
+                    "topic_focus": "Bleu 主权云商用与认证节奏",
+                    "topic_keywords": ["Bleu", "sovereign", "cloud", "Orange Business"],
+                    "source_core_consensus": "Orange Business 对 Bleu 主权云短期商用节奏转向审慎并下调年内迁移目标。",
+                    "entities": [
+                        {
+                            "entity_name": "OBS",
+                            "entity_aliases": ["Orange Business", "OBS"],
+                            "entity_type": "ORGANIZATION",
+                            "role_or_title": "Orange 企业级业务板块",
+                            "core_stance": "警示认证延期并下调年内政企迁移预期。",
+                            "stance_polarity": "CAUTIOUS",
+                            "evidence_quote": "Orange Business warns Bleu certification delay.",
+                            "search_queries": ["Orange Business Bleu sovereign cloud"],
+                        }
+                    ],
+                }
+            return {
+                "timeline_overview": "从 2026 年 2 月的高调加速承诺转向 12 月的延期警示与目标下调，口径出现明显反转。",
+                "evolution_verdict": "CONFLICT_OR_SHIFT",
+                "verdict_confidence": 0.89,
+                "verdict_rationale": "2 月承诺 Q2 全面商用与 12 月披露认证延期及目标下调存在直接冲突。",
+                "timeline": [
+                    {
+                        "date": "2026-02-10",
+                        "headline": "承诺 Q2 加速商用",
+                        "stance_summary": "乐观预计 2026 Q2 完成认证并全面商用。",
+                        "stance_tag": "积极承诺",
+                        "evidence_ids": ["E1"],
+                    },
+                    {
+                        "date": "2026-12-05",
+                        "headline": "警示认证延期并下调迁移目标",
+                        "stance_summary": "承认审计周期超出预期，年内政企迁移目标下修。",
+                        "stance_tag": "立场下调",
+                        "evidence_ids": ["E0"],
+                    },
+                ],
+                "consistency_analysis": {"core_thread": "", "milestones": [], "key_viewpoint_phrases": []},
+                "conflict_analysis": {
+                    "has_material_conflict": True,
+                    "conflict_summary": "Bleu 主权云商用节奏由乐观加速转为延期下修。",
+                    "prior_position": "2026-02：承诺 2026 Q2 完成 SecNumCloud 认证并全面商用。",
+                    "current_position": "2026-12：警示认证延期并下调年内政企迁移目标。",
+                    "conflict_points": [
+                        {
+                            "dimension": "认证与商用时间表",
+                            "earlier_statement": "承诺 2026 Q2 完成认证并全面落地。",
+                            "earlier_date": "2026-02-10",
+                            "later_statement": "披露认证延期并下调年内迁移预期。",
+                            "later_date": "2026-12-05",
+                            "shift_type": "REVERSAL",
+                            "earlier_evidence_ids": ["E1"],
+                            "later_evidence_ids": ["E0"],
+                        }
+                    ],
+                    "change_drivers": [
+                        {
+                            "driver_category": "监管与合规审计周期",
+                            "reason": "法国 SecNumCloud 高等级主权安全审计复杂度高于初期预期，迫使管理层校准交付承诺。",
+                            "supporting_arguments": [
+                                "2026 年 12 月报道明确指出 SecNumCloud 审计周期拉长直接拖累商用节奏。",
+                                "前期 2 月发布口径基于理想化合规假设，未充分计入政企客户迁移验收窗口。",
+                            ],
+                            "evidence_ids": ["E1", "E0"],
+                        }
+                    ],
+                },
+            }
+
+    app_conflict = create_app(settings=isolated_settings, llm_client=ConflictDrilldownLLM())
+    client_conflict = TestClient(app_conflict)
+    resp = client_conflict.post(
+        f"/api/events/{event_id}/drilldown",
+        json={"source_id": source_id, "lookback_days": 365, "enable_web_trace": False},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["overall_verdict"] == "CONFLICT_OR_SHIFT"
+    rep = data["entity_reports"][0]
+    assert rep["entity_name"] == "Orange Business"  # OBS normalized
+    assert rep["conflict_analysis"]["has_material_conflict"] is True
+    assert len(rep["conflict_analysis"]["conflict_points"]) == 1
+    assert rep["conflict_analysis"]["conflict_points"][0]["shift_type"] == "REVERSAL"
+    assert len(rep["conflict_analysis"]["change_drivers"]) == 1
+    assert len(rep["conflict_analysis"]["change_drivers"][0]["supporting_arguments"]) == 2
+    assert len(rep["conflict_analysis"]["change_drivers"][0]["citations"]) == 2
+
+    # 2) Offline heuristic fallback mode (has_gemini_key=False)
+    app_heur = create_app(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    client_heur = TestClient(app_heur)
+    heur_resp = client_heur.post(
+        f"/api/events/{event_id}/drilldown",
+        json={
+            "source_id": source_id,
+            "focus_entities": ["Orange Business"],
+            "lookback_days": 365,
+            "enable_web_trace": False,
+            "force_refresh": True,
+        },
+    )
+    assert heur_resp.status_code == 200
+    heur_data = heur_resp.json()
+    assert heur_data["stats"]["analysis_mode"] == "heuristic"
+    assert heur_data["entity_reports"][0]["evolution_verdict"] == "CONFLICT_OR_SHIFT"
+    assert heur_data["entity_reports"][0]["conflict_analysis"]["has_material_conflict"] is True
+    assert len(heur_data["entity_reports"][0]["conflict_analysis"]["change_drivers"]) >= 1
+
+    # 3) Insufficient-history guardrail: 0 historical hits forces INSUFFICIENT_HISTORY even if LLM claims otherwise
+    guard_resp = client_conflict.post(
+        f"/api/events/{event_id}/drilldown",
+        json={
+            "focus_entities": ["NonexistentBrandXYZ"],
+            "lookback_days": 365,
+            "enable_web_trace": False,
+            "force_refresh": True,
+        },
+    )
+    assert guard_resp.status_code == 200
+    assert guard_resp.json()["entity_reports"][0]["evolution_verdict"] == "INSUFFICIENT_HISTORY"
+
+
+
 
 
 
