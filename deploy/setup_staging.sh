@@ -76,9 +76,9 @@ read_prod_env() {
 }
 
 GEMINI_MODEL_FAST="${GEMINI_MODEL_FAST:-$(read_prod_env GEMINI_MODEL_FAST)}"
-GEMINI_MODEL_FAST="${GEMINI_MODEL_FAST:-gemini-2.5-flash}"
+GEMINI_MODEL_FAST="${GEMINI_MODEL_FAST:-gemini-4-hydrogen}"
 GEMINI_MODEL_DEEP="${GEMINI_MODEL_DEEP:-$(read_prod_env GEMINI_MODEL_DEEP)}"
-GEMINI_MODEL_DEEP="${GEMINI_MODEL_DEEP:-gemini-2.5-pro}"
+GEMINI_MODEL_DEEP="${GEMINI_MODEL_DEEP:-gemini-4-neon}"
 DASHBOARD_AUTH_USER="${DASHBOARD_AUTH_USER:-$(read_prod_env DASHBOARD_AUTH_USER)}"
 
 echo "==> [2/6] Ensuring IAM permissions & Artifact Registry repo '${REPO_NAME}'..."
