@@ -8,6 +8,9 @@ import logging
 import os
 import re
 import secrets
+import threading
+import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
@@ -955,10 +958,54 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
         return doc
 
+    def _bg_finalize_archived_events(
+        event_ids: list[str],
+        months: list[str],
+        missing_ids: list[str],
+        removed_wl_ids: list[str],
+    ) -> None:
+        if not event_ids and not removed_wl_ids:
+            return
+        try:
+            with archive.storage.write_lock(
+                owner="api.archive_events_bg_finalize",
+                ttl_seconds=180,
+                wait_timeout_seconds=30.0,
+            ):
+                archive.archive_events_monthly_and_finalize(
+                    event_ids,
+                    months,
+                    missing_ids,
+                    removed_watchlist_ids=removed_wl_ids,
+                    reason="MANUAL",
+                )
+        except Exception as exc:
+            logger.warning(
+                "Background archive finalize failed for events=%s months=%s: %s",
+                event_ids,
+                months,
+                exc,
+            )
+
     @app.post("/api/events/{event_id}/archive")
-    def manual_archive_event(event_id: str, payload: ManualArchiveEventRequest | None = None) -> dict[str, Any]:
+    def manual_archive_event(
+        event_id: str,
+        background_tasks: BackgroundTasks,
+        payload: ManualArchiveEventRequest | None = None,
+    ) -> dict[str, Any]:
         req = payload or ManualArchiveEventRequest(confirmed=True, remove_linked_watchlists=True)
-        with archive.storage.write_lock(owner="api.manual_archive_event", ttl_seconds=120, wait_timeout_seconds=25.0):
+        affected_months: list[str] = []
+        missing_ids: list[str] = []
+        removed_watchlists: list[dict[str, Any]] = []
+        removed_wl_ids: list[str] = []
+        enriched_watchlist: list[dict[str, Any]] = []
+
+        with archive.storage.write_lock(
+            owner="api.manual_archive_event",
+            ttl_seconds=120,
+            wait_timeout_seconds=25.0,
+            invalidate_paths=["config/watchlist.json", "feed/active_30d.json"],
+        ):
             ev = archive.find_event_by_id(event_id)
             if not ev:
                 raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
@@ -987,8 +1034,6 @@ def create_app(
                     },
                 )
 
-            removed_watchlists: list[dict[str, Any]] = []
-            removed_wl_ids: list[str] = []
             if linked_active_watchlists and req.remove_linked_watchlists:
                 for w in linked_active_watchlists:
                     archive_watchlist_item(watchlist, w["id"], reason="EVENT_MANUAL_ARCHIVE")
@@ -997,25 +1042,59 @@ def create_app(
                         {"id": w["id"], "title": w.get("title", ""), "primary_bu": w.get("primary_bu", "GROUP")}
                     )
                 save_watchlist(cfg, watchlist)
-                archive.unlink_watchlist_from_events(removed_wl_ids)
+                _, wl_months = archive.unlink_watchlist_from_active_feed(removed_wl_ids)
+                affected_months.extend(wl_months)
 
-            arc_res = archive.archive_events([event_id], reason="MANUAL", rebuild_feed=True)
-            return {
-                "status": "ok",
-                "archived_event_id": event_id,
-                "archived_count": arc_res["archived_count"],
-                "removed_watchlists": removed_watchlists,
-                "removed_watchlists_count": len(removed_watchlists),
-                "active_remaining": arc_res["active_remaining"],
-            }
+            arc_res = archive.archive_events_active_feed_fast([event_id], reason="MANUAL")
+            affected_months = sorted(set(affected_months + list(arc_res.get("affected_months") or [])))
+            missing_ids = list(arc_res.get("missing_ids") or [])
+            enriched_watchlist = [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist]
+
+            # If event was already absent from active_30d (historical only), ensure archive_count reflects it
+            if arc_res["archived_count"] == 0 and missing_ids:
+                arc_res["archived_count"] = 1
+                arc_res["archived_event_ids"] = [event_id]
+
+        background_tasks.add_task(
+            _bg_finalize_archived_events,
+            [event_id],
+            affected_months,
+            missing_ids,
+            removed_wl_ids,
+        )
+
+        return {
+            "status": "ok",
+            "archived_event_id": event_id,
+            "archived_count": arc_res["archived_count"],
+            "removed_watchlists": removed_watchlists,
+            "removed_watchlists_count": len(removed_watchlists),
+            "active_remaining": arc_res["active_remaining"],
+            "watchlist": enriched_watchlist,
+            "deferred_archive_months": affected_months,
+        }
 
     @app.post("/api/events/batch-archive")
-    def batch_manual_archive_events(payload: BatchArchiveEventsRequest) -> dict[str, Any]:
+    def batch_manual_archive_events(
+        payload: BatchArchiveEventsRequest,
+        background_tasks: BackgroundTasks,
+    ) -> dict[str, Any]:
         target_ids = list(dict.fromkeys(str(eid).strip() for eid in (payload.event_ids or []) if str(eid).strip()))
         if not target_ids:
             raise HTTPException(status_code=400, detail="请先勾选至少一条活跃卡片再执行批量手动归档")
 
-        with archive.storage.write_lock(owner="api.batch_archive_events", ttl_seconds=180, wait_timeout_seconds=25.0):
+        affected_months: list[str] = []
+        missing_ids: list[str] = []
+        removed_watchlists: list[dict[str, Any]] = []
+        removed_wl_ids: list[str] = []
+        enriched_watchlist: list[dict[str, Any]] = []
+
+        with archive.storage.write_lock(
+            owner="api.batch_archive_events",
+            ttl_seconds=180,
+            wait_timeout_seconds=25.0,
+            invalidate_paths=["config/watchlist.json", "feed/active_30d.json"],
+        ):
             target_set = set(target_ids)
             feed, _ = archive.load_active_feed(include_embeddings=False)
             active_by_id = {ev.get("event_id"): ev for ev in (feed.get("events") or []) if ev.get("event_id")}
@@ -1032,8 +1111,6 @@ def create_app(
                     referenced_wl_ids.add(str(ev["watchlist_id"]))
 
             watchlist = load_watchlist(cfg)
-            removed_watchlists: list[dict[str, Any]] = []
-            removed_wl_ids: list[str] = []
             for w in watchlist:
                 if str(w.get("status") or "").upper() == "ARCHIVED":
                     continue
@@ -1048,17 +1125,33 @@ def create_app(
 
             if removed_wl_ids:
                 save_watchlist(cfg, watchlist)
-                archive.unlink_watchlist_from_events(removed_wl_ids)
+                _, wl_months = archive.unlink_watchlist_from_active_feed(removed_wl_ids)
+                affected_months.extend(wl_months)
 
-            arc_res = archive.archive_events(target_ids, reason="MANUAL", rebuild_feed=True)
-            return {
-                "status": "ok",
-                "archived_event_ids": arc_res["archived_event_ids"],
-                "archived_count": arc_res["archived_count"],
-                "removed_watchlists": removed_watchlists,
-                "removed_watchlists_count": len(removed_watchlists),
-                "active_remaining": arc_res["active_remaining"],
-            }
+            arc_res = archive.archive_events_active_feed_fast(target_ids, reason="MANUAL")
+            affected_months = sorted(set(affected_months + list(arc_res.get("affected_months") or [])))
+            missing_ids = list(arc_res.get("missing_ids") or [])
+            enriched_watchlist = [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist]
+
+        if arc_res["archived_count"] > 0 or missing_ids or removed_wl_ids:
+            background_tasks.add_task(
+                _bg_finalize_archived_events,
+                target_ids,
+                affected_months,
+                missing_ids,
+                removed_wl_ids,
+            )
+
+        return {
+            "status": "ok",
+            "archived_event_ids": arc_res["archived_event_ids"],
+            "archived_count": arc_res["archived_count"],
+            "removed_watchlists": removed_watchlists,
+            "removed_watchlists_count": len(removed_watchlists),
+            "active_remaining": arc_res["active_remaining"],
+            "watchlist": enriched_watchlist,
+            "deferred_archive_months": affected_months,
+        }
 
     @app.post("/api/archive/auto-sweep")
     def trigger_auto_archive_sweep(payload: AutoArchiveSweepRequest | None = None) -> dict[str, Any]:
@@ -1535,7 +1628,12 @@ def create_app(
         if not req.label.strip():
             raise HTTPException(status_code=400, detail="Dimension label is required")
 
-        with archive.storage.write_lock(owner="api.create_dimension", ttl_seconds=120, wait_timeout_seconds=25.0):
+        with archive.storage.write_lock(
+            owner="api.create_dimension",
+            ttl_seconds=120,
+            wait_timeout_seconds=25.0,
+            invalidate_paths=["config/dimensions.json"],
+        ):
             dimensions = load_dimensions(cfg)
             if any(d.get("code") == raw_code for d in dimensions):
                 raise HTTPException(status_code=409, detail=f"Dimension code '{raw_code}' already exists")
@@ -1786,23 +1884,42 @@ def create_app(
 
     @app.post("/api/private-source/commit")
     def commit_private_source(req: PrivateCommitRequest) -> dict[str, Any]:
+        # Pre-compute embeddings in parallel BEFORE acquiring the Drive write lock
+        prepared: list[tuple[Any, str, str, str]] = []
+        discarded_count = 0
+        for item in req.items:
+            decision = item.decision.lower().strip()
+            if decision == "discard":
+                discarded_count += 1
+                continue
+            ver_status = "INTERNAL_UNVERIFIED" if decision == "unverified" else "PRIVATE_VERIFIED"
+            pub_date = item.published_date or today_utc().isoformat()
+            raw_body = item.content or "\n".join(item.summary_points) or item.title
+            if item.conflict_note:
+                raw_body += f"\n\n---\n### 入库复核备注\n{item.conflict_note}\n"
+            prepared.append((item, ver_status, pub_date, raw_body))
+
+        def _embed_prepared(entry: tuple[Any, str, str, str]) -> np.ndarray:
+            item, _, _, raw_body = entry
+            embed_text = f"{item.title}\n{' '.join(item.summary_points)}\n{raw_body[:1000]}"
+            try:
+                return llm.embed_text(embed_text)
+            except Exception as exc:
+                logger.warning("Embedding failed during private commit, using deterministic hash vector fallback: %s", exc)
+                rng = np.random.default_rng(int(short_hash(embed_text, 8), 16))
+                return rng.standard_normal(768).astype(np.float32)
+
+        if len(prepared) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(prepared))) as pool:
+                embeddings = list(pool.map(_embed_prepared, prepared))
+        else:
+            embeddings = [_embed_prepared(e) for e in prepared]
+
         with archive.storage.write_lock(owner="api.commit_private_source", ttl_seconds=180, wait_timeout_seconds=25.0):
             committed: list[dict[str, Any]] = []
-            discarded_count = 0
 
-            for item in req.items:
-                decision = item.decision.lower().strip()
-                if decision == "discard":
-                    discarded_count += 1
-                    continue
-
-                ver_status = "INTERNAL_UNVERIFIED" if decision == "unverified" else "PRIVATE_VERIFIED"
-                pub_date = item.published_date or today_utc().isoformat()
+            for (item, ver_status, pub_date, raw_body), embedding in zip(prepared, embeddings):
                 local_uri = f"private://local/{pub_date}/{short_hash(item.title + item.content + utc_now_iso(), 12)}"
-                raw_body = item.content or "\n".join(item.summary_points) or item.title
-                if item.conflict_note:
-                    raw_body += f"\n\n---\n### 入库复核备注\n{item.conflict_note}\n"
-
                 snap_path = archive.write_snapshot(
                     raw_body,
                     source_name=item.source_name,
@@ -1810,14 +1927,6 @@ def create_app(
                     published_date=pub_date,
                     title=item.title,
                 )
-
-                embed_text = f"{item.title}\n{' '.join(item.summary_points)}\n{raw_body[:1000]}"
-                try:
-                    embedding = llm.embed_text(embed_text)
-                except Exception as exc:
-                    logger.warning("Embedding failed during private commit, using deterministic hash vector fallback: %s", exc)
-                    rng = np.random.default_rng(int(short_hash(embed_text, 8), 16))
-                    embedding = rng.standard_normal(768).astype(np.float32)
 
                 raw_event = {
                     "title": item.title,
@@ -1963,6 +2072,283 @@ def create_app(
         if not report:
             raise HTTPException(status_code=404, detail=f"Drilldown '{drilldown_id}' not found")
         return report
+
+    # -----------------------------------------------------------------------
+    # 10. Non-Blocking Async Long-Running Job Framework (Refresh / Cluster / Drilldown)
+    # -----------------------------------------------------------------------
+
+    job_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="orange_async_job")
+    jobs_lock = threading.Lock()
+    jobs_store: dict[str, dict[str, Any]] = {}
+    app.state.async_jobs = jobs_store
+
+    def _serialize_job(rec: dict[str, Any], *, include_result: bool = True) -> dict[str, Any]:
+        started_mono = float(rec.get("_started_mono") or time.monotonic())
+        ended_mono = rec.get("_ended_mono")
+        elapsed = round(max(0.0, (float(ended_mono) if ended_mono is not None else time.monotonic()) - started_mono), 1)
+        out = {
+            "job_id": rec["job_id"],
+            "kind": rec["kind"],
+            "label": rec["label"],
+            "status": rec["status"],
+            "stage": rec["stage"],
+            "progress": rec["progress"],
+            "created_at": rec["created_at"],
+            "updated_at": rec["updated_at"],
+            "elapsed_seconds": elapsed,
+            "estimated_seconds": rec.get("estimated_seconds"),
+            "meta": rec.get("meta") or {},
+            "error": rec.get("error"),
+            "error_status": rec.get("error_status"),
+        }
+        if include_result:
+            out["result"] = rec.get("result")
+        return out
+
+    def _start_async_job(
+        *,
+        kind: str,
+        label: str,
+        initial_stage: str,
+        estimated_seconds: int | None,
+        runner: Any,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        job_id = f"job_{kind}_{uuid.uuid4().hex[:10]}"
+        now_iso = utc_now_iso()
+        rec: dict[str, Any] = {
+            "job_id": job_id,
+            "kind": kind,
+            "label": label,
+            "status": "running",
+            "stage": initial_stage,
+            "progress": 10,
+            "created_at": now_iso,
+            "updated_at": now_iso,
+            "_started_mono": time.monotonic(),
+            "_ended_mono": None,
+            "estimated_seconds": estimated_seconds,
+            "meta": meta or {},
+            "result": None,
+            "error": None,
+            "error_status": None,
+        }
+        with jobs_lock:
+            jobs_store[job_id] = rec
+            if len(jobs_store) > 40:
+                finished_keys = [
+                    k for k, v in jobs_store.items() if v.get("status") != "running" and k != job_id
+                ]
+                for old_k in finished_keys[: max(0, len(jobs_store) - 30)]:
+                    jobs_store.pop(old_k, None)
+
+        def _set_stage(stage: str, progress: int) -> None:
+            with jobs_lock:
+                cur = jobs_store.get(job_id)
+                if cur and cur["status"] == "running":
+                    cur["stage"] = stage
+                    cur["progress"] = max(0, min(99, int(progress)))
+                    cur["updated_at"] = utc_now_iso()
+
+        def _worker() -> None:
+            try:
+                res = runner(_set_stage)
+                with jobs_lock:
+                    cur = jobs_store.get(job_id)
+                    if cur:
+                        cur["status"] = "completed"
+                        cur["stage"] = "执行完成"
+                        cur["progress"] = 100
+                        cur["result"] = res
+                        cur["updated_at"] = utc_now_iso()
+                        cur["_ended_mono"] = time.monotonic()
+            except StorageWriteLockError as exc:
+                with jobs_lock:
+                    cur = jobs_store.get(job_id)
+                    if cur:
+                        cur["status"] = "failed"
+                        cur["stage"] = "云端写锁占用"
+                        cur["error"] = str(exc)
+                        cur["error_status"] = 409
+                        cur["updated_at"] = utc_now_iso()
+                        cur["_ended_mono"] = time.monotonic()
+            except LookupError as exc:
+                with jobs_lock:
+                    cur = jobs_store.get(job_id)
+                    if cur:
+                        cur["status"] = "failed"
+                        cur["stage"] = "目标不存在"
+                        cur["error"] = str(exc)
+                        cur["error_status"] = 404
+                        cur["updated_at"] = utc_now_iso()
+                        cur["_ended_mono"] = time.monotonic()
+            except Exception as exc:
+                logger.exception("Async job %s (%s) failed", job_id, kind)
+                with jobs_lock:
+                    cur = jobs_store.get(job_id)
+                    if cur:
+                        cur["status"] = "failed"
+                        cur["stage"] = "执行失败"
+                        cur["error"] = str(exc)
+                        cur["error_status"] = 500
+                        cur["updated_at"] = utc_now_iso()
+                        cur["_ended_mono"] = time.monotonic()
+
+        job_pool.submit(_worker)
+        return _serialize_job(rec, include_result=False)
+
+    @app.get("/api/jobs")
+    def list_async_jobs(limit: int = 15) -> dict[str, Any]:
+        with jobs_lock:
+            ordered = sorted(
+                jobs_store.values(),
+                key=lambda r: float(r.get("_started_mono") or 0.0),
+                reverse=True,
+            )[: max(1, min(40, int(limit)))]
+            items = [_serialize_job(r, include_result=False) for r in ordered]
+            running_count = sum(1 for r in jobs_store.values() if r.get("status") == "running")
+        return {"running_count": running_count, "items": items}
+
+    @app.get("/api/jobs/{job_id}")
+    def get_async_job(job_id: str) -> dict[str, Any]:
+        with jobs_lock:
+            rec = jobs_store.get(job_id)
+            if not rec:
+                raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+            return _serialize_job(rec, include_result=True)
+
+    @app.post("/api/refresh/async", status_code=202)
+    def trigger_refresh_async(payload: RefreshRequest | None = None) -> dict[str, Any]:
+        req = payload or RefreshRequest()
+        est = collector.estimate_scoped_refresh(
+            scope_type=req.scope_type,
+            bu=req.bu,
+            sub_unit=req.sub_unit,
+            watchlist_id=req.watchlist_id,
+            keyword=req.keyword,
+            custom_keywords=req.custom_keywords,
+            extra_focus=req.extra_focus,
+            lookback_days=req.lookback_days,
+            include_default_queries=req.include_default_queries,
+            dimensions=req.dimensions,
+            source_name=req.source_name,
+            source_channel=req.source_channel,
+            date_filter=req.date_filter,
+            only_multi_source=req.only_multi_source,
+            only_pdf=req.only_pdf,
+            event_ids=req.event_ids,
+            matched_count=req.matched_count,
+            fast_mode=req.fast_mode,
+            skip_rss=req.skip_rss,
+            skip_search=req.skip_search,
+        )
+        if not est.get("valid_scope"):
+            raise HTTPException(status_code=400, detail=est.get("reason") or "未选定有效刷新范围，禁止全局刷新")
+        if est.get("exceeds_limit") and not req.confirmed_over_limit:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": f"预计刷新耗时约 {est['estimated_seconds']} 秒（超过 2 分钟建议阈值），请缩小范围或确认后再执行。",
+                    "estimate": est,
+                },
+            )
+
+        scope_label = est.get("scope_label") or req.bu or "选定范围"
+        est_sec = int(est.get("fast_mode_estimated_seconds") or est.get("estimated_seconds") or 45) if req.fast_mode else int(est.get("estimated_seconds") or 45)
+
+        def _run_refresh(set_stage: Any) -> dict[str, Any]:
+            set_stage(f"正在检索「{scope_label}」多引擎信源与语义去重...", 28)
+            res = collector.run_scoped_refresh(
+                scope_type=req.scope_type,
+                bu=req.bu,
+                sub_unit=req.sub_unit,
+                watchlist_id=req.watchlist_id,
+                keyword=req.keyword,
+                custom_keywords=req.custom_keywords,
+                extra_focus=req.extra_focus,
+                lookback_days=req.lookback_days,
+                include_default_queries=req.include_default_queries,
+                dimensions=req.dimensions,
+                source_name=req.source_name,
+                source_channel=req.source_channel,
+                date_filter=req.date_filter,
+                only_multi_source=req.only_multi_source,
+                only_pdf=req.only_pdf,
+                event_ids=req.event_ids,
+                matched_count=req.matched_count,
+                fast_mode=req.fast_mode,
+                skip_rss=req.skip_rss,
+                skip_search=req.skip_search,
+                max_runtime_seconds=210.0,
+            )
+            set_stage("定向刷新已完成，正在同步看板...", 96)
+            return res
+
+        return _start_async_job(
+            kind="refresh",
+            label=f"定向刷新 · {scope_label}",
+            initial_stage=f"已启动「{scope_label}」定向采集任务...",
+            estimated_seconds=est_sec,
+            runner=_run_refresh,
+            meta={"scope_label": scope_label, "fast_mode": bool(req.fast_mode)},
+        )
+
+    @app.post("/api/analytics/cluster/async", status_code=202)
+    def trigger_clustering_async(payload: ClusterRunRequest | None = None) -> dict[str, Any]:
+        req = payload or ClusterRunRequest()
+
+        def _run_cluster(set_stage: Any) -> dict[str, Any]:
+            set_stage(f"并发加载近 {req.months} 个月归档向量并执行 UMAP / HDBSCAN 聚类...", 32)
+            res = cluster_engine.run_clustering(
+                months=req.months,
+                use_llm_insights=req.use_llm_insights,
+            )
+            set_stage("聚类报告与演进洞察已落盘", 96)
+            return res
+
+        return _start_async_job(
+            kind="cluster",
+            label=f"二次语义聚类 · 近 {req.months} 个月",
+            initial_stage="准备加载历史向量矩阵...",
+            estimated_seconds=25,
+            runner=_run_cluster,
+            meta={"months": req.months},
+        )
+
+    @app.post("/api/events/{event_id}/drilldown/async", status_code=202)
+    def run_source_drilldown_async(
+        event_id: str,
+        payload: DrilldownRunRequest | None = None,
+    ) -> dict[str, Any]:
+        req = payload or DrilldownRunRequest()
+        ev = archive.find_event_by_id(event_id)
+        if not ev:
+            raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
+        ev_title = str(ev.get("title") or event_id)[:28]
+
+        def _run_dd(set_stage: Any) -> dict[str, Any]:
+            set_stage("正在识别实体、检索一年归档与实时联网发声...", 30)
+            res = drilldown_engine.run_drilldown(
+                event_id,
+                source_id=req.source_id or None,
+                focus_entities=req.focus_entities or None,
+                topic_override=req.topic_override,
+                lookback_days=req.lookback_days,
+                max_entities=req.max_entities,
+                enable_web_trace=req.enable_web_trace,
+                force_refresh=req.force_refresh,
+            )
+            set_stage("定向钻取报告已生成并归档", 96)
+            return res
+
+        return _start_async_job(
+            kind="drilldown",
+            label=f"信源深度钻取 · {ev_title}",
+            initial_stage="已提交四步定向钻取任务...",
+            estimated_seconds=35,
+            runner=_run_dd,
+            meta={"event_id": event_id, "event_title": ev.get("title") or event_id},
+        )
 
     return app
 

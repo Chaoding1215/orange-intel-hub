@@ -3577,3 +3577,116 @@ def test_dashboard_skips_embeddings_download_and_unfollow_defers_monthly_cleanup
     ev_month = next(e for e in month_recs if e["event_id"] == ev_id)
     assert wl_id not in (ev_month.get("watchlist_ids") or [])
     assert ev_month.get("watchlist_id") is None
+
+
+def test_fast_manual_archive_and_async_long_running_jobs(isolated_settings: Settings) -> None:
+    """Verify fast single/batch archive returns watchlist + deferred months, and /async jobs complete via polling."""
+    import time as _time
+
+    app = create_app(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    archive: ArchiveEngine = app.state.archive
+    client = TestClient(app)
+
+    today_str = date.today().isoformat()
+    ym = today_str[:7]
+    eids: list[str] = []
+    for i in range(4):
+        eid = archive.ingest_event(
+            {
+                "title": f"Orange France Fiber & 5G Update #{i}",
+                "published_at": f"{today_str}T0{i + 1}:00:00Z",
+                "published_date": today_str,
+                "primary_bu": "FRANCE",
+                "dimensions": ["TECH_NETWORK"],
+                "importance": 4,
+                "summary_points": [f"Orange France update milestone #{i}."],
+                "entities": {"executives": ["Jérôme Hénique"], "regulators": ["ARCEP"], "vendors_partners": [], "competitors": []},
+                "source_channel": "OFFICIAL",
+                "source_name": "newsroom.orange.com",
+                "original_url": f"https://newsroom.orange.com/async-test-{i}",
+            },
+            _unit_vec(i + 1),
+        )["event_id"]
+        eids.append(eid)
+    archive.rebuild_active_feed()
+
+    # 1. Fast single manual archive returns enriched watchlist + deferred_archive_months & marks monthly JSONL
+    arc_one = client.post(f"/api/events/{eids[0]}/archive", json={"confirmed": True, "remove_linked_watchlists": True})
+    assert arc_one.status_code == 200
+    adata = arc_one.json()
+    assert adata["archived_count"] == 1
+    assert adata["deferred_archive_months"] == [ym]
+    assert isinstance(adata["watchlist"], list)
+    feed_now, _ = archive.load_active_feed(include_embeddings=False)
+    assert all(e["event_id"] != eids[0] for e in feed_now["events"])
+    m_recs = {r["event_id"]: r for r in archive.read_month_events(ym)}
+    assert m_recs[eids[0]]["archived_from_feed"] is True
+
+    # 2. Fast batch manual archive
+    arc_batch = client.post("/api/events/batch-archive", json={"event_ids": [eids[1]]})
+    assert arc_batch.status_code == 200
+    bdata = arc_batch.json()
+    assert bdata["archived_count"] == 1
+    assert isinstance(bdata["watchlist"], list)
+    assert bdata["deferred_archive_months"] == [ym]
+    m_recs2 = {r["event_id"]: r for r in archive.read_month_events(ym)}
+    assert m_recs2[eids[1]]["archived_from_feed"] is True
+
+    # 3. Async secondary clustering job -> 202 + poll until completed
+    c_job_res = client.post("/api/analytics/cluster/async", json={"months": 3, "use_llm_insights": False})
+    assert c_job_res.status_code == 202
+    c_job_id = c_job_res.json()["job_id"]
+    c_final = None
+    for _ in range(60):
+        poll = client.get(f"/api/jobs/{c_job_id}")
+        assert poll.status_code == 200
+        if poll.json()["status"] in ("completed", "failed"):
+            c_final = poll.json()
+            break
+        _time.sleep(0.05)
+    assert c_final is not None and c_final["status"] == "completed", f"Cluster job did not complete: {c_final}"
+    assert c_final["result"]["total_events"] >= 2
+
+    # 4. Async source drilldown job -> 202 + poll until completed
+    dd_job_res = client.post(
+        f"/api/events/{eids[2]}/drilldown/async",
+        json={"enable_web_trace": False, "lookback_days": 90, "max_entities": 2},
+    )
+    assert dd_job_res.status_code == 202
+    dd_job_id = dd_job_res.json()["job_id"]
+    dd_final = None
+    for _ in range(60):
+        poll = client.get(f"/api/jobs/{dd_job_id}")
+        assert poll.status_code == 200
+        if poll.json()["status"] in ("completed", "failed"):
+            dd_final = poll.json()
+            break
+        _time.sleep(0.05)
+    assert dd_final is not None and dd_final["status"] == "completed", f"Drilldown job did not complete: {dd_final}"
+    assert dd_final["result"]["event_id"] == eids[2]
+
+    # 5. Async refresh validates scope immediately (400 on empty global scope) and runs scoped refresh asynchronously
+    bad_ref = client.post("/api/refresh/async", json={"scope_type": "", "bu": "ALL"})
+    assert bad_ref.status_code == 400
+    good_ref = client.post(
+        "/api/refresh/async",
+        json={"scope_type": "bu", "bu": "FRANCE", "skip_rss": True, "skip_search": True, "fast_mode": True},
+    )
+    assert good_ref.status_code == 202
+    r_job_id = good_ref.json()["job_id"]
+    r_final = None
+    for _ in range(60):
+        poll = client.get(f"/api/jobs/{r_job_id}")
+        assert poll.status_code == 200
+        if poll.json()["status"] in ("completed", "failed"):
+            r_final = poll.json()
+            break
+        _time.sleep(0.05)
+    assert r_final is not None and r_final["status"] == "completed", f"Refresh job did not complete: {r_final}"
+
+    # 6. GET /api/jobs lists recent jobs
+    jobs_list = client.get("/api/jobs?limit=10")
+    assert jobs_list.status_code == 200
+    listed_ids = {j["job_id"] for j in jobs_list.json()["items"]}
+    assert {c_job_id, dd_job_id, r_job_id}.issubset(listed_ids)
+
