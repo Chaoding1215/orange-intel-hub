@@ -9,6 +9,7 @@ import math
 import re
 import sys
 import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,7 @@ _COLLECTOR_LOCK = threading.RLock()
 OFFICIAL_DOMAINS = {
     "orange.com",
     "newsroom.orange.com",
+    "techinsights.orange.com",
     "orange-business.com",
     "orangecyberdefense.com",
     "totem-towers.com",
@@ -63,12 +65,36 @@ OFFICIAL_DOMAINS = {
     "orange.fr",
     "orange.es",
     "orange.pl",
+    "biuroprasowe.orange.pl",
     "orange.be",
     "orange.ro",
+    "orange.sk",
+    "orange.lu",
+    "orange.md",
     "orange.ma",
     "orange.eg",
     "orange.ci",
+    "orange.jo",
+    "orange.cm",
+    "orange.tn",
+    "orange.bf",
+    "orange.ml",
+    "orange.mg",
+    "telecom.mu",
     "masorange.es",
+    "saladecomunicacion.masorange.es",
+}
+
+REGULATOR_DOMAINS = {
+    "arcep.fr",
+    "anfr.fr",
+    "cnmc.es",
+    "uke.gov.pl",
+    "bipt.be",
+    "anrt.ma",
+    "ec.europa.eu",
+    "berec.europa.eu",
+    "amf-france.org",
 }
 
 VENDOR_PARTNER_DOMAINS = {
@@ -85,6 +111,11 @@ VENDOR_PARTNER_DOMAINS = {
     "eutelsat.com",
     "capgemini.com",
     "bleucloud.fr",
+    "ekinops.com",
+    "nvidia.com",
+    "qualcomm.com",
+    "fortinet.com",
+    "paloaltonetworks.com",
 }
 
 # Domains known to block plain httpx crawlers or require JS; prefer Tavily cloud raw_content when available
@@ -359,7 +390,7 @@ def infer_source_channel(url: str, source_name: str = "") -> str:
     lower_name = source_name.lower()
     if "orange" in lower_name and ("newsroom" in lower_name or "official" in lower_name or "press" in lower_name or "business" in lower_name):
         return "OFFICIAL"
-    if "arcep" in host or "europa.eu" in host or "arcep" in lower_name or "anfr" in lower_name:
+    if any(host == d or host.endswith("." + d) for d in REGULATOR_DOMAINS) or "arcep" in lower_name or "anfr" in lower_name or "cnmc" in lower_name or "uke" in lower_name:
         return "PARTNER"
     return "MAINSTREAM_MEDIA"
 
@@ -445,10 +476,23 @@ def fetch_article_text(
     )["text"]
 
 
+ORANGE_IDENTITY_REGEX = re.compile(
+    r"(?:(?<![a-z])orange|masorange|\bsonatel\b|\bsosh\b|\btotem\b|\bmax\s+it\b|"
+    r"\bbleu\s+cloud\b|\bcloud\s+souverain\s+bleu\b|\bmauritius\s+telecom\b|"
+    r"\bheydemann\b|\bmousnier[- ]lompr[eé]\b|\bh[eé]nique\b|\bspenger\b|\byasser\s+shaker\b|"
+    r"أورنج|橙色集团|奥兰治|玛斯奥兰治|毛里求斯电信|索纳特尔)",
+    flags=re.IGNORECASE,
+)
+
+
+def _has_orange_identity_signal(text: str) -> bool:
+    """Return True if text explicitly references Orange Group, its subsidiaries, or executives."""
+    return bool(ORANGE_IDENTITY_REGEX.search(text or ""))
+
+
 def _is_orange_keyword_hit(text: str, bu_keywords: list[str], executives: list[str]) -> bool:
     lowered = text.lower()
-    core_terms = ["orange", "masorange", "sonatel", "sosh", "totem", "bleu cloud", "أورنج"]
-    if any(t in lowered for t in core_terms):
+    if _has_orange_identity_signal(text):
         return True
     for kw in bu_keywords + executives:
         if kw and kw.lower() in lowered:
@@ -484,7 +528,22 @@ NOISE_TITLE_OR_URL_PATTERNS = [
     r"/knowledge/company/",
     r"/login",
     r"/signup",
+    # Directory / author / pagination / press-review digest / taxonomy index pages
+    r"/auteurs?/",
+    r"/authors?/",
+    r"/page/\d+(?:/|\?|\s|$)",
+    r"/la-revue-de-presse/",
+    r"les-titres-de-la-presse",
+    r"/(?:tag|tags|category|categories|topic|topics|dossier|dossiers)/[^/\s]+/?(?:\?|\s|$)",
+    r"/search(?:/|\?|\s|$)",
 ]
+
+# Bare section/directory landing paths (with or without query parameters, no article slug)
+_INDEX_LANDING_PATH_RE = re.compile(
+    r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/(?:newsroom|news|press|press-releases|media|actualites|actualités|"
+    r"communiques-de-presse|blog|articles|insights|investors|publications|releases)$",
+    flags=re.IGNORECASE,
+)
 
 STRATEGIC_SIGNAL_TERMS = [
     "strategy", "stratégie", "estrategia", "trust the future", "capex", "ebitda",
@@ -503,10 +562,11 @@ STRATEGIC_SIGNAL_TERMS = [
 
 
 def _is_low_value_page(url: str, title: str, blocked_domains: list[str] | None = None) -> bool:
-    """Reject consumer retail promo pages, static catalogs, stock-tip clickbait, and blocked domains."""
+    """Reject consumer retail promo pages, directory/author/digest index pages, stock-tip clickbait, and blocked domains."""
     lower_u = (url or "").lower()
     lower_t = (title or "").lower()
-    host = urlparse(lower_u).netloc
+    parsed = urlparse(lower_u)
+    host = parsed.netloc
     if host.startswith("www."):
         host = host[4:]
 
@@ -520,7 +580,12 @@ def _is_low_value_page(url: str, title: str, blocked_domains: list[str] | None =
         if re.search(pat, combined, flags=re.IGNORECASE):
             return True
 
-    parsed = urlparse(lower_u)
+    clean_path = (parsed.path or "").rstrip("/")
+    if _INDEX_LANDING_PATH_RE.match(clean_path):
+        return True
+    # Reject query-paginated shallow index pages (e.g. ?page=2, ?paged=3) lacking an article slug
+    if re.search(r"(?:^|&)(?:page|paged)=\d+", parsed.query or "") and clean_path.count("/") <= 2:
+        return True
     if parsed.path in ("", "/") and len(title or "") < 35:
         return True
     return False
@@ -540,12 +605,14 @@ def evaluate_source_quality(
     min_score = int(policy.get("min_density_score", 45))
     blocked = policy.get("blocked_domains") or []
     tier1_domains = [d.lower() for d in (policy.get("tier1_authority_domains") or [])]
+    corroborating_only_domains = [d.lower() for d in (policy.get("corroborating_only_domains") or [])]
 
     if _is_low_value_page(url, title, blocked_domains=blocked):
         return {
             "passed": False,
             "density_score": 10,
             "authority_tier": "BLOCKED",
+            "corroborating_only": False,
             "reason": "blocked_domain_or_retail_promo_pattern",
         }
 
@@ -553,6 +620,10 @@ def evaluate_source_quality(
     if host.startswith("www."):
         host = host[4:]
     lower_src = (source_name or "").lower()
+
+    is_corroborating_domain = any(
+        host == d or host.endswith("." + d) for d in corroborating_only_domains
+    )
 
     score = 22
     is_tier1 = any(host == d or host.endswith("." + d) for d in tier1_domains) or any(
@@ -571,6 +642,9 @@ def evaluate_source_quality(
     elif channel in ("VENDOR", "PARTNER"):
         score += 22
         authority_tier = "TIER1_5"
+    elif is_corroborating_domain:
+        score -= 4
+        authority_tier = "TIER3_CORROBORATING_ONLY"
     else:
         score += 10
         authority_tier = "TIER2"
@@ -608,12 +682,14 @@ def evaluate_source_quality(
         score += 8
 
     density_score = max(0, min(100, int(score)))
+    corroborating_only = bool(is_corroborating_domain and not is_watchlist_hit and density_score < 76)
     # Reject very thin non-Tier1 blurbs even if keywords match
-    if body_len < 140 and authority_tier == "TIER2" and not is_watchlist_hit:
+    if body_len < 140 and authority_tier in ("TIER2", "TIER3_CORROBORATING_ONLY") and not is_watchlist_hit:
         return {
             "passed": False,
             "density_score": min(density_score, 35),
             "authority_tier": authority_tier,
+            "corroborating_only": corroborating_only,
             "reason": "too_thin_non_authoritative_blurb",
         }
 
@@ -622,6 +698,7 @@ def evaluate_source_quality(
         "passed": passed,
         "density_score": density_score,
         "authority_tier": authority_tier,
+        "corroborating_only": corroborating_only,
         "reason": "ok" if passed else f"density_below_threshold({density_score}<{min_score})",
     }
 
@@ -681,8 +758,8 @@ class IntelCollector:
         system_instruction = (
             "You are a Chief Telecom Strategy Analyst advising Orange Group leadership (strategy cycle: Trust the Future 2026-2028).\n"
             "STRICT RULES:\n"
-            "1. Set is_relevant_to_orange=false if NOT about Orange telecom group.\n"
-            "2. Set is_high_signal_intelligence=false for consumer mobile/broadband retail promos, handset discounts, generic product/tariff landing pages, stock-tip clickbait blogs, or bare one-line fluff with no strategic/business/regulatory/technical significance.\n"
+            "1. Set is_relevant_to_orange=false if Orange Group (including Orange France, Orange España/MasOrange, Orange Business, Orange Cyberdefense, OMEA/Sonatel/Jordan/Egypt/Morocco, Orange Polska/Belgium/Romania/Slovakia, TOTEM, Bleu, Orange Money/Max it, Orange Concessions, Mauritius Telecom) is NOT a primary subject, direct partner, or directly impacted regulated operator. Competitor-only announcements (e.g., Bell Canada, Vodafone, Telefónica, Deutsche Telekom, AT&T, Verizon, BT, SFR, Bouygues) where Orange is absent or only mentioned in passing/sidebar links MUST set is_relevant_to_orange=false.\n"
+            "2. Set is_high_signal_intelligence=false for consumer mobile/broadband retail promos, handset discounts, generic product/tariff landing pages, stock-tip clickbait blogs, newsroom/author directory listing pages, daily multi-headline press roundups, or bare one-line fluff with no strategic/business/regulatory/technical significance.\n"
             "3. Terminology normalization MUST replace: MasOrange/MASORANGE -> Orange España; OBS/Orange Business Services -> Orange Business; Orange MEA -> OMEA.\n"
             "4. `title` MUST be in fluent Simplified Chinese (简体中文).\n"
             "5. `summary_points` MUST contain 3 high-density Simplified Chinese bullet points: [1] 核心事实与量化数据; [2] 背后动因与关键参与方; [3] 执行节奏或边界条件.\n"
@@ -987,11 +1064,12 @@ class IntelCollector:
 
         return {"translated_count": translated_total}
 
-    def audit_and_enrich_archive(self, *, months: int = 3, batch_size: int = 6) -> dict[str, Any]:
+    def audit_and_enrich_archive(self, *, months: int = 3, batch_size: int = 6, force: bool = False) -> dict[str, Any]:
         """Filter out low-density/promo/clickbait entries and enrich surviving events with strategic significance & future impact."""
         pruned_ids: list[str] = []
         pruned_reasons: list[dict[str, str]] = []
         enriched_count = 0
+        min_density = int((self.quality_policy or {}).get("min_density_score", 45))
         target_months = self.archive.list_archive_months()[: max(1, int(months))]
 
         for ym in target_months:
@@ -999,12 +1077,23 @@ class IntelCollector:
             if not records:
                 continue
 
-            # Phase A: Deterministic source-quality & noise gate
+            # Phase A: Deterministic source-quality & noise gate (skip already verified+enriched events to avoid redundant Drive snapshot reads)
             kept: list[dict[str, Any]] = []
             month_pruned_ids: set[str] = set()
+            month_modified = False
             for ev in records:
                 if ev.get("source_channel") == "PRIVATE_LOCAL":
                     ev.setdefault("info_density_score", 80)
+                    kept.append(ev)
+                    continue
+
+                if (
+                    not force
+                    and ev.get("verification_status") == "VERIFIED"
+                    and (ev.get("strategic_significance") or "").strip()
+                    and (ev.get("future_impact") or "").strip()
+                    and int(ev.get("info_density_score") or 0) >= min_density
+                ):
                     kept.append(ev)
                     continue
 
@@ -1166,9 +1255,19 @@ class IntelCollector:
         sim_threshold: float = 0.76,
         max_sources_per_card: int = 4,
         force: bool = False,
+        consolidate: bool = True,
+        max_resynthesize_per_run: int = 6,
+        target_event_ids: set[str] | None = None,
     ) -> dict[str, Any]:
-        """Build M:N Card<->Source cross-citations and run event-level multi-source synthesis across linked sources."""
+        """Consolidate same-event duplicate cards, build M:N Card<->Source cross-citations, and run multi-source synthesis."""
         import numpy as np
+
+        # Phase 0: Consolidate duplicate cards covering the exact same event before cross-citing related cards
+        consolidation = (
+            self.archive.consolidate_duplicate_events(months=months)
+            if consolidate
+            else {"merged_cards_count": 0, "clusters_consolidated": 0, "merges": []}
+        )
 
         target_months = self.archive.list_archive_months()[: max(1, int(months))]
         month_records: dict[str, list[dict[str, Any]]] = {}
@@ -1246,13 +1345,21 @@ class IntelCollector:
                     links_added += 1
                     modified_months.add(ym_i)
 
-        # Phase 2: Event-level Multi-Source Re-Synthesis (4-thread concurrent LLM calls, incremental atomic disk write)
+        # Phase 2: Event-level Multi-Source Re-Synthesis (bounded per run to avoid Drive API quota spikes)
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
         resynthesized_count = 0
+        syn_cap = max(0, int(max_resynthesize_per_run))
+        allowed_ids = {str(eid) for eid in target_event_ids if eid} if target_event_ids is not None else None
         pending_tasks: list[tuple[str, int, dict[str, Any], str]] = []
         for ym, recs in month_records.items():
+            if len(pending_tasks) >= syn_cap:
+                break
             for idx, ev in enumerate(recs):
+                if len(pending_tasks) >= syn_cap:
+                    break
+                if allowed_ids is not None and str(ev.get("event_id") or "") not in allowed_ids:
+                    continue
                 sources = ev.get("sources") or []
                 if len(sources) < 2:
                     continue
@@ -1348,8 +1455,6 @@ class IntelCollector:
                     month_records[ym][idx] = ev
                     resynthesized_count += 1
                     modified_months.add(ym)
-                    # Incremental flush so completed deep cards are never lost
-                    self.archive.write_month_events(ym, month_records[ym])
 
         for ym in modified_months:
             self.archive.write_month_events(ym, month_records[ym])
@@ -1357,6 +1462,8 @@ class IntelCollector:
         active_payload = self.archive.rebuild_active_feed()
         registry = self.archive.load_sources_registry()
         return {
+            "consolidated_cards_count": consolidation.get("merged_cards_count", 0),
+            "consolidated_clusters_count": consolidation.get("clusters_consolidated", 0),
             "cross_links_added": links_added,
             "resynthesized_events": resynthesized_count,
             "total_active_30d": active_payload["total"],
@@ -1364,6 +1471,134 @@ class IntelCollector:
             "multi_cited_sources_count": registry.get("multi_cited_sources_count", 0),
             "pdf_sources_count": registry.get("pdf_sources_count", 0),
         }
+
+    def _resolve_authority_domains(
+        self,
+        bu_code: str,
+        sub_unit_cfg: dict[str, Any] | None = None,
+    ) -> list[str]:
+        """Return targeted Tier-1 official/regulatory/trade domains for Tavily's Authority Whitelist lane."""
+        by_bu = self.quality_policy.get("tier1_domains_by_bu") or {}
+        base = list(by_bu.get((bu_code or "").upper()) or self.quality_policy.get("tier1_authority_domains") or [])
+        extra: list[str] = []
+        if sub_unit_cfg:
+            su_code = str(sub_unit_cfg.get("code") or "").upper()
+            su_domain_hints: dict[str, list[str]] = {
+                "ORANGE_POLSKA": ["biuroprasowe.orange.pl", "telko.in", "telepolis.pl", "uke.gov.pl"],
+                "ORANGE_ESPANA": ["saladecomunicacion.masorange.es", "masorange.es", "cincodias.elpais.com", "expansion.com", "eleconomista.es", "cnmc.es"],
+                "ORANGE_BELGIUM": ["orange.be", "bipt.be"],
+                "ORANGE_ROMANIA": ["orange.ro"],
+                "ORANGE_SLOVAKIA": ["orange.sk"],
+                "ORANGE_LUXEMBOURG": ["orange.lu"],
+                "ORANGE_MOLDOVA": ["orange.md"],
+                "ORANGE_SENEGAL": ["sonatel.sn", "agenceecofin.com"],
+                "ORANGE_MOROCCO": ["orange.ma", "anrt.ma", "agenceecofin.com"],
+                "ORANGE_EGYPT": ["orange.eg", "zawya.com"],
+                "ORANGE_JORDAN": ["orange.jo", "zawya.com"],
+                "MAURITIUS_TELECOM": ["telecom.mu"],
+                "ORANGE_CYBERDEFENSE": ["orangecyberdefense.com", "orange-business.com"],
+                "ORANGE_INNOVATION": ["techinsights.orange.com", "newsroom.orange.com"],
+                "ORANGE_WHOLESALE": ["newsroom.orange.com", "subtelforum.com", "capacitymedia.com"],
+                "TOTEM": ["totem-towers.com", "newsroom.orange.com"],
+                "ORANGE_CONCESSIONS": ["newsroom.orange.com", "arcep.fr", "lesechos.fr"],
+            }
+            extra.extend(su_domain_hints.get(su_code, []))
+        merged = list(dict.fromkeys(str(d).strip().lower() for d in (extra + base) if str(d).strip()))
+        return merged[:25]
+
+    def _resolve_vendor_domains(self) -> list[str]:
+        """Return strategic vendor/partner newsroom domains for Tavily's Vendor/Partner lane."""
+        cfg = self.quality_policy.get("vendor_partner_domains") or list(VENDOR_PARTNER_DOMAINS)
+        return list(dict.fromkeys(str(d).strip().lower() for d in cfg if str(d).strip()))[:20]
+
+    def _rerank_candidates(
+        self,
+        candidates: list[SearchResult],
+        *,
+        focus_terms: list[str] | None = None,
+        authority_domains: list[str] | None = None,
+    ) -> list[SearchResult]:
+        """Zero-LLM pre-fetch reranker prioritizing authority tier, focus relevance, freshness, and content depth."""
+        if len(candidates) <= 1:
+            return list(candidates)
+
+        tier1_set = {
+            str(d).strip().lower()
+            for d in ((self.quality_policy.get("tier1_authority_domains") or []) + (authority_domains or []))
+            if str(d).strip()
+        }
+        corrob_only_set = {
+            str(d).strip().lower()
+            for d in (self.quality_policy.get("corroborating_only_domains") or [])
+            if str(d).strip()
+        }
+        cleaned_focus = [
+            tok.lower()
+            for raw in (focus_terms or [])
+            for tok in re.split(r"[\s,，;；/|+]+", str(raw or "").strip())
+            if len(tok) >= 2 and tok.lower() not in {"orange", "the", "and", "for", "with", "from"}
+        ]
+        cleaned_focus = list(dict.fromkeys(cleaned_focus))[:12]
+        today_d = today_utc()
+
+        def _score(sr: SearchResult) -> tuple[float, int]:
+            url_l = (sr.url or "").lower()
+            host = urlparse(url_l).netloc
+            if host.startswith("www."):
+                host = host[4:]
+
+            channel = infer_source_channel(sr.url, sr.source_name)
+            is_tier1 = any(host == d or host.endswith("." + d) for d in tier1_set)
+            is_corrob = any(host == d or host.endswith("." + d) for d in corrob_only_set)
+
+            pts = 0.0
+            if channel == "OFFICIAL":
+                pts += 40.0
+            elif channel == "PARTNER":
+                pts += 34.0
+            elif channel == "VENDOR":
+                pts += 30.0
+            elif is_tier1:
+                pts += 26.0
+            elif is_corrob:
+                pts -= 18.0
+            else:
+                pts += 8.0
+
+            if sr.provider == "tavily_authority":
+                pts += 6.0
+            if is_pdf_url(url_l):
+                pts += 10.0
+            if "news.google.com" in host:
+                pts -= 4.0
+
+            title_l = (sr.title or "").lower()
+            snip_l = (sr.snippet or "").lower()
+            if cleaned_focus:
+                t_hits = sum(1 for t in cleaned_focus if t in title_l)
+                s_hits = sum(1 for t in cleaned_focus if t in snip_l and t not in title_l)
+                pts += min(24.0, t_hits * 8.0) + min(9.0, s_hits * 3.0)
+
+            if sr.published_at:
+                try:
+                    age_days = max(0, (today_d - parse_iso_date(sr.published_at)).days)
+                    if age_days <= 3:
+                        pts += 10.0
+                    elif age_days <= 7:
+                        pts += 7.0
+                    elif age_days <= 30:
+                        pts += 4.0
+                except Exception:
+                    pass
+
+            if len(sr.raw_content or "") >= 600:
+                pts += 6.0
+            elif len(sr.snippet or "") >= 160:
+                pts += 3.0
+
+            return (pts, len(sr.raw_content or ""))
+
+        return sorted(candidates, key=_score, reverse=True)
 
     def _process_candidate(
         self,
@@ -1410,6 +1645,16 @@ class IntelCollector:
             dedup_seen_hashes.add(u_hash)
             return None
 
+        # Pre-LLM Orange primary-subject gate: prevent vendor/media competitor-only news
+        # (e.g., Bell Canada x Nokia AI-RAN) from slipping through via sidebar links or broad vendor queries.
+        channel = infer_source_channel(url, source_name)
+        if not watchlist_item and channel not in ("OFFICIAL", "PARTNER"):
+            lead_window = 1500 if channel == "VENDOR" else 2500
+            if not _has_orange_identity_signal(f"{title}\n{snippet}\n{full_text[:lead_window]}"):
+                logger.info("Filtered non-Orange %s candidate pre-LLM: %s (%s)", channel, title[:80], url)
+                dedup_seen_hashes.add(u_hash)
+                return None
+
         structured = self._extract_structured_event(
             raw_title=title,
             raw_text=full_text,
@@ -1423,6 +1668,19 @@ class IntelCollector:
         if not structured:
             dedup_seen_hashes.add(u_hash)
             return None
+
+        # Post-LLM primary-subject verification: ensure extracted title/summary/quote actually involves Orange
+        if not watchlist_item and channel not in ("OFFICIAL", "PARTNER"):
+            extracted_core = (
+                f"{structured.get('title', '')}\n"
+                f"{structured.get('title_original', '')}\n"
+                f"{structured.get('summary', '')}\n"
+                f"{structured.get('evidence_quote', '')}"
+            )
+            if not _has_orange_identity_signal(extracted_core):
+                logger.info("Filtered non-Orange primary subject post-LLM (%s): %s", channel, structured.get("title", "")[:80])
+                dedup_seen_hashes.add(u_hash)
+                return None
 
         structured["info_density_score"] = quality["density_score"]
         structured["content_type"] = doc["content_type"]
@@ -1439,8 +1697,17 @@ class IntelCollector:
         embed_input = f"{structured['title']}\n{structured['summary']}\n{structured.get('strategic_significance', '')}\n{structured['evidence_quote']}"
         embedding = self.llm.embed_text(embed_input)
 
-        res = self.archive.ingest_event(structured, embedding, raw_content=full_text)
+        res = self.archive.ingest_event(
+            structured,
+            embedding,
+            raw_content=full_text,
+            corroborating_only=bool(quality.get("corroborating_only")),
+        )
         dedup_seen_hashes.add(u_hash)
+        if res.get("action") == "skipped_corroborating_only":
+            self.archive.delete_stored_file(snap_path)
+            logger.info("Skipped standalone card for corroborating-only source (%s): %s", source_name, url)
+            return None
         return res
 
     def _fetch_rss_candidates(
@@ -1611,6 +1878,7 @@ class IntelCollector:
         skip_rss: bool = False,
         skip_search: bool = False,
         reference_date: date | None = None,
+        max_runtime_seconds: float | None = None,
     ) -> dict[str, Any]:
         """Execute full daily / incremental intelligence collection under single-thread + cross-client write lock."""
         with _COLLECTOR_LOCK:
@@ -1628,6 +1896,7 @@ class IntelCollector:
                     skip_rss=skip_rss,
                     skip_search=skip_search,
                     reference_date=reference_date,
+                    max_runtime_seconds=max_runtime_seconds,
                 )
 
     def _run_daily_locked(
@@ -1641,11 +1910,27 @@ class IntelCollector:
         skip_rss: bool = False,
         skip_search: bool = False,
         reference_date: date | None = None,
+        max_runtime_seconds: float | None = None,
     ) -> dict[str, Any]:
         with _COLLECTOR_LOCK:
+            run_started_mono = time.monotonic()
+            budget_sec = float(max_runtime_seconds) if (max_runtime_seconds is not None and max_runtime_seconds > 0) else None
+            budget_exhausted = False
+
+            def _remaining_budget() -> float:
+                if budget_sec is None:
+                    return float("inf")
+                return budget_sec - (time.monotonic() - run_started_mono)
+
+            candidate_reserve = min(45.0, budget_sec * 0.25) if budget_sec is not None else 0.0
+            followup_reserve = min(75.0, budget_sec * 0.35) if budget_sec is not None else 0.0
+            tail_enrich_reserve = min(55.0, budget_sec * 0.30) if budget_sec is not None else 0.0
+
             ref_date = reference_date or today_utc()
             now_dt = utc_now()
             state = self.archive.load_state()
+            if hasattr(self.llm, "sync_serpapi_usage"):
+                self.llm.sync_serpapi_usage(state.get("serpapi_usage"))
             window_hours = compute_lookback_hours(state, now=now_dt, max_hours=72)
             lookback_days = max(1, math.ceil(window_hours / 24.0))
             cutoff_dt = now_dt - timedelta(hours=window_hours)
@@ -1671,6 +1956,9 @@ class IntelCollector:
             checked_watchlist_ids: set[str] = set()
 
             for wl in watchlist:
+                if _remaining_budget() <= candidate_reserve:
+                    budget_exhausted = True
+                    break
                 if str(wl.get("status", "")).upper() == "ARCHIVED":
                     continue
                 if target_bu != "ALL" and wl.get("primary_bu") != target_bu:
@@ -1696,6 +1984,9 @@ class IntelCollector:
                         include_raw_content=True,
                     )
                     for sr in results:
+                        if _remaining_budget() <= candidate_reserve:
+                            budget_exhausted = True
+                            break
                         try:
                             res = self._process_candidate(
                                 title=sr.title,
@@ -1728,6 +2019,8 @@ class IntelCollector:
                     msg = f"Watchlist {wid} search failed: {exc}"
                     logger.warning(msg)
                     errors.append(msg)
+                if budget_exhausted:
+                    break
 
             # Update Watchlist state machine atomically (NEVER auto-archive)
             updated_watchlist, watchlist_hits, expired_ids = update_watchlist_after_check(
@@ -1740,13 +2033,18 @@ class IntelCollector:
             save_watchlist(self.settings, updated_watchlist)
 
             # ---------------------------------------------------------------
-            # STEP 2: 5-BU Multilingual Atomic Search (Tavily+Brave) + RSS Fusion
+            # STEP 2: 5-BU Three-Lane Search (Authority Whitelist + Vendor + Open-Web) & RSS Fusion
             # ---------------------------------------------------------------
+            vendor_domains = self._resolve_vendor_domains()
             for bu_code in selected_bus:
+                if budget_exhausted or _remaining_budget() <= candidate_reserve:
+                    budget_exhausted = True
+                    break
                 bu_cfg = self.taxonomy["business_units"][bu_code]
+                bu_auth_domains = self._resolve_authority_domains(bu_code)
                 candidates: list[SearchResult] = []
 
-                # 2a. Atomic localized search queries via Tavily+Brave ensemble (highest signal + raw_content)
+                # 2a. Three-Lane Search: Lane A (Authority Whitelist), Lane B (Vendor/Partner), Lane C (Open-Web Ensemble)
                 if not skip_search:
                     atomic_queries = bu_cfg.get("search_queries") or []
                     if not atomic_queries:
@@ -1754,7 +2052,59 @@ class IntelCollector:
                         langs = bu_cfg.get("languages") or ["en"]
                         atomic_queries = [{"q": f"{kw} Orange", "lang": langs[0]} for kw in kws[:2]]
 
-                    for q_item in atomic_queries:
+                    # Lane A: Authority Whitelist (Official Newsrooms + Regulators + Tier-1 Telecom/Finance Trade)
+                    if atomic_queries and bu_auth_domains:
+                        first_q = atomic_queries[0]
+                        fq_str = first_q["q"] if isinstance(first_q, dict) else str(first_q)
+                        fq_lang = first_q.get("lang", "en") if isinstance(first_q, dict) else "en"
+                        try:
+                            candidates.extend(
+                                self.llm.web_search(
+                                    fq_str,
+                                    max_results=max(4, max_search_per_query),
+                                    days=max(7, lookback_days),
+                                    language=fq_lang,
+                                    ensemble=False,
+                                    include_raw_content=True,
+                                    include_domains=bu_auth_domains,
+                                )
+                            )
+                        except Exception as exc:
+                            logger.warning("BU %s authority-lane search failed: %s", bu_code, exc)
+
+                    # Lane B: Vendor / Partner Joint Releases (Ericsson, Nokia, Mistral, AWS, Telesat, etc.)
+                    if vendor_domains and bu_code in ("GROUP", "OB", "EUROPE", "FRANCE"):
+                        vendor_q = (
+                            '"Orange Business" OR "Orange Cyberdefense" cloud OR AI OR security OR network'
+                            if bu_code == "OB"
+                            else (
+                                '"Orange" France OR Europe 5G OR AI OR fiber OR satellite OR cloud'
+                                if bu_code in ("FRANCE", "EUROPE")
+                                else '"Orange" 5G OR AI-RAN OR satellite OR subsea OR quantum OR cloud'
+                            )
+                        )
+                        try:
+                            candidates.extend(
+                                self.llm.web_search(
+                                    vendor_q,
+                                    max_results=3,
+                                    days=max(14, lookback_days),
+                                    language="en",
+                                    ensemble=False,
+                                    include_raw_content=True,
+                                    include_domains=vendor_domains,
+                                )
+                            )
+                        except Exception as exc:
+                            logger.warning("BU %s vendor-lane search failed: %s", bu_code, exc)
+
+                    # Lane C: Open-Web Multilingual Ensemble (Tavily + Brave + surgical 1/BU/day SerpApi Google News)
+                    serpapi_q_idx = (
+                        (ref_date.day % len(atomic_queries))
+                        if (bu_code in ("EUROPE", "OMEA") and atomic_queries)
+                        else 0
+                    )
+                    for q_idx, q_item in enumerate(atomic_queries):
                         q_str = q_item["q"] if isinstance(q_item, dict) else str(q_item)
                         lang = q_item.get("lang", "en") if isinstance(q_item, dict) else "en"
                         try:
@@ -1765,6 +2115,7 @@ class IntelCollector:
                                 language=lang,
                                 ensemble=True,
                                 include_raw_content=True,
+                                use_serpapi=(q_idx == serpapi_q_idx),
                             )
                             candidates.extend(sr_list)
                         except Exception as exc:
@@ -1776,7 +2127,7 @@ class IntelCollector:
                 if not skip_rss:
                     candidates.extend(self._fetch_rss_candidates(bu_code, bu_cfg, cutoff_dt, max_per_feed=3))
 
-                # Pre-deduplicate candidates for this BU and prioritize rich/official sources
+                # Pre-deduplicate candidates for this BU and rerank by authority, relevance, freshness & depth
                 bu_unique: list[SearchResult] = []
                 bu_local_hashes: set[str] = set()
                 for sr in candidates:
@@ -1788,18 +2139,23 @@ class IntelCollector:
                     bu_local_hashes.add(uh)
                     bu_unique.append(sr)
 
-                # Prioritize: Tavily/Brave with raw_content or official domains before Google News redirect links
-                def _cand_priority(sr: SearchResult) -> tuple[int, int, int]:
-                    is_official = 1 if infer_source_channel(sr.url, sr.source_name) == "OFFICIAL" else 0
-                    has_raw = 1 if len(sr.raw_content) >= 200 else 0
-                    not_gnews = 0 if "news.google.com" in sr.url else 1
-                    return (is_official, has_raw, not_gnews)
-
-                bu_unique.sort(key=_cand_priority, reverse=True)
+                bu_unique = self._rerank_candidates(
+                    bu_unique,
+                    focus_terms=list(bu_cfg.get("keywords") or []),
+                    authority_domains=bu_auth_domains,
+                )
 
                 processed_bu = 0
                 for sr in bu_unique:
                     if processed_bu >= max_candidates_per_bu:
+                        break
+                    if _remaining_budget() <= candidate_reserve:
+                        budget_exhausted = True
+                        logger.info(
+                            "Runtime budget guardrail reached during BU %s candidate loop (%.1fs remaining); finalizing cleanly.",
+                            bu_code,
+                            _remaining_budget(),
+                        )
                         break
                     try:
                         res = self._process_candidate(
@@ -1827,36 +2183,58 @@ class IntelCollector:
                         msg = f"BU {bu_code} candidate error ({sr.url}): {exc}"
                         logger.warning(msg)
                         errors.append(msg)
+                if budget_exhausted:
+                    break
 
             # ---------------------------------------------------------------
             # STEP 2.5: Round-2 Agentic Follow-up Fan-out for High-Priority Leads
             # ---------------------------------------------------------------
             followup_hits = 0
             if enable_followup and not skip_search:
-                high_priority_seeds = sorted(
-                    [e for e in inserted_events if int(e.get("importance", 0)) >= 4 or e.get("watchlist_id")],
-                    key=lambda e: (int(e.get("importance", 0)), bool(e.get("watchlist_id"))),
-                    reverse=True,
-                )
-                if high_priority_seeds:
-                    followup_hits = self._run_followup_fanout(
-                        high_priority_seeds,
-                        lookback_days=max(7, lookback_days),
-                        dimensions=dimensions,
-                        dedup_seen_hashes=seen_hashes,
-                        inserted_events=inserted_events,
-                        merged_events=merged_events,
-                        bu_breakdown=bu_breakdown,
-                        errors=errors,
+                if _remaining_budget() <= followup_reserve:
+                    budget_exhausted = True
+                    logger.info(
+                        "Skipping Round-2 follow-up fan-out due to runtime budget guardrail (%.1fs remaining).",
+                        _remaining_budget(),
                     )
+                else:
+                    high_priority_seeds = sorted(
+                        [e for e in inserted_events if int(e.get("importance", 0)) >= 4 or e.get("watchlist_id")],
+                        key=lambda e: (int(e.get("importance", 0)), bool(e.get("watchlist_id"))),
+                        reverse=True,
+                    )
+                    if high_priority_seeds:
+                        followup_hits = self._run_followup_fanout(
+                            high_priority_seeds,
+                            lookback_days=max(7, lookback_days),
+                            dimensions=dimensions,
+                            dedup_seen_hashes=seen_hashes,
+                            inserted_events=inserted_events,
+                            merged_events=merged_events,
+                            bu_breakdown=bu_breakdown,
+                            errors=errors,
+                        )
 
             # ---------------------------------------------------------------
             # STEP 3: Batch Chinese localization + strategic enrichment + M:N multi-source synthesis
             # ---------------------------------------------------------------
-            self.localize_archive_to_chinese(months=2, batch_size=8)
+            if _remaining_budget() > tail_enrich_reserve:
+                self.localize_archive_to_chinese(months=2, batch_size=8)
+            else:
+                budget_exhausted = True
             if self.llm.has_gemini_key:
-                self.audit_and_enrich_archive(months=2, batch_size=6)
-                self.cross_link_and_resynthesize(months=2)
+                if _remaining_budget() > tail_enrich_reserve:
+                    self.audit_and_enrich_archive(months=2, batch_size=6)
+                else:
+                    budget_exhausted = True
+                if _remaining_budget() > tail_enrich_reserve:
+                    self.cross_link_and_resynthesize(months=2)
+                else:
+                    budget_exhausted = True
+                    logger.info(
+                        "Skipping heavy tail resynthesis due to runtime budget guardrail (%.1fs remaining).",
+                        _remaining_budget(),
+                    )
             active_payload = self.archive.rebuild_active_feed(reference_date=ref_date)
 
             # STEP 3.5: Time-based 7-day auto-archive sweep (protects Watchlist items with '保持关注')
@@ -1867,10 +2245,41 @@ class IntelCollector:
             if auto_arc.get("archived_events_count", 0) > 0 or auto_arc.get("archived_watchlists_count", 0) > 0:
                 active_payload, _ = self.archive.load_active_feed()
 
+            elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
+            now_iso = utc_now_iso()
+            serpapi_usage = (
+                self.llm.get_serpapi_usage()
+                if hasattr(self.llm, "get_serpapi_usage")
+                else state.get("serpapi_usage")
+            )
+            run_touched_ids = list(
+                dict.fromkeys(
+                    str(ev["event_id"])
+                    for ev in (inserted_events + merged_events)
+                    if ev.get("event_id")
+                )
+            )
+            prev_daily_date = str(state.get("last_daily_run_at") or "")[:10]
+            prev_daily_ids = [str(eid) for eid in (state.get("last_daily_refreshed_event_ids") or []) if eid]
+            if target_bu == "ALL":
+                daily_refreshed_ids = (
+                    run_touched_ids
+                    if (run_touched_ids or prev_daily_date != now_iso[:10])
+                    else prev_daily_ids
+                )
+            else:
+                daily_refreshed_ids = (
+                    list(dict.fromkeys(run_touched_ids + prev_daily_ids))
+                    if prev_daily_date == now_iso[:10]
+                    else run_touched_ids
+                )
             new_state = {
-                "last_run_at": utc_now_iso(),
+                "last_run_at": now_iso,
                 "last_mode": "daily",
                 "last_bu_filter": target_bu,
+                "last_daily_run_at": now_iso,
+                "last_daily_refreshed_event_ids": daily_refreshed_ids[:50],
+                "last_refreshed_event_ids": run_touched_ids[:50],
                 "last_search_provider": getattr(self.llm, "search_provider_name", "unknown"),
                 "last_window_hours": window_hours,
                 "last_new_events_count": len(inserted_events),
@@ -1879,12 +2288,15 @@ class IntelCollector:
                 "last_bu_breakdown": bu_breakdown,
                 "last_watchlist_hits": watchlist_hits,
                 "last_expired_watchlist_ids": expired_ids,
-                "last_auto_archive_at": utc_now_iso(),
+                "last_auto_archive_at": now_iso,
                 "last_auto_archived_events_count": auto_arc.get("archived_events_count", 0),
                 "last_auto_archived_watchlists_count": auto_arc.get("archived_watchlists_count", 0),
                 "total_active_30d": active_payload["total"],
                 "active_14d_count": active_payload["active_count"],
                 "cooling_30d_count": active_payload["cooling_count"],
+                "last_elapsed_seconds": elapsed_seconds,
+                "last_budget_exhausted": budget_exhausted,
+                "serpapi_usage": serpapi_usage,
                 "last_errors": errors[:20],
             }
             self.archive.save_state(new_state)
@@ -1901,6 +2313,10 @@ class IntelCollector:
                 "expired_watchlist_ids": expired_ids,
                 "auto_archive": auto_arc,
                 "total_active_30d": active_payload["total"],
+                "elapsed_seconds": elapsed_seconds,
+                "budget_exhausted": budget_exhausted,
+                "serpapi_usage": serpapi_usage,
+                "daily_refreshed_event_ids": daily_refreshed_ids[:50],
                 "errors": errors,
                 "state": new_state,
             }
@@ -1909,21 +2325,99 @@ class IntelCollector:
     # Scoped Refresh Pre-Flight Estimator & Targeted Fast Execution
     # -----------------------------------------------------------------------
 
+    def _resolve_sub_unit(self, bu_code: str, sub_unit_code: str | None) -> tuple[str, dict[str, Any] | None]:
+        """Resolve a sub_unit code against orange_taxonomy.json, inferring parent BU if needed."""
+        code = str(sub_unit_code or "").strip().upper()
+        if not code:
+            return bu_code, None
+        bus = self.taxonomy.get("business_units") or {}
+        if bu_code in bus:
+            for su in bus[bu_code].get("sub_units") or []:
+                if str(su.get("code") or "").strip().upper() == code:
+                    return bu_code, su
+        for b_key, b_cfg in bus.items():
+            for su in b_cfg.get("sub_units") or []:
+                if str(su.get("code") or "").strip().upper() == code:
+                    return b_key, su
+        return bu_code, None
+
+    def _build_extra_focus_queries(
+        self,
+        extra_focus: str,
+        *,
+        anchor: str,
+        lang: str,
+        site_prefix: str = "",
+        expand_with_llm: bool = False,
+    ) -> list[dict[str, str]]:
+        """Build 1-2 targeted search queries incorporating the user's supplementary focus input."""
+        focus = re.sub(r"\s+", " ", str(extra_focus or "").strip())
+        if not focus:
+            return []
+        out: list[dict[str, str]] = []
+        if expand_with_llm and self.llm.has_gemini_key:
+            lang_hint = (
+                f"Generate 2 concise web news search queries: 1 in English ('en') and 1 in the local market language ('{lang}')."
+                if lang and lang != "en"
+                else "Generate 1 to 2 concise English ('en') web news search queries."
+            )
+            try:
+                raw = self.llm.generate_json(
+                    (
+                        f"Target Orange entity/scope: {anchor}\n"
+                        f"User supplementary focus: {focus}\n"
+                        f"{lang_hint} Faithfully translate any Chinese or non-local terms in the user's focus into precise telecom/industry keywords "
+                        "(e.g. '5G SA首发' -> '5G SA standalone launch'), strictly stay on the user's focus topic without adding unrelated generic topics, "
+                        'and include the exact target Orange entity name. Return JSON: {"queries": [{"q": "...", "lang": "en"}]}'
+                    ),
+                    temperature=0.1,
+                )
+                for item in (raw.get("queries") or [])[:2]:
+                    q_txt = re.sub(r"\s+", " ", str(item.get("q") or "").strip())
+                    if q_txt:
+                        out.append({"q": f"{site_prefix}{q_txt}".strip(), "lang": str(item.get("lang") or lang)})
+            except Exception as exc:
+                logger.debug("LLM focus expansion skipped, using deterministic query fusion: %s", exc)
+
+        if not out:
+            base_q = focus if "orange" in focus.lower() or anchor.lower() in focus.lower() else f'"{anchor}" {focus}'
+            out.append({"q": f"{site_prefix}{base_q}".strip(), "lang": lang})
+        return out
+
     def _build_scoped_subset_queries(
         self,
         *,
         bu: str = "ALL",
+        sub_unit: str | None = None,
         keyword: str | None = None,
+        custom_keywords: list[str] | None = None,
+        extra_focus: str | None = None,
+        include_default_queries: bool = False,
         dimensions: list[str] | None = None,
         source_name: str | None = None,
         event_ids: list[str] | None = None,
         active_events: list[dict[str, Any]] | None = None,
+        expand_focus_with_llm: bool = False,
     ) -> list[dict[str, str]]:
-        """Derive concise atomic queries for a filtered/selected subset of sources & events."""
+        """Derive concise atomic queries for a BU sub-unit or filtered/selected subset of sources & events."""
         queries: list[dict[str, str]] = []
         seen_q: set[str] = set()
-        bu_code = (bu or "ALL").upper()
+        bu_code, su_cfg = self._resolve_sub_unit((bu or "ALL").upper(), sub_unit)
         bu_lang = "fr" if bu_code == "FRANCE" else ("es" if bu_code == "EUROPE" else "en")
+        if su_cfg and (su_cfg.get("search_queries") or []):
+            first_sq = su_cfg["search_queries"][0]
+            if isinstance(first_sq, dict) and first_sq.get("lang"):
+                bu_lang = str(first_sq["lang"])
+
+        anchor = (
+            str(su_cfg.get("short_label") or su_cfg.get("code") or "Orange")
+            if su_cfg
+            else (
+                "Orange Group"
+                if bu_code in ("ALL", "GROUP")
+                else ("Orange Business" if bu_code == "OB" else f"Orange {bu_code}")
+            )
+        )
 
         def _add_q(q_str: str, lang: str = "en") -> None:
             cleaned = re.sub(r"\s+", " ", str(q_str or "").strip())
@@ -1942,23 +2436,69 @@ class IntelCollector:
             elif sn:
                 site_prefix = f'"{sn}" '
 
+        cleaned_custom_kws = [str(k).strip() for k in (custom_keywords or []) if str(k).strip()]
+        cleaned_extra_focus = re.sub(r"\s+", " ", str(extra_focus or "").strip())
+        has_extra_focus = bool(cleaned_extra_focus)
+        focus_only_mode = bool(has_extra_focus and not include_default_queries and not cleaned_custom_kws)
+
+        # 1. Supplementary natural-language / topic focus takes highest priority (Focus-First)
+        if has_extra_focus:
+            for fq in self._build_extra_focus_queries(
+                cleaned_extra_focus,
+                anchor=anchor,
+                lang=bu_lang,
+                site_prefix=site_prefix,
+                expand_with_llm=expand_focus_with_llm,
+            ):
+                _add_q(fq["q"], fq["lang"])
+
+        # 2. User-reviewed custom keywords (when explicitly modified in review modal)
+        if cleaned_custom_kws:
+            for ck in cleaned_custom_kws[:4]:
+                low_ck = ck.lower()
+                if "orange" in low_ck or "totem" in low_ck or "sonatel" in low_ck or "masorange" in low_ck or "mauritius telecom" in low_ck:
+                    q_body = ck
+                else:
+                    q_body = f'"{anchor}" {ck}'
+                _add_q(f"{site_prefix}{q_body}", bu_lang)
+
+        # 3. Sub-unit / BU default broad queries: suppressed in focus-only mode unless user opts in
+        if su_cfg and not cleaned_custom_kws and (not has_extra_focus or include_default_queries):
+            for item in (su_cfg.get("search_queries") or [])[:2]:
+                q_s = item["q"] if isinstance(item, dict) else str(item)
+                q_l = item.get("lang", bu_lang) if isinstance(item, dict) else bu_lang
+                _add_q(f"{site_prefix}{q_s}", q_l)
+        elif (
+            not su_cfg
+            and bu_code != "ALL"
+            and bu_code in (self.taxonomy.get("business_units") or {})
+            and has_extra_focus
+            and include_default_queries
+            and not cleaned_custom_kws
+        ):
+            for item in (self.taxonomy["business_units"][bu_code].get("search_queries") or [])[:2]:
+                q_s = item["q"] if isinstance(item, dict) else str(item)
+                q_l = item.get("lang", bu_lang) if isinstance(item, dict) else bu_lang
+                _add_q(f"{site_prefix}{q_s}", q_l)
+
         if keyword and str(keyword).strip():
             kw_clean = str(keyword).strip()
-            base = kw_clean if "orange" in kw_clean.lower() else f"Orange {kw_clean}"
+            base = kw_clean if "orange" in kw_clean.lower() else f'"{anchor}" {kw_clean}'
             _add_q(f"{site_prefix}{base}", bu_lang)
 
-        # Selected dimensions -> use top dimension keywords
+        # Selected dimensions -> use top dimension keywords (skip when focus-only mode to keep laser focus)
         dim_list = [str(d).strip() for d in (dimensions or []) if str(d).strip()]
-        if dim_list:
+        if dim_list and not focus_only_mode:
             all_dims = {d["code"]: d for d in load_dimensions(self.settings)}
-            bu_hint = "" if bu_code in ("ALL", "GROUP") else f"{bu_code} "
+            bu_hint = f"{anchor} " if su_cfg else ("" if bu_code in ("ALL", "GROUP") else f"{bu_code} ")
             for dc in dim_list[:3]:
                 dm = all_dims.get(dc)
                 if not dm:
                     continue
                 dkws = [str(k).strip() for k in (dm.get("keywords") or []) if str(k).strip()]
                 q_body = " ".join(dkws[:2]) if dkws else dm.get("label", dc)
-                _add_q(f"{site_prefix}Orange {bu_hint}{q_body}", bu_lang)
+                base = f"{bu_hint}{q_body}" if "orange" in bu_hint.lower() else f"Orange {bu_hint}{q_body}"
+                _add_q(f"{site_prefix}{base}", bu_lang)
 
         # Source-only filter (e.g. clicked a top source chip like arcep.fr)
         if source_name and not queries:
@@ -1966,7 +2506,7 @@ class IntelCollector:
             _add_q(f"{site_prefix}Orange {bu_hint}telecom", bu_lang)
 
         # Specific event_ids (checked subset or filtered result subset) -> derive targeted topic queries
-        if event_ids:
+        if event_ids and not cleaned_custom_kws and not focus_only_mode:
             ev_list = active_events
             if ev_list is None:
                 feed, _ = self.archive.load_active_feed()
@@ -2009,8 +2549,13 @@ class IntelCollector:
         *,
         scope_type: str = "",
         bu: str = "ALL",
+        sub_unit: str | None = None,
         watchlist_id: str | None = None,
         keyword: str | None = None,
+        custom_keywords: list[str] | None = None,
+        extra_focus: str | None = None,
+        lookback_days: int | None = None,
+        include_default_queries: bool = False,
         dimensions: list[str] | None = None,
         source_name: str | None = None,
         source_channel: str | None = None,
@@ -2023,10 +2568,23 @@ class IntelCollector:
         skip_rss: bool = False,
         skip_search: bool = False,
     ) -> dict[str, Any]:
-        """Estimate scoped refresh duration (seconds) before execution; flag >120s for user confirmation."""
-        bu_code = (bu or "ALL").upper()
+        """Estimate scoped refresh duration & build reviewable keywords/semantic preview before execution."""
+        bu_code, su_cfg = self._resolve_sub_unit((bu or "ALL").upper(), sub_unit)
+        su_code = str(su_cfg.get("code") or "") if su_cfg else None
+        su_label = str(su_cfg.get("label") or su_cfg.get("short_label") or "") if su_cfg else ""
+        su_short = str(su_cfg.get("short_label") or su_label) if su_cfg else ""
+        effective_lookback_days = max(1, min(365, int(lookback_days))) if lookback_days else 7
+        lookback_lbl = (
+            f"近 1 年（{effective_lookback_days} 天）"
+            if effective_lookback_days >= 365
+            else f"最近 {effective_lookback_days} 天"
+        )
         dims = [d for d in (dimensions or []) if str(d).strip()]
         ev_ids = [e for e in (event_ids or []) if str(e).strip()]
+        cleaned_custom_kws = [str(k).strip() for k in (custom_keywords or []) if str(k).strip()]
+        cleaned_extra_focus = re.sub(r"\s+", " ", str(extra_focus or "").strip())
+        focus_only_mode = bool(cleaned_extra_focus and not include_default_queries and not cleaned_custom_kws)
+
         has_subset_filter = bool(
             (keyword and keyword.strip())
             or dims
@@ -2044,20 +2602,32 @@ class IntelCollector:
                 resolved_type = "watchlist"
             elif has_subset_filter:
                 resolved_type = "filtered_subset"
+            elif su_cfg is not None:
+                resolved_type = "sub_unit"
             elif bu_code != "ALL" and bu_code in (self.taxonomy.get("business_units") or {}):
                 resolved_type = "bu"
             else:
                 resolved_type = "none"
+        elif resolved_type == "bu" and su_cfg is not None:
+            resolved_type = "sub_unit"
 
         if resolved_type == "none":
             return {
                 "valid_scope": False,
                 "scope_type": "none",
                 "scope_label": "未选定范围",
-                "reason": "禁止全局刷新：请先选定业务板块、热点卡片、筛选条件或勾选情报子集。",
+                "reason": "禁止全局刷新：请先选定业务板块、子网/条线、热点卡片、筛选条件或勾选情报子集。",
                 "estimated_seconds": 0,
                 "limit_seconds": 120,
                 "exceeds_limit": False,
+                "default_keywords": [],
+                "applied_keywords": [],
+                "semantic_intent": "",
+                "extra_focus": "",
+                "lookback_days": effective_lookback_days,
+                "include_default_queries": bool(include_default_queries),
+                "focus_only_mode": False,
+                "queries_preview": [],
             }
 
         is_gdrive = (self.settings.storage_backend or "local").lower() == "gdrive"
@@ -2071,6 +2641,9 @@ class IntelCollector:
         scope_label = ""
         breakdown: list[dict[str, Any]] = []
         suggestions: list[str] = []
+        default_keywords: list[str] = []
+        semantic_intent = ""
+        queries_preview: list[dict[str, str]] = []
 
         if resolved_type == "watchlist":
             wl_obj = next((w for w in watchlist if w.get("id") == watchlist_id), None)
@@ -2083,36 +2656,94 @@ class IntelCollector:
                     "estimated_seconds": 0,
                     "limit_seconds": 120,
                     "exceeds_limit": False,
+                    "default_keywords": [],
+                    "applied_keywords": [],
+                    "semantic_intent": "",
+                    "extra_focus": cleaned_extra_focus,
+                    "lookback_days": effective_lookback_days,
+                    "include_default_queries": bool(include_default_queries),
+                    "focus_only_mode": focus_only_mode,
+                    "queries_preview": [],
                 }
             scope_label = f"热点卡片：{wl_obj.get('title', watchlist_id)}"
             wl_count = 1
-            query_count = 0 if skip_search else 1
-            expected_candidates = 4 if not skip_search else 0
+            default_keywords = [str(k).strip() for k in (wl_obj.get("keywords") or [wl_obj.get("title", "")]) if str(k).strip()]
+            eff_kws = cleaned_custom_kws or default_keywords
+            wl_lang = "fr" if wl_obj.get("primary_bu") == "FRANCE" else ("es" if "españa" in str(wl_obj.get("title", "")).lower() else "en")
+            primary_q = " ".join(eff_kws[:2]) if len(eff_kws) >= 2 else (eff_kws[0] if eff_kws else str(wl_obj.get("title", "")))
+            if primary_q and "orange" not in primary_q.lower():
+                primary_q = f"Orange {primary_q}"
+            if cleaned_extra_focus:
+                queries_preview.extend(
+                    self._build_extra_focus_queries(
+                        cleaned_extra_focus,
+                        anchor=str(wl_obj.get("title") or "Orange"),
+                        lang=wl_lang,
+                    )
+                )
+            if primary_q and (not focus_only_mode):
+                queries_preview.append({"q": primary_q, "lang": wl_lang})
+            semantic_intent = (
+                f"聚焦追踪热点「{wl_obj.get('title', '')}」下的专项焦点「{cleaned_extra_focus}」（已屏蔽泛化默认词 · 回溯 {lookback_lbl}）"
+                if focus_only_mode
+                else (
+                    f"持续追踪热点「{wl_obj.get('title', '')}」最新续报与权威印证（回溯 {lookback_lbl}）"
+                    + (f"；叠加聚焦：{cleaned_extra_focus}" if cleaned_extra_focus else "")
+                )
+            )
+            query_count = 0 if skip_search else max(1, len(queries_preview))
+            expected_candidates = min(8, query_count * 4) if not skip_search else 0
             search_sec = query_count * 10
             proc_sec = expected_candidates * 4
             enrich_sec = 10 if self.llm.has_gemini_key else 3
             total_sec = search_sec + proc_sec + enrich_sec + storage_sec
             fast_sec = max(20, total_sec - 8)
             breakdown = [
-                {"step": "热点定向双引擎检索 (Tavily+Brave)", "seconds": search_sec},
+                {"step": f"热点定向双引擎检索（{query_count} 组查询 · 回溯 {lookback_lbl}）", "seconds": search_sec},
                 {"step": f"正文抓取、向量去重与结构化入库（预计 {expected_candidates} 条）", "seconds": proc_sec},
                 {"step": "增量研判与热点状态刷新", "seconds": enrich_sec},
                 {"step": "Google Drive 云端归档同步" if is_gdrive else "本地归档写入", "seconds": storage_sec},
             ]
 
-        elif resolved_type == "filtered_subset":
-            queries_plan = self._build_scoped_subset_queries(
+        elif resolved_type in ("sub_unit", "filtered_subset"):
+            queries_preview = self._build_scoped_subset_queries(
                 bu=bu_code,
+                sub_unit=su_code,
                 keyword=keyword,
+                custom_keywords=cleaned_custom_kws,
+                extra_focus=cleaned_extra_focus,
+                include_default_queries=include_default_queries,
                 dimensions=dims,
                 source_name=source_name,
                 event_ids=ev_ids,
             )
-            query_count = 0 if skip_search else len(queries_plan)
+            if su_cfg:
+                default_keywords.extend(str(k).strip() for k in (su_cfg.get("keywords") or []) if str(k).strip())
+            if keyword and keyword.strip():
+                default_keywords.insert(0, keyword.strip())
+            if dims:
+                all_dims = {d["code"]: d for d in load_dimensions(self.settings)}
+                for dc in dims[:3]:
+                    dm = all_dims.get(dc)
+                    if dm:
+                        default_keywords.extend(str(k).strip() for k in (dm.get("keywords") or [])[:2] if str(k).strip())
+            if not default_keywords and bu_code in (self.taxonomy.get("business_units") or {}):
+                default_keywords = [
+                    str(k).strip()
+                    for k in (self.taxonomy["business_units"][bu_code].get("keywords") or [])
+                    if str(k).strip()
+                ]
+            # Deduplicate default keywords preserving order
+            seen_dk: set[str] = set()
+            default_keywords = [k for k in default_keywords if not (k.lower() in seen_dk or seen_dk.add(k.lower()))][:8]
+
+            query_count = 0 if skip_search else len(queries_preview)
             eff_subset_size = max(len(ev_ids), int(matched_count or 0))
             parts = []
             if bu_code != "ALL":
-                parts.append(f"板块 {bu_code}")
+                parts.append(f"{bu_code} · {su_short}" if su_short else f"板块 {bu_code}")
+            elif su_short:
+                parts.append(su_short)
             if keyword and keyword.strip():
                 parts.append(f"关键词「{keyword.strip()[:16]}」")
             if source_name and source_name.strip():
@@ -2125,7 +2756,28 @@ class IntelCollector:
                 parts.append("仅PDF")
             if ev_ids and not parts:
                 parts.append(f"已选 {len(ev_ids)} 条情报子集")
-            scope_label = f"筛选子集：{' · '.join(parts) if parts else f'{eff_subset_size} 条信源'}"
+
+            if resolved_type == "sub_unit" and su_cfg:
+                scope_label = f"细分板块：{bu_code} · {su_label}"
+                base_sem = str(su_cfg.get("semantic_focus") or f"聚焦 {bu_code} 板块下 {su_label} 的最新业务、监管与战略动态")
+            else:
+                scope_label = f"筛选子集：{' · '.join(parts) if parts else f'{eff_subset_size} 条信源'}"
+                base_sem = (
+                    str(su_cfg.get("semantic_focus"))
+                    if su_cfg and su_cfg.get("semantic_focus")
+                    else f"定向采集「{' · '.join(parts) if parts else '当前筛选子集'}」关联的高密度权威动态"
+                )
+            if focus_only_mode:
+                semantic_intent = (
+                    f"聚焦优先模式：严格围绕「{su_label or scope_label}」下的补充焦点「{cleaned_extra_focus}」检索"
+                    f"（已屏蔽泛化默认词，执行时自动多语种扩展 · 回溯 {lookback_lbl}）"
+                )
+            else:
+                semantic_intent = (
+                    base_sem
+                    + (f"；叠加聚焦：{cleaned_extra_focus}" if cleaned_extra_focus else "")
+                    + f"（回溯 {lookback_lbl}）"
+                )
 
             expected_candidates = min(14, max(3, query_count * 3 + (2 if eff_subset_size > 12 else 0))) if not skip_search else 0
             search_sec = query_count * 11
@@ -2135,30 +2787,59 @@ class IntelCollector:
             total_sec = search_sec + proc_sec + followup_sec + enrich_sec + storage_sec
             fast_sec = max(25, search_sec + min(proc_sec, 20) + min(enrich_sec, 16) + storage_sec)
             breakdown = [
-                {"step": f"子集定向检索（{query_count} 组精准查询）", "seconds": search_sec},
+                {"step": f"定向多语种检索（{query_count} 组精准查询 · 回溯 {lookback_lbl}）", "seconds": search_sec},
                 {"step": f"候选信源清洗与入库（预计 {expected_candidates} 条）", "seconds": proc_sec},
                 {"step": "高优线索二轮深挖" + ("（快速模式已跳过）" if followup_sec == 0 else ""), "seconds": followup_sec},
                 {"step": "中文化研判与多源综合", "seconds": enrich_sec},
                 {"step": "Google Drive 云端同步" if is_gdrive else "本地归档写入", "seconds": storage_sec},
             ]
             suggestions = [
-                "在左侧输入更具体的关键词或点击单个权威信源胶囊，将查询收敛至 1–2 组（预计 40–65 秒）",
-                "勾选 2–4 条最关注的情报卡片后再点刷新，精准聚焦少数议题",
-                "或直接使用「快速定向刷新」跳过二轮深挖以显著缩短耗时",
+                "在上方填写补充焦点即可自动进入聚焦优先模式，屏蔽泛化默认词（预计 40–65 秒）",
+                "如需补采 7 天前的里程碑事件，请在上方将回溯窗口切换为 30 天 / 90 天 / 近 1 年",
+                "或直接使用「⚡ 快速定向刷新」跳过二轮深挖以显著缩短耗时",
             ]
 
         else:  # resolved_type == "bu"
             bu_cfg = (self.taxonomy.get("business_units") or {}).get(bu_code) or {}
-            atomic_q_cnt = len(bu_cfg.get("search_queries") or []) or min(2, len(bu_cfg.get("keywords") or []))
+            default_keywords = [str(k).strip() for k in (bu_cfg.get("keywords") or []) if str(k).strip()]
+            has_bu_overrides = bool(cleaned_custom_kws or cleaned_extra_focus or (lookback_days and int(lookback_days) != 7))
+            if cleaned_custom_kws or cleaned_extra_focus:
+                queries_preview = self._build_scoped_subset_queries(
+                    bu=bu_code,
+                    custom_keywords=cleaned_custom_kws,
+                    extra_focus=cleaned_extra_focus,
+                    include_default_queries=include_default_queries,
+                )
+            else:
+                for item in (bu_cfg.get("search_queries") or []):
+                    q_s = item["q"] if isinstance(item, dict) else str(item)
+                    q_l = item.get("lang", "en") if isinstance(item, dict) else "en"
+                    queries_preview.append({"q": q_s, "lang": q_l})
+            atomic_q_cnt = len(queries_preview) or min(2, len(default_keywords))
             wl_in_bu = [
                 w
                 for w in watchlist
                 if str(w.get("status", "")).upper() != "ARCHIVED" and w.get("primary_bu") == bu_code
             ]
-            wl_count = len(wl_in_bu)
+            wl_count = 0 if has_bu_overrides else len(wl_in_bu)
             query_count = 0 if skip_search else (atomic_q_cnt + wl_count)
-            rss_count = 0 if (skip_rss or fast_mode) else 4
-            scope_label = f"业务板块：{bu_code}（含 {wl_count} 个板块热点 + {atomic_q_cnt} 组多语种检索）"
+            rss_count = 0 if (skip_rss or fast_mode or has_bu_overrides) else 4
+            bu_lbl = bu_cfg.get("label") or bu_code
+            scope_label = (
+                f"业务板块：{bu_code}（{bu_lbl} · 自定义焦点 {atomic_q_cnt} 组检索）"
+                if (cleaned_custom_kws or cleaned_extra_focus)
+                else f"业务板块：{bu_code}（含 {wl_count} 个板块热点 + {atomic_q_cnt} 组多语种检索）"
+            )
+            if focus_only_mode:
+                semantic_intent = (
+                    f"聚焦优先模式：严格围绕 Orange {bu_lbl}（{bu_code}）下的补充焦点「{cleaned_extra_focus}」检索"
+                    f"（已屏蔽板块默认泛化词 · 回溯 {lookback_lbl}）"
+                )
+            else:
+                semantic_intent = (
+                    f"全面追踪 Orange {bu_lbl}（{bu_code}）核心战略、监管政策、网络演进与商业动态（回溯 {lookback_lbl}）"
+                    + (f"；叠加聚焦：{cleaned_extra_focus}" if cleaned_extra_focus else "")
+                )
 
             search_sec = query_count * 10
             rss_sec = rss_count * 4
@@ -2172,7 +2853,7 @@ class IntelCollector:
                 search_sec + min(proc_sec, 32) + (18 if self.llm.has_gemini_key else 4) + storage_sec,
             )
             breakdown = [
-                {"step": f"板块热点与多语种检索（{wl_count} 热点 + {atomic_q_cnt} 原子查询）", "seconds": search_sec},
+                {"step": f"板块热点与多语种检索（{wl_count} 热点 + {atomic_q_cnt} 原子查询 · 回溯 {lookback_lbl}）", "seconds": search_sec},
                 {"step": "板块行业 RSS / Google News 抓取" + ("（已跳过）" if rss_sec == 0 else ""), "seconds": rss_sec},
                 {"step": f"候选正文提取与去重入库（预计 {expected_candidates} 条）", "seconds": proc_sec},
                 {"step": "高优线索二轮深挖" + ("（已跳过）" if followup_sec == 0 else ""), "seconds": followup_sec},
@@ -2180,8 +2861,8 @@ class IntelCollector:
                 {"step": "Google Drive 云端同步" if is_gdrive else "本地归档写入", "seconds": storage_sec},
             ]
             suggestions = [
-                f"点击 {bu_code} 板块下的单张热点卡片定向刷新（预计仅需 ~45 秒）",
-                "叠加左侧内容维度、关键词或顶部权威信源胶囊缩小至精准子集",
+                f"在板块栏下拉选择 {bu_code} 下的具体子网/业务线（如具体国家或条线）进一步收敛范围",
+                "在上方填入具体补充焦点即可进入聚焦优先模式，屏蔽泛化默认词",
                 f"或选择下方「⚡ 快速定向刷新（约 {fast_sec} 秒）」跳过 RSS 与二轮深挖",
             ]
 
@@ -2191,7 +2872,17 @@ class IntelCollector:
             "scope_type": resolved_type,
             "scope_label": scope_label,
             "bu": bu_code,
+            "sub_unit": su_code,
+            "sub_unit_label": su_label,
             "watchlist_id": watchlist_id,
+            "default_keywords": default_keywords,
+            "applied_keywords": cleaned_custom_kws or default_keywords,
+            "semantic_intent": semantic_intent,
+            "extra_focus": cleaned_extra_focus,
+            "lookback_days": effective_lookback_days,
+            "include_default_queries": bool(include_default_queries),
+            "focus_only_mode": focus_only_mode,
+            "queries_preview": queries_preview,
             "query_count": query_count,
             "rss_count": rss_count,
             "watchlist_count": wl_count,
@@ -2209,8 +2900,13 @@ class IntelCollector:
         *,
         scope_type: str = "",
         bu: str = "ALL",
+        sub_unit: str | None = None,
         watchlist_id: str | None = None,
         keyword: str | None = None,
+        custom_keywords: list[str] | None = None,
+        extra_focus: str | None = None,
+        lookback_days: int | None = None,
+        include_default_queries: bool = False,
         dimensions: list[str] | None = None,
         source_name: str | None = None,
         source_channel: str | None = None,
@@ -2222,13 +2918,19 @@ class IntelCollector:
         fast_mode: bool = False,
         skip_rss: bool = False,
         skip_search: bool = False,
+        max_runtime_seconds: float | None = None,
     ) -> dict[str, Any]:
-        """Execute fast targeted refresh strictly limited to the user's selected scope (NO global sweep)."""
+        """Execute fast targeted refresh strictly limited to the user's selected scope & reviewed keywords/focus."""
         est = self.estimate_scoped_refresh(
             scope_type=scope_type,
             bu=bu,
+            sub_unit=sub_unit,
             watchlist_id=watchlist_id,
             keyword=keyword,
+            custom_keywords=custom_keywords,
+            extra_focus=extra_focus,
+            lookback_days=lookback_days,
+            include_default_queries=include_default_queries,
             dimensions=dimensions,
             source_name=source_name,
             source_channel=source_channel,
@@ -2245,22 +2947,38 @@ class IntelCollector:
             raise RuntimeError(est.get("reason") or "未选定有效刷新范围")
 
         resolved_type = est["scope_type"]
+        has_user_overrides = bool(
+            [str(k).strip() for k in (custom_keywords or []) if str(k).strip()]
+            or str(extra_focus or "").strip()
+            or (lookback_days is not None and int(lookback_days) != 7)
+            or bool(include_default_queries)
+        )
 
-        # Single Business Unit scope -> delegate to run_daily strictly scoped to that single BU
-        if resolved_type == "bu":
+        # Single Business Unit scope without user keyword/focus/window overrides -> delegate to single-BU run_daily
+        if resolved_type == "bu" and not has_user_overrides:
             res = self.run_daily(
                 bu_filter=est["bu"],
                 skip_rss=bool(skip_rss or fast_mode),
                 skip_search=bool(skip_search),
                 enable_followup=not fast_mode,
                 max_candidates_per_bu=6 if fast_mode else 10,
+                max_runtime_seconds=max_runtime_seconds,
             )
             res["scope_type"] = "bu"
             res["scope_label"] = est["scope_label"]
+            res["sub_unit"] = est.get("sub_unit")
+            res["sub_unit_label"] = est.get("sub_unit_label", "")
+            res["applied_keywords"] = est.get("applied_keywords", [])
+            res["extra_focus"] = est.get("extra_focus", "")
+            res["lookback_days"] = est.get("lookback_days", 7)
+            res["include_default_queries"] = bool(include_default_queries)
+            res["focus_only_mode"] = False
+            res["executed_queries"] = [q["q"] for q in (est.get("queries_preview") or [])]
+            res["added_sources"] = []
             res["estimated_seconds"] = est["estimated_seconds"]
             return res
 
-        # Watchlist-only OR Filtered-subset targeted fast pipeline (ZERO 5-BU global scan!)
+        # Watchlist, Sub-Unit, Filtered-Subset, or BU with custom keywords/extra focus/lookback -> targeted fast pipeline
         with _COLLECTOR_LOCK:
             with self.archive.storage.write_lock(
                 owner=f"collector.scoped.{resolved_type}",
@@ -2270,13 +2988,19 @@ class IntelCollector:
                 return self._run_scoped_locked(
                     resolved_type=resolved_type,
                     est=est,
+                    sub_unit=est.get("sub_unit"),
                     watchlist_id=watchlist_id,
                     keyword=keyword,
+                    custom_keywords=custom_keywords,
+                    extra_focus=extra_focus,
+                    lookback_days=lookback_days,
+                    include_default_queries=include_default_queries,
                     dimensions=dimensions,
                     source_name=source_name,
                     event_ids=event_ids,
                     fast_mode=fast_mode,
                     skip_search=skip_search,
+                    max_runtime_seconds=max_runtime_seconds,
                 )
 
     def _run_scoped_locked(
@@ -2284,20 +3008,47 @@ class IntelCollector:
         *,
         resolved_type: str,
         est: dict[str, Any],
+        sub_unit: str | None = None,
         watchlist_id: str | None = None,
         keyword: str | None = None,
+        custom_keywords: list[str] | None = None,
+        extra_focus: str | None = None,
+        lookback_days: int | None = None,
+        include_default_queries: bool = False,
         dimensions: list[str] | None = None,
         source_name: str | None = None,
         event_ids: list[str] | None = None,
         fast_mode: bool = False,
         skip_search: bool = False,
+        max_runtime_seconds: float | None = None,
     ) -> dict[str, Any]:
         with _COLLECTOR_LOCK:
+            run_started_mono = time.monotonic()
+            budget_sec = float(max_runtime_seconds) if (max_runtime_seconds is not None and max_runtime_seconds > 0) else None
+            budget_exhausted = False
+
+            def _remaining_budget() -> float:
+                if budget_sec is None:
+                    return float("inf")
+                return budget_sec - (time.monotonic() - run_started_mono)
+
+            candidate_reserve = min(45.0, budget_sec * 0.25) if budget_sec is not None else 0.0
+            tail_enrich_reserve = min(55.0, budget_sec * 0.30) if budget_sec is not None else 0.0
+
             now_dt = datetime.now(timezone.utc)
             ref_date = now_dt.date()
             state = self.archive.load_state()
+            if hasattr(self.llm, "sync_serpapi_usage"):
+                self.llm.sync_serpapi_usage(state.get("serpapi_usage"))
             window_hours = compute_lookback_hours(state, now=now_dt, max_hours=72)
-            lookback_days = max(1, math.ceil(window_hours / 24.0))
+            default_lookback_days = max(7, math.ceil(window_hours / 24.0))
+            effective_lookback_days = (
+                max(1, min(365, int(lookback_days))) if lookback_days else default_lookback_days
+            )
+
+            cleaned_custom_kws = [str(k).strip() for k in (custom_keywords or []) if str(k).strip()]
+            cleaned_extra_focus = re.sub(r"\s+", " ", str(extra_focus or "").strip())
+            focus_only_mode = bool(cleaned_extra_focus and not include_default_queries and not cleaned_custom_kws)
 
             all_dims = load_dimensions(self.settings)
             watchlist = load_watchlist(self.settings)
@@ -2307,61 +3058,124 @@ class IntelCollector:
             all_bus = list((self.taxonomy.get("business_units") or {}).keys())
             inserted_events: list[dict[str, Any]] = []
             merged_events: list[dict[str, Any]] = []
+            added_sources: list[dict[str, Any]] = []
             bu_breakdown: dict[str, int] = {b: 0 for b in all_bus}
             errors: list[str] = []
             watchlist_hits: list[dict[str, Any]] = []
             expired_ids: list[str] = []
+            executed_queries: list[str] = []
+
+            def _record_added_source(action: str, ev: dict[str, Any], sr: SearchResult) -> None:
+                u_hash = url_hash(sr.url)
+                matched_src: dict[str, Any] | None = None
+                for s in (ev.get("sources") or []):
+                    if s.get("url_hash") == u_hash or (s.get("original_url") and s.get("original_url") == sr.url):
+                        matched_src = s
+                        break
+                src_id = (
+                    (matched_src or {}).get("source_id")
+                    or self.archive.make_source_id(u_hash)
+                )
+                src_name = (
+                    (matched_src or {}).get("source_name")
+                    or sr.source_name
+                    or ev.get("source_name")
+                    or "Web Source"
+                )
+                src_channel = (
+                    (matched_src or {}).get("source_channel")
+                    or ev.get("source_channel")
+                    or infer_source_channel(sr.url, src_name)
+                )
+                pub_date_str = str(ev.get("published_date") or "")
+                try:
+                    pub_d = parse_iso_date(pub_date_str or sr.published_at)
+                    in_active = (ref_date - pub_d).days <= self.settings.active_window_days
+                except Exception:
+                    in_active = True
+                added_sources.append(
+                    {
+                        "action": action,
+                        "event_id": ev.get("event_id", ""),
+                        "event_title": ev.get("title") or sr.title,
+                        "primary_bu": ev.get("primary_bu", "GROUP"),
+                        "source_id": src_id,
+                        "source_name": src_name,
+                        "source_channel": src_channel,
+                        "original_url": sr.url,
+                        "published_date": pub_date_str,
+                        "published_at": sr.published_at or ev.get("published_at") or "",
+                        "in_active_30d": in_active,
+                    }
+                )
 
             if resolved_type == "watchlist":
                 wl = next((w for w in watchlist if w.get("id") == watchlist_id), None)
                 if not wl:
                     raise RuntimeError(f"Watchlist item '{watchlist_id}' not found")
                 wid = wl["id"]
-                kws = wl.get("keywords") or [wl.get("title", "")]
-                primary_query = " ".join(kws[:2]) if len(kws) >= 2 else kws[0]
+                eff_kws = cleaned_custom_kws or (wl.get("keywords") or [wl.get("title", "")])
+                primary_query = " ".join(eff_kws[:2]) if len(eff_kws) >= 2 else eff_kws[0]
                 if "orange" not in primary_query.lower():
                     primary_query = f"Orange {primary_query}"
                 wl_lang = "fr" if wl.get("primary_bu") == "FRANCE" else ("es" if "españa" in wl.get("title", "").lower() else "en")
 
+                wl_queries: list[dict[str, str]] = []
+                if cleaned_extra_focus:
+                    wl_queries.extend(
+                        self._build_extra_focus_queries(
+                            cleaned_extra_focus,
+                            anchor=str(wl.get("title") or "Orange"),
+                            lang=wl_lang,
+                            expand_with_llm=True,
+                        )
+                    )
+                if not focus_only_mode:
+                    wl_queries.append({"q": primary_query, "lang": wl_lang})
+
                 hits_by_wl: dict[str, list[str]] = {}
                 if not skip_search:
-                    try:
-                        results = self.llm.web_search(
-                            primary_query,
-                            max_results=5,
-                            days=max(7, lookback_days),
-                            language=wl_lang,
-                            ensemble=True,
-                            include_raw_content=True,
-                        )
-                        for sr in results:
-                            try:
-                                res = self._process_candidate(
-                                    title=sr.title,
-                                    url=sr.url,
-                                    snippet=sr.snippet,
-                                    source_name=sr.source_name,
-                                    published_at=sr.published_at,
-                                    hint_bu=wl.get("primary_bu", "GROUP"),
-                                    dimensions=all_dims,
-                                    dedup_seen_hashes=seen_hashes,
-                                    raw_content_hint=sr.raw_content,
-                                    watchlist_item=wl,
-                                )
-                                if not res:
-                                    continue
-                                ev = res["event"]
-                                if res["action"] == "inserted":
-                                    inserted_events.append(ev)
-                                    bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
-                                    hits_by_wl.setdefault(wid, []).append(ev["event_id"])
-                                elif res["action"] == "merged":
-                                    merged_events.append(ev)
-                                    hits_by_wl.setdefault(wid, []).append(ev["event_id"])
-                            except Exception as exc:
-                                errors.append(f"Watchlist {wid} candidate error ({sr.url}): {exc}")
-                    except Exception as exc:
-                        errors.append(f"Watchlist {wid} search failed: {exc}")
+                    for q_obj in wl_queries:
+                        executed_queries.append(q_obj["q"])
+                        try:
+                            results = self.llm.web_search(
+                                q_obj["q"],
+                                max_results=6 if len(wl_queries) <= 2 else 5,
+                                days=effective_lookback_days,
+                                language=q_obj.get("lang", wl_lang),
+                                ensemble=True,
+                                include_raw_content=True,
+                            )
+                            for sr in results:
+                                try:
+                                    res = self._process_candidate(
+                                        title=sr.title,
+                                        url=sr.url,
+                                        snippet=sr.snippet,
+                                        source_name=sr.source_name,
+                                        published_at=sr.published_at,
+                                        hint_bu=wl.get("primary_bu", "GROUP"),
+                                        dimensions=all_dims,
+                                        dedup_seen_hashes=seen_hashes,
+                                        raw_content_hint=sr.raw_content,
+                                        watchlist_item=wl,
+                                    )
+                                    if not res:
+                                        continue
+                                    ev = res["event"]
+                                    if res["action"] == "inserted":
+                                        inserted_events.append(ev)
+                                        bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
+                                        hits_by_wl.setdefault(wid, []).append(ev["event_id"])
+                                        _record_added_source("inserted", ev, sr)
+                                    elif res["action"] == "merged":
+                                        merged_events.append(ev)
+                                        hits_by_wl.setdefault(wid, []).append(ev["event_id"])
+                                        _record_added_source("merged", ev, sr)
+                                except Exception as exc:
+                                    errors.append(f"Watchlist {wid} candidate error ({sr.url}): {exc}")
+                        except Exception as exc:
+                            errors.append(f"Watchlist {wid} search failed ({q_obj['q']}): {exc}")
 
                 updated_wl, watchlist_hits, expired_ids = update_watchlist_after_check(
                     watchlist,
@@ -2372,32 +3186,88 @@ class IntelCollector:
                 )
                 save_watchlist(self.settings, updated_wl)
 
-            else:  # filtered_subset
+            else:  # sub_unit | filtered_subset | bu with user overrides
                 queries_plan = self._build_scoped_subset_queries(
                     bu=est["bu"],
+                    sub_unit=sub_unit,
                     keyword=keyword,
+                    custom_keywords=custom_keywords,
+                    extra_focus=extra_focus,
+                    include_default_queries=include_default_queries,
                     dimensions=dimensions,
                     source_name=source_name,
                     event_ids=event_ids,
+                    expand_focus_with_llm=True,
                 )
                 hint_bu = est["bu"] if est["bu"] in VALID_BUS else "GROUP"
+                _, su_cfg_live = self._resolve_sub_unit(est["bu"], sub_unit)
+                scope_auth_domains = self._resolve_authority_domains(hint_bu, su_cfg_live)
+                vendor_domains = self._resolve_vendor_domains()
                 candidates: list[SearchResult] = []
+                per_query_max = 6 if len(queries_plan) <= 2 else 4
                 if not skip_search:
-                    for q_item in queries_plan:
+                    # Lane A: Authority Whitelist (Official Newsrooms + Regulators + Tier-1 Telecom/Finance Trade)
+                    if queries_plan and not source_name and scope_auth_domains:
+                        q0 = queries_plan[0]
+                        executed_queries.append(f"[权威白名单] {q0['q']}")
+                        try:
+                            candidates.extend(
+                                self.llm.web_search(
+                                    q0["q"],
+                                    max_results=max(4, per_query_max),
+                                    days=effective_lookback_days,
+                                    language=q0.get("lang", "en"),
+                                    ensemble=False,
+                                    include_raw_content=True,
+                                    include_domains=scope_auth_domains,
+                                )
+                            )
+                        except Exception as exc:
+                            errors.append(f"Authority lane failed ({q0['q']}): {exc}")
+
+                    # Lane B: Vendor / Partner Joint Releases (when not fast_mode and topic touches tech/partners)
+                    if queries_plan and not fast_mode and not source_name and vendor_domains:
+                        q0 = queries_plan[0]
+                        q0_low = f"{q0['q']} {cleaned_extra_focus}".lower()
+                        vendor_trigger_terms = (
+                            "5g", "sa", "ran", "ai", "cloud", "satellite", "leo", "fiber", "ftth",
+                            "cyber", "quantum", "ericsson", "nokia", "mistral", "aws", "cisco", "telesat", "eutelsat",
+                        )
+                        if any(t in q0_low for t in vendor_trigger_terms):
+                            executed_queries.append(f"[供应商/伙伴] {q0['q']}")
+                            try:
+                                candidates.extend(
+                                    self.llm.web_search(
+                                        q0["q"],
+                                        max_results=3,
+                                        days=max(14, effective_lookback_days),
+                                        language="en",
+                                        ensemble=False,
+                                        include_raw_content=True,
+                                        include_domains=vendor_domains,
+                                    )
+                                )
+                            except Exception as exc:
+                                errors.append(f"Vendor lane failed ({q0['q']}): {exc}")
+
+                    # Lane C: Open-Web Multilingual Ensemble (Tavily + Brave + surgical 1/run SerpApi on #1 focus query)
+                    for q_idx, q_item in enumerate(queries_plan):
+                        executed_queries.append(q_item["q"])
                         try:
                             sr_list = self.llm.web_search(
                                 q_item["q"],
-                                max_results=4,
-                                days=max(7, lookback_days),
+                                max_results=per_query_max,
+                                days=effective_lookback_days,
                                 language=q_item.get("lang", "en"),
                                 ensemble=True,
                                 include_raw_content=True,
+                                use_serpapi=(q_idx == 0),
                             )
                             candidates.extend(sr_list)
                         except Exception as exc:
                             errors.append(f"Subset query failed ({q_item['q']}): {exc}")
 
-                # Filter & dedup candidates
+                # Filter, dedup & pre-fetch rerank candidates (Authority > Focus Relevance > Freshness > Depth)
                 unique_cands: list[SearchResult] = []
                 local_hashes: set[str] = set()
                 for sr in candidates:
@@ -2409,8 +3279,30 @@ class IntelCollector:
                     local_hashes.add(uh)
                     unique_cands.append(sr)
 
+                focus_terms: list[str] = []
+                if cleaned_extra_focus:
+                    focus_terms.append(cleaned_extra_focus)
+                if cleaned_custom_kws:
+                    focus_terms.extend(cleaned_custom_kws)
+                if keyword and str(keyword).strip():
+                    focus_terms.append(str(keyword).strip())
+                if su_cfg_live:
+                    focus_terms.append(str(su_cfg_live.get("short_label") or ""))
+                unique_cands = self._rerank_candidates(
+                    unique_cands,
+                    focus_terms=focus_terms,
+                    authority_domains=scope_auth_domains,
+                )
+
                 max_proc = 6 if fast_mode else 10
                 for sr in unique_cands[:max_proc]:
+                    if _remaining_budget() <= candidate_reserve:
+                        budget_exhausted = True
+                        logger.info(
+                            "Runtime budget guardrail reached during scoped candidate loop (%.1fs remaining); finalizing cleanly.",
+                            _remaining_budget(),
+                        )
+                        break
                     try:
                         res = self._process_candidate(
                             title=sr.title,
@@ -2430,28 +3322,108 @@ class IntelCollector:
                         if res["action"] == "inserted":
                             inserted_events.append(ev)
                             bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
+                            _record_added_source("inserted", ev, sr)
                         elif res["action"] == "merged":
                             merged_events.append(ev)
+                            _record_added_source("merged", ev, sr)
                     except Exception as exc:
                         errors.append(f"Subset candidate error ({sr.url}): {exc}")
 
             # Only run post-enrichment when this scoped refresh actually added/merged events (huge speedup!)
             if inserted_events or merged_events:
-                self.localize_archive_to_chinese(months=1, batch_size=8)
+                enrich_months = 1
+                for ev in inserted_events + merged_events:
+                    try:
+                        pd = parse_iso_date(ev.get("published_date") or ev.get("published_at"))
+                        month_diff = (ref_date.year - pd.year) * 12 + (ref_date.month - pd.month) + 1
+                        if month_diff > enrich_months:
+                            enrich_months = min(12, month_diff)
+                    except Exception:
+                        pass
+                if _remaining_budget() > tail_enrich_reserve:
+                    self.localize_archive_to_chinese(months=enrich_months, batch_size=8)
+                else:
+                    budget_exhausted = True
                 if self.llm.has_gemini_key and not fast_mode:
-                    self.audit_and_enrich_archive(months=1, batch_size=6)
-                    self.cross_link_and_resynthesize(months=1)
+                    if _remaining_budget() > tail_enrich_reserve:
+                        self.audit_and_enrich_archive(months=enrich_months, batch_size=6)
+                    else:
+                        budget_exhausted = True
+                    if _remaining_budget() > tail_enrich_reserve:
+                        touched_ids = {
+                            str(e.get("event_id"))
+                            for e in (inserted_events + merged_events)
+                            if e.get("event_id")
+                        }
+                        self.cross_link_and_resynthesize(
+                            months=enrich_months,
+                            max_resynthesize_per_run=2,
+                            target_event_ids=touched_ids,
+                        )
+                    else:
+                        budget_exhausted = True
                 active_payload = self.archive.rebuild_active_feed(reference_date=ref_date)
+
+                # Refresh finalized Chinese titles & active-30d visibility on added_sources
+                active_by_id = {
+                    e.get("event_id"): e
+                    for e in (active_payload.get("events") or [])
+                    if e.get("event_id")
+                }
+                month_cache: dict[str, dict[str, dict[str, Any]]] = {}
+                for item in added_sources:
+                    eid = item.get("event_id") or ""
+                    latest_ev = active_by_id.get(eid)
+                    if latest_ev is not None:
+                        item["event_title"] = latest_ev.get("title") or item["event_title"]
+                        item["in_active_30d"] = True
+                    else:
+                        item["in_active_30d"] = False
+                        ym = str(item.get("published_date") or "")[:7]
+                        if len(ym) == 7:
+                            if ym not in month_cache:
+                                month_cache[ym] = {
+                                    e.get("event_id"): e
+                                    for e in self.archive.read_month_events(ym)
+                                    if e.get("event_id")
+                                }
+                            hist_ev = month_cache[ym].get(eid)
+                            if hist_ev:
+                                item["event_title"] = hist_ev.get("title") or item["event_title"]
             else:
                 active_payload, _ = self.archive.load_active_feed()
 
+            elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
+            serpapi_usage = (
+                self.llm.get_serpapi_usage()
+                if hasattr(self.llm, "get_serpapi_usage")
+                else state.get("serpapi_usage")
+            )
+            scoped_touched_ids = list(
+                dict.fromkeys(
+                    str(ev["event_id"])
+                    for ev in (inserted_events + merged_events)
+                    if ev.get("event_id")
+                )
+            )
             new_state = dict(state)
             new_state.update(
                 {
                     "last_run_at": utc_now_iso(),
                     "last_mode": f"scoped:{resolved_type}",
                     "last_bu_filter": est["bu"],
+                    "last_sub_unit": est.get("sub_unit"),
                     "last_scope_label": est["scope_label"],
+                    "last_extra_focus": cleaned_extra_focus,
+                    "last_lookback_days": effective_lookback_days,
+                    "last_include_default_queries": bool(include_default_queries),
+                    "last_executed_queries": executed_queries,
+                    "last_added_sources": added_sources[:30],
+                    "last_refreshed_event_ids": (
+                        scoped_touched_ids[:50]
+                        if scoped_touched_ids
+                        else (state.get("last_refreshed_event_ids") or [])
+                    ),
                     "last_search_provider": getattr(self.llm, "search_provider_name", "unknown"),
                     "last_window_hours": window_hours,
                     "last_new_events_count": len(inserted_events),
@@ -2459,6 +3431,9 @@ class IntelCollector:
                     "last_bu_breakdown": bu_breakdown,
                     "last_watchlist_hits": watchlist_hits,
                     "total_active_30d": active_payload.get("total", len(active_payload.get("events") or [])),
+                    "last_elapsed_seconds": elapsed_seconds,
+                    "last_budget_exhausted": budget_exhausted,
+                    "serpapi_usage": serpapi_usage,
                     "last_errors": errors[:20],
                 }
             )
@@ -2468,7 +3443,19 @@ class IntelCollector:
                 "status": "ok",
                 "scope_type": resolved_type,
                 "scope_label": est["scope_label"],
+                "sub_unit": est.get("sub_unit"),
+                "sub_unit_label": est.get("sub_unit_label", ""),
+                "applied_keywords": est.get("applied_keywords", []),
+                "extra_focus": cleaned_extra_focus,
+                "lookback_days": effective_lookback_days,
+                "include_default_queries": bool(include_default_queries),
+                "focus_only_mode": focus_only_mode,
+                "executed_queries": executed_queries,
+                "added_sources": added_sources,
                 "estimated_seconds": est["estimated_seconds"],
+                "elapsed_seconds": elapsed_seconds,
+                "budget_exhausted": budget_exhausted,
+                "serpapi_usage": serpapi_usage,
                 "search_provider": new_state["last_search_provider"],
                 "window_hours": window_hours,
                 "new_events_count": len(inserted_events),

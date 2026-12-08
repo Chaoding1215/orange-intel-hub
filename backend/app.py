@@ -46,6 +46,7 @@ from backend.config_utils import (
 from backend.llm_search_client import LLMSearchClient
 from backend.pdf_extractor import extract_pdf_bytes
 from backend.retrieval_cluster import RetrievalClusterEngine
+from backend.source_drilldown import SourceDrilldownEngine
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +57,15 @@ logger = logging.getLogger(__name__)
 
 
 class RefreshRequest(BaseModel):
-    scope_type: str = ""  # watchlist | bu | filtered_subset
+    scope_type: str = ""  # watchlist | bu | sub_unit | filtered_subset
     bu: str = "ALL"
+    sub_unit: str | None = None
     watchlist_id: str | None = None
     keyword: str | None = None
+    custom_keywords: list[str] = Field(default_factory=list)
+    extra_focus: str | None = None
+    lookback_days: int | None = Field(default=None, ge=1, le=365)
+    include_default_queries: bool = False
     dimensions: list[str] = Field(default_factory=list)
     source_name: str | None = None
     source_channel: str | None = None
@@ -194,6 +200,22 @@ class ExportBriefRequest(BaseModel):
 class ClusterRunRequest(BaseModel):
     months: int = 3
     use_llm_insights: bool = True
+
+
+class DrilldownEntitiesRequest(BaseModel):
+    source_id: str | None = None
+    topic_override: str | None = None
+    max_entities: int = Field(default=4, ge=1, le=6)
+
+
+class DrilldownRunRequest(BaseModel):
+    source_id: str | None = None
+    focus_entities: list[str] = Field(default_factory=list)
+    topic_override: str | None = None
+    lookback_days: int = Field(default=365, ge=30, le=730)
+    max_entities: int = Field(default=3, ge=1, le=5)
+    enable_web_trace: bool = True
+    force_refresh: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -583,6 +605,7 @@ def create_app(
     archive = ArchiveEngine(cfg)
     collector = IntelCollector(cfg, archive=archive, llm_client=llm)
     cluster_engine = RetrievalClusterEngine(cfg, archive=archive, llm_client=llm)
+    drilldown_engine = SourceDrilldownEngine(cfg, archive=archive, llm=llm)
 
     app = FastAPI(
         title="Orange Group Global Intelligence Hub",
@@ -636,6 +659,12 @@ def create_app(
             "service": os.getenv("K_SERVICE", "local"),
             "revision": os.getenv("K_REVISION", "dev"),
             "storage": archive.storage.describe(),
+            "models": {
+                "fast": cfg.gemini_model_fast,
+                "deep": cfg.gemini_model_deep,
+            },
+            "search_provider": getattr(llm, "search_provider_name", "unknown"),
+            "serpapi_enabled": bool(getattr(llm, "has_serpapi_key", False)),
         }
 
     # Expose internals for testing/inspection
@@ -715,15 +744,43 @@ def create_app(
             auto_archive_days=cfg.auto_archive_days,
         )
 
-        search_provider = (
-            "tavily+brave"
-            if (cfg.tavily_api_key and cfg.brave_search_api_key)
-            else (
-                "tavily"
-                if cfg.tavily_api_key
-                else ("brave" if cfg.brave_search_api_key else "gemini_grounding")
-            )
-        )
+        search_provider = getattr(llm, "search_provider_name", "gemini_grounding")
+
+        # Resolve daily-job refreshed event IDs (for first-screen 6-card focus) & updated event IDs (for filter pinning)
+        has_explicit_daily = "last_daily_refreshed_event_ids" in state
+        if has_explicit_daily:
+            daily_refreshed_ids = [
+                str(eid)
+                for eid in (state.get("last_daily_refreshed_event_ids") or [])
+                if str(eid) in active_by_id
+            ]
+        else:
+            # Graceful fallback before the next daily Job writes explicit IDs: use events from latest collection/update day
+            dated_pairs: list[tuple[str, str]] = []
+            for ev in active_events_list:
+                eid = str(ev.get("event_id") or "")
+                ts = str(ev.get("last_updated_at") or ev.get("collected_at") or "")
+                if eid and len(ts) >= 10:
+                    dated_pairs.append((ts, eid))
+            if dated_pairs:
+                latest_day = max(ts[:10] for ts, _ in dated_pairs)
+                dated_pairs.sort(key=lambda x: x[0], reverse=True)
+                daily_refreshed_ids = [eid for ts, eid in dated_pairs if ts[:10] == latest_day]
+            else:
+                daily_refreshed_ids = []
+
+        recent_refreshed_ids = [
+            str(eid)
+            for eid in (state.get("last_refreshed_event_ids") or [])
+            if str(eid) in active_by_id
+        ]
+        # Also include events merged/added in last_added_sources if present
+        for item in (state.get("last_added_sources") or []):
+            eid = str((item or {}).get("event_id") or "")
+            if eid and eid in active_by_id and eid not in recent_refreshed_ids:
+                recent_refreshed_ids.append(eid)
+
+        updated_event_ids = list(dict.fromkeys(recent_refreshed_ids + daily_refreshed_ids))
 
         return {
             "active_30d": active_feed,
@@ -736,6 +793,12 @@ def create_app(
                 "archived": archived_watchlist,
             },
             "state": state,
+            "daily_refresh_meta": {
+                "last_daily_run_at": state.get("last_daily_run_at") or state.get("last_run_at"),
+                "daily_refreshed_event_ids": daily_refreshed_ids,
+                "updated_event_ids": updated_event_ids,
+                "page_size": 6,
+            },
             "clusters_summary": clusters_summary,
             "sources_summary": {
                 "total_sources": sources_registry.get("total_sources", 0),
@@ -745,8 +808,11 @@ def create_app(
             },
             "auto_archive_status": {
                 "threshold_days": auto_arc_plan["threshold_days"],
+                "high_importance_threshold": auto_arc_plan["high_importance_threshold"],
+                "high_importance_retention_days": auto_arc_plan["high_importance_retention_days"],
                 "eligible_count": auto_arc_plan["eligible_count"],
                 "protected_count": auto_arc_plan["protected_count"],
+                "high_importance_protected_count": auto_arc_plan["high_importance_protected_count"],
                 "protected_watchlist_ids": auto_arc_plan["protected_watchlist_ids"],
                 "last_auto_archive_at": state.get("last_auto_archive_at"),
                 "last_auto_archived_events_count": int(state.get("last_auto_archived_events_count", 0)),
@@ -780,8 +846,13 @@ def create_app(
         return collector.estimate_scoped_refresh(
             scope_type=req.scope_type,
             bu=req.bu,
+            sub_unit=req.sub_unit,
             watchlist_id=req.watchlist_id,
             keyword=req.keyword,
+            custom_keywords=req.custom_keywords,
+            extra_focus=req.extra_focus,
+            lookback_days=req.lookback_days,
+            include_default_queries=req.include_default_queries,
             dimensions=req.dimensions,
             source_name=req.source_name,
             source_channel=req.source_channel,
@@ -801,8 +872,13 @@ def create_app(
         est = collector.estimate_scoped_refresh(
             scope_type=req.scope_type,
             bu=req.bu,
+            sub_unit=req.sub_unit,
             watchlist_id=req.watchlist_id,
             keyword=req.keyword,
+            custom_keywords=req.custom_keywords,
+            extra_focus=req.extra_focus,
+            lookback_days=req.lookback_days,
+            include_default_queries=req.include_default_queries,
             dimensions=req.dimensions,
             source_name=req.source_name,
             source_channel=req.source_channel,
@@ -829,8 +905,13 @@ def create_app(
             result = collector.run_scoped_refresh(
                 scope_type=req.scope_type,
                 bu=req.bu,
+                sub_unit=req.sub_unit,
                 watchlist_id=req.watchlist_id,
                 keyword=req.keyword,
+                custom_keywords=req.custom_keywords,
+                extra_focus=req.extra_focus,
+                lookback_days=req.lookback_days,
+                include_default_queries=req.include_default_queries,
                 dimensions=req.dimensions,
                 source_name=req.source_name,
                 source_channel=req.source_channel,
@@ -842,6 +923,7 @@ def create_app(
                 fast_mode=req.fast_mode,
                 skip_rss=req.skip_rss,
                 skip_search=req.skip_search,
+                max_runtime_seconds=210.0,
             )
             return result
         except StorageWriteLockError:
@@ -1702,6 +1784,71 @@ def create_app(
     def trigger_resynthesize() -> dict[str, Any]:
         with archive.storage.write_lock(owner="api.resynthesize", ttl_seconds=600, wait_timeout_seconds=30.0):
             return collector.cross_link_and_resynthesize(months=3)
+
+    # -----------------------------------------------------------------------
+    # 9. Targeted Active Source Drill-Down (Entity Stance & 1-Year Evolution)
+    # -----------------------------------------------------------------------
+
+    @app.post("/api/events/{event_id}/drilldown/entities")
+    def extract_drilldown_entities(
+        event_id: str,
+        payload: DrilldownEntitiesRequest | None = None,
+    ) -> dict[str, Any]:
+        req = payload or DrilldownEntitiesRequest()
+        try:
+            return drilldown_engine.extract_source_entities(
+                event_id,
+                source_id=req.source_id or None,
+                topic_override=req.topic_override,
+                max_entities=req.max_entities,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Drilldown entity extraction failed for %s", event_id)
+            raise HTTPException(status_code=500, detail=f"Entity extraction failed: {exc}") from exc
+
+    @app.post("/api/events/{event_id}/drilldown")
+    def run_source_drilldown(
+        event_id: str,
+        payload: DrilldownRunRequest | None = None,
+    ) -> dict[str, Any]:
+        req = payload or DrilldownRunRequest()
+        try:
+            return drilldown_engine.run_drilldown(
+                event_id,
+                source_id=req.source_id or None,
+                focus_entities=req.focus_entities or None,
+                topic_override=req.topic_override,
+                lookback_days=req.lookback_days,
+                max_entities=req.max_entities,
+                enable_web_trace=req.enable_web_trace,
+                force_refresh=req.force_refresh,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except StorageWriteLockError:
+            raise
+        except Exception as exc:
+            logger.exception("Source drilldown failed for %s", event_id)
+            raise HTTPException(status_code=500, detail=f"Source drilldown failed: {exc}") from exc
+
+    @app.get("/api/events/{event_id}/drilldowns")
+    def list_event_drilldowns(event_id: str, limit: int = 20) -> dict[str, Any]:
+        items = drilldown_engine.list_drilldowns(event_id=event_id, limit=limit)
+        return {"event_id": event_id, "total": len(items), "items": items}
+
+    @app.get("/api/drilldowns")
+    def list_all_drilldowns(limit: int = 30) -> dict[str, Any]:
+        items = drilldown_engine.list_drilldowns(event_id=None, limit=limit)
+        return {"total": len(items), "items": items}
+
+    @app.get("/api/drilldowns/{drilldown_id}")
+    def get_drilldown_report(drilldown_id: str) -> dict[str, Any]:
+        report = drilldown_engine.get_drilldown(drilldown_id)
+        if not report:
+            raise HTTPException(status_code=404, detail=f"Drilldown '{drilldown_id}' not found")
+        return report
 
     return app
 

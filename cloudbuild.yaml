@@ -94,9 +94,16 @@ steps:
         fi
         IMG="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:$${DEPLOY_TAG}"
         echo "==> Updating Cloud Run Service '${_SERVICE}' to $${IMG}"
-        gcloud run services update "${_SERVICE}" \
-          --region="${_REGION}" \
+        SVC_CMD=(
+          gcloud run services update "${_SERVICE}"
+          --region="${_REGION}"
           --image="$${IMG}"
+        )
+        if gcloud secrets describe SERPAPI_API_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
+          echo "   Detected Secret 'SERPAPI_API_KEY' in Secret Manager; binding to Service '${_SERVICE}'."
+          SVC_CMD+=(--update-secrets="SERPAPI_API_KEY=SERPAPI_API_KEY:latest")
+        fi
+        "$${SVC_CMD[@]}"
 
   # 5. Keep Cloud Run Jobs in lockstep with the exact same image revision
   - id: update-jobs
@@ -115,12 +122,23 @@ steps:
           DEPLOY_TAG="${_TAG}"
         fi
         IMG="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:$${DEPLOY_TAG}"
+        HAS_SERPAPI="false"
+        if gcloud secrets describe SERPAPI_API_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
+          HAS_SERPAPI="true"
+        fi
         for JOB in "${_DAILY_JOB}" "${_CLUSTER_JOB}"; do
           if gcloud run jobs describe "$${JOB}" --region="${_REGION}" >/dev/null 2>&1; then
             echo "==> Updating Cloud Run Job '$${JOB}' to $${IMG}"
-            gcloud run jobs update "$${JOB}" \
-              --region="${_REGION}" \
+            JOB_CMD=(
+              gcloud run jobs update "$${JOB}"
+              --region="${_REGION}"
               --image="$${IMG}"
+            )
+            if [[ "$${HAS_SERPAPI}" == "true" ]]; then
+              echo "   Binding Secret 'SERPAPI_API_KEY' to Job '$${JOB}'."
+              JOB_CMD+=(--update-secrets="SERPAPI_API_KEY=SERPAPI_API_KEY:latest")
+            fi
+            "$${JOB_CMD[@]}"
           else
             echo "==> Cloud Run Job '$${JOB}' not found yet; skipping"
           fi

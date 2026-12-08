@@ -71,6 +71,8 @@ class Settings:
     gdrive_oauth_token_uri: str = "https://oauth2.googleapis.com/token"
     dashboard_auth_user: str = ""
     dashboard_auth_pass: str = ""
+    serpapi_api_key: str = ""
+    serpapi_monthly_budget: int = 240
 
     @property
     def config_dir(self) -> Path:
@@ -117,8 +119,8 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
     return Settings(
         base_dir=root,
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
-        gemini_model_fast=os.getenv("GEMINI_MODEL_FAST", "gemini-2.5-flash").strip() or "gemini-2.5-flash",
-        gemini_model_deep=os.getenv("GEMINI_MODEL_DEEP", "gemini-2.5-pro").strip() or "gemini-2.5-pro",
+        gemini_model_fast=os.getenv("GEMINI_MODEL_FAST", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen",
+        gemini_model_deep=os.getenv("GEMINI_MODEL_DEEP", "gemini-4-neon").strip() or "gemini-4-neon",
         tavily_api_key=os.getenv("TAVILY_API_KEY", "").strip(),
         brave_search_api_key=os.getenv("BRAVE_SEARCH_API_KEY", "").strip(),
         embedding_provider=(os.getenv("EMBEDDING_PROVIDER", "gemini").strip() or "gemini").lower(),
@@ -129,7 +131,7 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
         app_port=int(default_port),
         active_window_days=int(os.getenv("ACTIVE_WINDOW_DAYS", "30")),
         watchlist_expire_days=int(os.getenv("WATCHLIST_EXPIRE_DAYS", "7")),
-        dedup_similarity_threshold=float(os.getenv("DEDUP_SIMILARITY_THRESHOLD", "0.88")),
+        dedup_similarity_threshold=float(os.getenv("DEDUP_SIMILARITY_THRESHOLD", "0.84")),
         auto_archive_days=int(os.getenv("AUTO_ARCHIVE_DAYS", "7")),
         storage_backend=(os.getenv("STORAGE_BACKEND", "local").strip() or "local").lower(),
         gdrive_root_folder_id=os.getenv("GDRIVE_ROOT_FOLDER_ID", "").strip(),
@@ -145,6 +147,8 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
         or "https://oauth2.googleapis.com/token",
         dashboard_auth_user=os.getenv("DASHBOARD_AUTH_USER", "").strip(),
         dashboard_auth_pass=os.getenv("DASHBOARD_AUTH_PASS", "").strip(),
+        serpapi_api_key=os.getenv("SERPAPI_API_KEY", "").strip(),
+        serpapi_monthly_budget=max(0, int(os.getenv("SERPAPI_MONTHLY_BUDGET", "240"))),
     )
 
 

@@ -31,8 +31,11 @@ from backend.config_utils import (
     atomic_write_jsonl,
     atomic_write_npy,
     load_settings,
+    load_watchlist,
     normalize_terminology,
     read_jsonl,
+    save_watchlist,
+    url_hash,
 )
 from backend.llm_search_client import SearchResult
 from backend.retrieval_cluster import RetrievalClusterEngine
@@ -1650,6 +1653,1729 @@ def test_cloud_configs_cloud_run_auth_409_and_job_runner(
     assert conflict.status_code == 409
     assert "Lock busy" in conflict.json()["detail"]["message"]
     assert conflict.json()["detail"]["holder"]["owner"] == "daily-job:1:daily"
+
+
+def test_source_drilldown_consistency_evolution_and_persistence(isolated_settings: Settings) -> None:
+    """Verify Step 1 entity extraction, Step 2 1-year timeline tracing with hard URL grounding, Step 3 consistency milestones/phrases, and zero-DB persistence."""
+    archive = ArchiveEngine(isolated_settings)
+    llm_stub = DeterministicStubLLM()
+
+    # Ingest 1-year historical archive events + current active event for ARCEP / 2G-3G shutdown
+    hist_mar = archive.ingest_event(
+        {
+            "title": "ARCEP 发布法国 2G 退网前期用户迁移评估指引",
+            "title_original": "ARCEP 2G sunset migration roadmap March 2026",
+            "published_at": "2026-03-15T09:00:00Z",
+            "published_date": "2026-03-15",
+            "primary_bu": "FRANCE",
+            "dimensions": ["REGULATORY_COMPLIANCE", "TECH_NETWORK"],
+            "importance": 4,
+            "summary_points": ["ARCEP 要求运营商提前公布 2G 退网路线图并保护车载应急呼叫设备。"],
+            "entities": {"executives": ["Jérôme Hénique"], "regulators": ["ARCEP"], "vendors_partners": [], "competitors": []},
+            "evidence_quote": "ARCEP urges operators to publish clear 2G sunset migration milestones.",
+            "source_channel": "REGULATOR_GOV",
+            "source_name": "arcep.fr",
+            "original_url": "https://www.arcep.fr/actualites/2026-03-2g-migration-roadmap",
+        },
+        embedding=llm_stub.embed_text("ARCEP 2G sunset migration roadmap"),
+        raw_content="ARCEP March 2026 guidance on 2G/3G shutdown.",
+        reference_date=date(2026, 12, 7),
+    )
+    assert hist_mar["action"] == "inserted"
+
+    current = archive.ingest_event(
+        {
+            "title": "ARCEP 确认法国 2G 退网将于 12 月 15 日落地并强化 3G 过渡建议",
+            "title_original": "ARCEP confirms December 2G shutdown and 3G transition rules",
+            "published_at": "2026-12-04T10:00:00Z",
+            "published_date": "2026-12-04",
+            "primary_bu": "FRANCE",
+            "dimensions": ["REGULATORY_COMPLIANCE", "TECH_NETWORK"],
+            "importance": 5,
+            "summary_points": ["ARCEP 与 Orange France 确认 2G 按期退网，同时要求运营商做好 3G 退网终端替换告知。"],
+            "entities": {"executives": ["Jérôme Hénique"], "regulators": ["ARCEP"], "vendors_partners": [], "competitors": []},
+            "evidence_quote": "ARCEP confirms France 2G shutdown on Dec 15 and sets 3G transition recommendations.",
+            "source_channel": "REGULATOR_GOV",
+            "source_name": "arcep.fr",
+            "original_url": "https://www.arcep.fr/actualites/2026-12-2g-3g-shutdown-rules",
+        },
+        embedding=llm_stub.embed_text("ARCEP 2G 3G shutdown December rules"),
+        raw_content="ARCEP December 2026 official press release on 2G/3G shutdown with MasOrange benchmark note.",
+        reference_date=date(2026, 12, 7),
+    )
+    assert current["action"] == "inserted"
+    event_id = current["event"]["event_id"]
+
+    class ConsistentDrilldownLLM(DeterministicStubLLM):
+        has_gemini_key = True
+
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            assert kwargs.get("days") == 365
+            return [
+                SearchResult(
+                    title="ARCEP mid-year 2G/3G shutdown readiness check",
+                    url="https://www.arcep.fr/actualites/2026-07-2g-readiness-check",
+                    snippet="In July 2026, ARCEP confirmed French operators remain on schedule for December 2G shutdown.",
+                    source_name="arcep.fr",
+                    published_at="2026-07-20T08:00:00Z",
+                    provider="tavily",
+                )
+            ]
+
+        def generate_json(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            schema = kwargs.get("response_schema")
+            schema_name = getattr(schema, "__name__", "")
+            if schema_name == "EntityExtractionLLMOutput":
+                return {
+                    "topic_focus": "法国 2G/3G 网络退网监管推进",
+                    "topic_keywords": ["ARCEP", "2G", "3G", "shutdown"],
+                    "source_core_consensus": "ARCEP 坚持按期推进 2G 退网，并提前前置 3G 终端替换风险治理。",
+                    "entities": [
+                        {
+                            "entity_name": "ARCEP",
+                            "entity_aliases": ["ARCEP"],
+                            "entity_type": "ORGANIZATION",
+                            "role_or_title": "法国电信监管机构",
+                            "core_stance": "确认 2G 按期退网并细化 3G 过渡用户保护要求。",
+                            "stance_polarity": "SUPPORTIVE",
+                            "evidence_quote": "ARCEP confirms France 2G shutdown on Dec 15.",
+                            "search_queries": ["ARCEP 2G 3G shutdown 2026"],
+                        },
+                        {
+                            "entity_name": "MasOrange",
+                            "entity_aliases": ["MasOrange"],
+                            "entity_type": "ORGANIZATION",
+                            "role_or_title": "欧洲对标运营商",
+                            "core_stance": "MasOrange 同步推进旧网退出。",
+                            "stance_polarity": "NEUTRAL",
+                            "evidence_quote": "",
+                            "search_queries": ["MasOrange 2G shutdown"],
+                        },
+                    ],
+                }
+            # Deliberately include an invalid evidence_id 'E999' to test hard grounding rejection
+            return {
+                "timeline_overview": "过去一年 ARCEP 围绕 2G/3G 退网从早期路线图指引逐步推进至中期评估与年底落地，立场高度连贯。",
+                "evolution_verdict": "CONSISTENT_EVOLUTION",
+                "verdict_confidence": 0.91,
+                "verdict_rationale": "全年三次公开发声均强调按期退网与用户保护并重，未出现延期或反转。",
+                "timeline": [
+                    {
+                        "date": "2026-03-15",
+                        "headline": "发布 2G 退网迁移前期指引",
+                        "stance_summary": "确立透明路线图与应急设备保护基线。",
+                        "stance_tag": "基线确立",
+                        "quote": "ARCEP urges operators to publish clear 2G sunset migration milestones.",
+                        "evidence_ids": ["E1"],
+                    },
+                    {
+                        "date": "2026-07-20",
+                        "headline": "中期进度核查确认按期推进",
+                        "stance_summary": "确认运营商整体节奏符合 12 月退网目标。",
+                        "stance_tag": "进度印证",
+                        "quote": "French operators remain on schedule for December 2G shutdown.",
+                        "evidence_ids": ["E2", "E999"],
+                    },
+                    {
+                        "date": "2026-12-04",
+                        "headline": "确认 12 月 15 日 2G 退网并延伸至 3G 监管建议",
+                        "stance_summary": "完成 2G 收官确认并将监管重心前移至 3G 过渡。",
+                        "stance_tag": "正式落地",
+                        "quote": "ARCEP confirms France 2G shutdown on Dec 15.",
+                        "evidence_ids": ["E0"],
+                    },
+                    {
+                        "date": "2026-01-01",
+                        "headline": "应被过滤的幻觉节点",
+                        "stance_summary": "仅引用不存在的 E999，必须被后端硬过滤丢弃。",
+                        "stance_tag": "幻觉",
+                        "evidence_ids": ["E999"],
+                    },
+                ],
+                "consistency_analysis": {
+                    "core_thread": "以用户无感迁移为底线，稳步推动法国 2G/3G 遗留网络按期退网。",
+                    "milestones": [
+                        {
+                            "date": "2026-03-15",
+                            "milestone_title": "退网迁移路线图定调",
+                            "evolution_significance": "明确运营商信息披露与应急设备兜底义务。",
+                            "viewpoint_phrase": "路线透明、应急兜底",
+                            "evidence_ids": ["E1"],
+                        },
+                        {
+                            "date": "2026-12-04",
+                            "milestone_title": "2G 按期落锤并无缝衔接 3G 治理",
+                            "evolution_significance": "从单一 2G 退网升级为 2G/3G 全周期退网治理。",
+                            "viewpoint_phrase": "按期退网、向3G前置治理",
+                            "evidence_ids": ["E0"],
+                        },
+                    ],
+                    "key_viewpoint_phrases": ["按期退网不动摇", "应急呼叫保护优先", "从2G收官延伸至3G前置治理"],
+                },
+                "conflict_analysis": {
+                    "has_material_conflict": False,
+                    "conflict_summary": "全年表态连贯一致，无显著冲突。",
+                },
+            }
+
+    app = create_app(settings=isolated_settings, llm_client=ConsistentDrilldownLLM())
+    client = TestClient(app)
+
+    # Step 1 preview endpoint
+    ent_resp = client.post(f"/api/events/{event_id}/drilldown/entities", json={"max_entities": 4})
+    assert ent_resp.status_code == 200
+    ent_data = ent_resp.json()
+    ent_names = [e["entity_name"] for e in ent_data["entities"]]
+    assert "ARCEP" in ent_names
+    assert "Orange España" in ent_names  # MasOrange strictly normalized
+    assert "MasOrange" not in ent_names
+
+    # Full 4-step drill-down focused on ARCEP
+    dd_resp = client.post(
+        f"/api/events/{event_id}/drilldown",
+        json={"focus_entities": ["ARCEP"], "lookback_days": 365, "enable_web_trace": True},
+    )
+    assert dd_resp.status_code == 200
+    dd = dd_resp.json()
+    assert dd["from_cache"] is False
+    assert dd["overall_verdict"] == "CONSISTENT_EVOLUTION"
+    assert len(dd["entity_reports"]) == 1
+
+    arcep_rep = dd["entity_reports"][0]
+    assert arcep_rep["evolution_verdict"] == "CONSISTENT_EVOLUTION"
+    assert arcep_rep["evidence_stats"]["archive_count"] == 1
+    assert arcep_rep["evidence_stats"]["web_trace_count"] == 1
+    # Hallucinated E999-only node must have been stripped; remaining 3 nodes ordered oldest -> newest with E0 last
+    assert len(arcep_rep["timeline"]) == 3
+    assert [t["date"] for t in arcep_rep["timeline"]] == ["2026-03-15", "2026-07-20", "2026-12-04"]
+    assert arcep_rep["timeline"][-1]["is_current_source"] is True
+    # Verify 100% real-source URL grounding (no E999 citation survived)
+    all_cite_ids = {c["evidence_id"] for t in arcep_rep["timeline"] for c in t["citations"]}
+    assert "E999" not in all_cite_ids
+    assert all(t["original_url"].startswith("https://www.arcep.fr/") for t in arcep_rep["timeline"])
+    # Step 3 milestones & viewpoint phrases
+    assert len(arcep_rep["consistency_analysis"]["milestones"]) == 2
+    assert "按期退网不动摇" in arcep_rep["consistency_analysis"]["key_viewpoint_phrases"]
+
+    # Zero-DB persistence check (JSON + Markdown + index.json)
+    json_rel = dd["json_path"].removeprefix("data/")
+    md_rel = dd["markdown_path"].removeprefix("data/")
+    assert archive.storage.exists(json_rel)
+    assert archive.storage.exists(md_rel)
+    assert archive.storage.exists("analytics/drilldowns/index.json")
+    assert "按期退网不动摇" in (archive.storage.read_text(md_rel) or "")
+
+    # Cache hit check & saved history listing / retrieval
+    dd_cached = client.post(
+        f"/api/events/{event_id}/drilldown",
+        json={"focus_entities": ["ARCEP"], "lookback_days": 365, "enable_web_trace": True},
+    )
+    assert dd_cached.status_code == 200
+    assert dd_cached.json()["from_cache"] is True
+    assert dd_cached.json()["drilldown_id"] == dd["drilldown_id"]
+
+    hist_list = client.get(f"/api/events/{event_id}/drilldowns")
+    assert hist_list.status_code == 200
+    assert hist_list.json()["total"] == 1
+
+    fetched = client.get(f"/api/drilldowns/{dd['drilldown_id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["drilldown_id"] == dd["drilldown_id"]
+
+
+def test_source_drilldown_conflict_attribution_and_heuristic_fallback(isolated_settings: Settings) -> None:
+    """Verify Step 4 conflict attribution with grounded arguments, insufficient-history guardrail, and offline heuristic fallback."""
+    archive = ArchiveEngine(isolated_settings)
+    llm_stub = DeterministicStubLLM()
+
+    # Early supportive event vs. recent delay/warning event for Orange Business sovereign cloud
+    archive.ingest_event(
+        {
+            "title": "Orange Business 确认加速 Bleu 主权云 2026 Q2 全面商用",
+            "title_original": "Orange Business confirms accelerated Bleu sovereign cloud launch Q2 2026",
+            "published_at": "2026-02-10T09:00:00Z",
+            "published_date": "2026-02-10",
+            "primary_bu": "OB",
+            "dimensions": ["TECH_NETWORK", "ECOSYSTEM_VENDOR"],
+            "importance": 4,
+            "summary_points": ["Orange Business 承诺加速 Bleu 主权云部署并在 2026 Q2 完成 SecNumCloud 认证与全面商用。"],
+            "entities": {"executives": ["Aliette Mousnier-Lompré"], "regulators": [], "vendors_partners": ["Bleu"], "competitors": []},
+            "evidence_quote": "Orange Business commits to accelerate Bleu sovereign cloud launch in Q2 2026.",
+            "source_channel": "OFFICIAL",
+            "source_name": "orange-business.com",
+            "original_url": "https://www.orange-business.com/en/press/bleu-q2-2026-launch",
+        },
+        embedding=llm_stub.embed_text("Orange Business Bleu sovereign cloud launch"),
+        reference_date=date(2026, 12, 7),
+    )
+
+    cur = archive.ingest_event(
+        {
+            "title": "Orange Business 警示 Bleu 主权云认证延期并下调年内政企迁移预期",
+            "title_original": "Orange Business warns of Bleu sovereign cloud certification delay and cuts migration target",
+            "published_at": "2026-12-05T10:00:00Z",
+            "published_date": "2026-12-05",
+            "primary_bu": "OB",
+            "dimensions": ["TECH_NETWORK", "ECOSYSTEM_VENDOR"],
+            "importance": 5,
+            "summary_points": ["受 SecNumCloud 审计周期拉长影响，Orange Business 警示 Bleu 全面商用推迟并下调年内迁移目标。"],
+            "entities": {"executives": ["Aliette Mousnier-Lompré"], "regulators": [], "vendors_partners": ["Bleu"], "competitors": []},
+            "evidence_quote": "Orange Business warns Bleu sovereign cloud certification delay forces a downward target revision.",
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "lesechos.fr",
+            "original_url": "https://www.lesechos.fr/tech/orange-business-bleu-delay-2026",
+        },
+        embedding=llm_stub.embed_text("Orange Business Bleu sovereign cloud delay"),
+        reference_date=date(2026, 12, 7),
+    )
+    event_id = cur["event"]["event_id"]
+    source_id = cur["event"]["sources"][0]["source_id"]
+
+    # 1) LLM Conflict Attribution mode
+    class ConflictDrilldownLLM(DeterministicStubLLM):
+        has_gemini_key = True
+
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            return []
+
+        def generate_json(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            schema_name = getattr(kwargs.get("response_schema"), "__name__", "")
+            if schema_name == "EntityExtractionLLMOutput":
+                return {
+                    "topic_focus": "Bleu 主权云商用与认证节奏",
+                    "topic_keywords": ["Bleu", "sovereign", "cloud", "Orange Business"],
+                    "source_core_consensus": "Orange Business 对 Bleu 主权云短期商用节奏转向审慎并下调年内迁移目标。",
+                    "entities": [
+                        {
+                            "entity_name": "OBS",
+                            "entity_aliases": ["Orange Business", "OBS"],
+                            "entity_type": "ORGANIZATION",
+                            "role_or_title": "Orange 企业级业务板块",
+                            "core_stance": "警示认证延期并下调年内政企迁移预期。",
+                            "stance_polarity": "CAUTIOUS",
+                            "evidence_quote": "Orange Business warns Bleu certification delay.",
+                            "search_queries": ["Orange Business Bleu sovereign cloud"],
+                        }
+                    ],
+                }
+            return {
+                "timeline_overview": "从 2026 年 2 月的高调加速承诺转向 12 月的延期警示与目标下调，口径出现明显反转。",
+                "evolution_verdict": "CONFLICT_OR_SHIFT",
+                "verdict_confidence": 0.89,
+                "verdict_rationale": "2 月承诺 Q2 全面商用与 12 月披露认证延期及目标下调存在直接冲突。",
+                "timeline": [
+                    {
+                        "date": "2026-02-10",
+                        "headline": "承诺 Q2 加速商用",
+                        "stance_summary": "乐观预计 2026 Q2 完成认证并全面商用。",
+                        "stance_tag": "积极承诺",
+                        "evidence_ids": ["E1"],
+                    },
+                    {
+                        "date": "2026-12-05",
+                        "headline": "警示认证延期并下调迁移目标",
+                        "stance_summary": "承认审计周期超出预期，年内政企迁移目标下修。",
+                        "stance_tag": "立场下调",
+                        "evidence_ids": ["E0"],
+                    },
+                ],
+                "consistency_analysis": {"core_thread": "", "milestones": [], "key_viewpoint_phrases": []},
+                "conflict_analysis": {
+                    "has_material_conflict": True,
+                    "conflict_summary": "Bleu 主权云商用节奏由乐观加速转为延期下修。",
+                    "prior_position": "2026-02：承诺 2026 Q2 完成 SecNumCloud 认证并全面商用。",
+                    "current_position": "2026-12：警示认证延期并下调年内政企迁移目标。",
+                    "conflict_points": [
+                        {
+                            "dimension": "认证与商用时间表",
+                            "earlier_statement": "承诺 2026 Q2 完成认证并全面落地。",
+                            "earlier_date": "2026-02-10",
+                            "later_statement": "披露认证延期并下调年内迁移预期。",
+                            "later_date": "2026-12-05",
+                            "shift_type": "REVERSAL",
+                            "earlier_evidence_ids": ["E1"],
+                            "later_evidence_ids": ["E0"],
+                        }
+                    ],
+                    "change_drivers": [
+                        {
+                            "driver_category": "监管与合规审计周期",
+                            "reason": "法国 SecNumCloud 高等级主权安全审计复杂度高于初期预期，迫使管理层校准交付承诺。",
+                            "supporting_arguments": [
+                                "2026 年 12 月报道明确指出 SecNumCloud 审计周期拉长直接拖累商用节奏。",
+                                "前期 2 月发布口径基于理想化合规假设，未充分计入政企客户迁移验收窗口。",
+                            ],
+                            "evidence_ids": ["E1", "E0"],
+                        }
+                    ],
+                },
+            }
+
+    app_conflict = create_app(settings=isolated_settings, llm_client=ConflictDrilldownLLM())
+    client_conflict = TestClient(app_conflict)
+    resp = client_conflict.post(
+        f"/api/events/{event_id}/drilldown",
+        json={"source_id": source_id, "lookback_days": 365, "enable_web_trace": False},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["overall_verdict"] == "CONFLICT_OR_SHIFT"
+    rep = data["entity_reports"][0]
+    assert rep["entity_name"] == "Orange Business"  # OBS normalized
+    assert rep["conflict_analysis"]["has_material_conflict"] is True
+    assert len(rep["conflict_analysis"]["conflict_points"]) == 1
+    assert rep["conflict_analysis"]["conflict_points"][0]["shift_type"] == "REVERSAL"
+    assert len(rep["conflict_analysis"]["change_drivers"]) == 1
+    assert len(rep["conflict_analysis"]["change_drivers"][0]["supporting_arguments"]) == 2
+    assert len(rep["conflict_analysis"]["change_drivers"][0]["citations"]) == 2
+
+    # 2) Offline heuristic fallback mode (has_gemini_key=False)
+    app_heur = create_app(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    client_heur = TestClient(app_heur)
+    heur_resp = client_heur.post(
+        f"/api/events/{event_id}/drilldown",
+        json={
+            "source_id": source_id,
+            "focus_entities": ["Orange Business"],
+            "lookback_days": 365,
+            "enable_web_trace": False,
+            "force_refresh": True,
+        },
+    )
+    assert heur_resp.status_code == 200
+    heur_data = heur_resp.json()
+    assert heur_data["stats"]["analysis_mode"] == "heuristic"
+    assert heur_data["entity_reports"][0]["evolution_verdict"] == "CONFLICT_OR_SHIFT"
+    assert heur_data["entity_reports"][0]["conflict_analysis"]["has_material_conflict"] is True
+    assert len(heur_data["entity_reports"][0]["conflict_analysis"]["change_drivers"]) >= 1
+
+    # 3) Insufficient-history guardrail: 0 historical hits forces INSUFFICIENT_HISTORY even if LLM claims otherwise
+    guard_resp = client_conflict.post(
+        f"/api/events/{event_id}/drilldown",
+        json={
+            "focus_entities": ["NonexistentBrandXYZ"],
+            "lookback_days": 365,
+            "enable_web_trace": False,
+            "force_refresh": True,
+        },
+    )
+    assert guard_resp.status_code == 200
+    assert guard_resp.json()["entity_reports"][0]["evolution_verdict"] == "INSUFFICIENT_HISTORY"
+
+
+def test_bu_sub_unit_taxonomy_and_refresh_review_with_extra_focus(isolated_settings: Settings) -> None:
+    """Verify official 38 BU sub_units taxonomy and scoped refresh review/execution with sub_unit, custom_keywords, and extra_focus."""
+    recorded_queries: list[str] = []
+
+    class RecordingStubLLM(DeterministicStubLLM):
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            recorded_queries.append(query)
+            return [
+                SearchResult(
+                    title="Orange Cyberdefense expands AI threat detection across EMEA",
+                    url="https://www.orangecyberdefense.com/en/news/ai-threat-detection-2026",
+                    snippet="Orange Cyberdefense unveiled AI-augmented SOC capabilities for enterprise clients in EMEA.",
+                    source_name="orangecyberdefense.com",
+                    published_at="2026-12-06T09:00:00Z",
+                    provider="stub",
+                )
+            ]
+
+    app = create_app(settings=isolated_settings, llm_client=RecordingStubLLM())
+    client = TestClient(app)
+
+    # 1. Verify /api/dashboard exposes all 38 official sub_units across 5 BUs
+    dash = client.get("/api/dashboard")
+    assert dash.status_code == 200
+    bus = dash.json()["taxonomy"]["business_units"]
+    sub_counts = {k: len(v.get("sub_units") or []) for k, v in bus.items()}
+    assert sub_counts == {"GROUP": 4, "FRANCE": 3, "EUROPE": 7, "OMEA": 19, "OB": 5}
+
+    group_codes = {s["code"] for s in bus["GROUP"]["sub_units"]}
+    assert {"ORANGE_INNOVATION", "ORANGE_WHOLESALE", "TOTEM", "ORANGE_VENTURES"} == group_codes
+    france_codes = {s["code"] for s in bus["FRANCE"]["sub_units"]}
+    assert {"FRANCE_RETAIL", "FRANCE_PRO_PME", "ORANGE_CONCESSIONS"} == france_codes
+    omea_codes = {s["code"] for s in bus["OMEA"]["sub_units"]}
+    assert {"OMEA_MONEY_MAXIT", "MAURITIUS_TELECOM", "ORANGE_SENEGAL", "ORANGE_EGYPT"}.issubset(omea_codes)
+    ob_codes = {s["code"] for s in bus["OB"]["sub_units"]}
+    assert {"OB_FRANCE", "OB_EMEA", "OB_AMERICAS", "OB_APAC", "ORANGE_CYBERDEFENSE"} == ob_codes
+
+    # 2. Verify /api/refresh/estimate returns reviewable keywords, semantic_intent & queries_preview for sub_unit
+    est_resp = client.post(
+        "/api/refresh/estimate",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "OB",
+            "sub_unit": "ORANGE_CYBERDEFENSE",
+        },
+    )
+    assert est_resp.status_code == 200
+    est = est_resp.json()
+    assert est["valid_scope"] is True
+    assert est["scope_type"] == "sub_unit"
+    assert est["sub_unit"] == "ORANGE_CYBERDEFENSE"
+    assert len(est["default_keywords"]) >= 2
+    assert "Orange Cyberdefense" in est["semantic_intent"]
+    assert len(est["queries_preview"]) >= 1
+
+    # 3. Verify re-preview and execution with user-edited custom_keywords + extra_focus
+    est2_resp = client.post(
+        "/api/refresh/estimate",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "OB",
+            "sub_unit": "ORANGE_CYBERDEFENSE",
+            "custom_keywords": ["Orange Cyberdefense Mistral AI"],
+            "extra_focus": "NIS2 sovereign SOC expansion",
+        },
+    )
+    assert est2_resp.status_code == 200
+    est2 = est2_resp.json()
+    assert est2["applied_keywords"] == ["Orange Cyberdefense Mistral AI"]
+    assert "NIS2 sovereign SOC expansion" in est2["semantic_intent"]
+    preview_qs = " || ".join(q["q"] for q in est2["queries_preview"])
+    assert "Mistral AI" in preview_qs
+    assert "NIS2 sovereign SOC expansion" in preview_qs
+
+    run_resp = client.post(
+        "/api/refresh",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "OB",
+            "sub_unit": "ORANGE_CYBERDEFENSE",
+            "custom_keywords": ["Orange Cyberdefense Mistral AI"],
+            "extra_focus": "NIS2 sovereign SOC expansion",
+            "confirmed_over_limit": True,
+            "fast_mode": True,
+        },
+    )
+    assert run_resp.status_code == 200
+    run_data = run_resp.json()
+    assert run_data["scope_type"] == "sub_unit"
+    assert run_data["sub_unit"] == "ORANGE_CYBERDEFENSE"
+    assert run_data["extra_focus"] == "NIS2 sovereign SOC expansion"
+    assert any("Mistral AI" in q for q in recorded_queries)
+    assert any("NIS2 sovereign SOC expansion" in q for q in recorded_queries)
+
+
+def test_focus_first_lookback_window_and_refresh_audit_persistence(isolated_settings: Settings) -> None:
+    """Verify focus-first suppression of broad default queries, configurable lookback_days, and state.json audit persistence."""
+    search_calls: list[dict[str, Any]] = []
+    today = date.today()
+    recent_iso = (today - timedelta(days=2)).isoformat()
+    historical_iso = (today - timedelta(days=65)).isoformat()
+
+    class FocusAuditStubLLM(DeterministicStubLLM):
+        @property
+        def has_gemini_key(self) -> bool:
+            return False
+
+        def embed_text(self, text: str) -> np.ndarray:
+            return _unit_vec(2) if ("频谱" in text or "spectrum" in text.lower() or "UKE" in text) else _unit_vec(9)
+
+        def generate_json(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if "historical-milestone" in prompt or "spectrum roadmap" in prompt.lower():
+                return {
+                    "is_relevant_to_orange": True,
+                    "is_relevant_to_watchlist": False,
+                    "is_high_signal_intelligence": True,
+                    "title": "Orange Polska 公布 5G SA 3.6 GHz 频谱与 15 亿兹罗提投资路线图",
+                    "primary_bu": "EUROPE",
+                    "related_bus": ["GROUP"],
+                    "dimensions": ["STRATEGY_TECH", "SERVICE_POLICY"],
+                    "importance": 4,
+                    "summary_points": [
+                        "Orange Polska 向波兰监管机构 UKE 披露 5G SA 独立组网频谱部署时间表。",
+                        "计划投入超过 15 亿兹罗提资本开支用于独立 5G 与 FTTH 基础设施升级。",
+                        "聚焦 3.6 GHz C-band 核心城区覆盖与企业级低时延切片场景。",
+                    ],
+                    "strategic_significance": "明确波兰市场向 5G SA 演进的资本开支节奏与频谱路径。",
+                    "future_impact": "未来 6-18 个月将推动波兰 B2B 专网与网络切片商业化。",
+                    "evidence_quote": "Orange Polska detailed its 5G SA deployment schedule with UKE.",
+                    "evidence_quote_zh": "Orange Polska 向 UKE 详细说明了其 5G SA 部署计划。",
+                    "language": "en",
+                    "published_date": historical_iso,
+                    "entities": {"regulators": ["UKE"], "vendors_partners": ["Ericsson"]},
+                }
+            return {
+                "is_relevant_to_orange": True,
+                "is_relevant_to_watchlist": False,
+                "is_high_signal_intelligence": True,
+                "title": "Orange Polska 在华沙与克拉科夫启动 5G SA 商用首发测试",
+                "primary_bu": "EUROPE",
+                "related_bus": ["GROUP"],
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 5,
+                "summary_points": [
+                    "Orange Polska 联合爱立信在波兰启动 5G SA 独立组网商用首发测试。",
+                    "支持云原生 5G 核心网、网络切片及 1.2 Gbps 峰值速率，首期投资 5 亿兹罗提。",
+                    "率先覆盖华沙与克拉科夫核心企业与工业园区客户。",
+                ],
+                "strategic_significance": "标志着 Orange 欧洲子网继法国/西班牙后加速推进 5G SA 独立组网商业落地。",
+                "future_impact": "预计将加速波兰企业级切片服务变现，带动竞品 Play 与 Plus 跟进。",
+                "evidence_quote": "Orange Polska announced the commercial debut of 5G SA services in Poland.",
+                "evidence_quote_zh": "Orange Polska 宣布在波兰正式开启 5G SA 服务商业首发。",
+                "language": "en",
+                "published_date": recent_iso,
+                "entities": {"vendors_partners": ["Ericsson"]},
+            }
+
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            search_calls.append({"query": query, "days": kwargs.get("days"), "language": kwargs.get("language")})
+            return [
+                SearchResult(
+                    title="Orange Polska launches 5G SA commercial trials across Poland",
+                    url="https://newsroom.orange.pl/orange-polska-5g-sa-launch-recent",
+                    snippet=(
+                        "Orange Polska officially launched 5G SA standalone network trials with Ericsson core "
+                        "supporting network slicing and 1.2 Gbps peak speeds across Warsaw and Krakow."
+                    ),
+                    source_name="newsroom.orange.pl",
+                    published_at=f"{recent_iso}T08:30:00Z",
+                    provider="stub",
+                    raw_content=(
+                        "Orange Polska announced the commercial debut of 5G SA (Standalone) services in Poland, "
+                        "deploying a cloud-native 5G Core with Ericsson and targeting enterprise slicing and low-latency "
+                        "industrial use cases with 500M PLN network investment across Warsaw and Krakow. "
+                        "Executives highlighted that the 5G SA architecture unlocks differentiated SLA enterprise connectivity, "
+                        "energy-efficient RAN automation, and sovereign network capabilities aligned with Orange Group's "
+                        "Trust the Future 2026-2028 strategy and European telecom modernization benchmarks."
+                    ),
+                ),
+                SearchResult(
+                    title="Orange Polska 5G SA spectrum roadmap milestone in Q3",
+                    url="https://www.lightreading.com/5g/orange-polska-5g-sa-historical-milestone",
+                    snippet=(
+                        "Orange Polska outlined its 5G SA standalone spectrum strategy and 3.6 GHz C-band deployment "
+                        "roadmap with Polish regulator UKE."
+                    ),
+                    source_name="lightreading.com",
+                    published_at=f"{historical_iso}T10:00:00Z",
+                    provider="stub",
+                    raw_content=(
+                        "Two months earlier, Orange Polska detailed its 5G SA deployment schedule with Polish telecom "
+                        "regulator UKE and infrastructure partners, committing over 1.5 billion PLN CapEx to standalone 5G "
+                        "3.6 GHz C-band sites and nationwide FTTH expansion. The announcement emphasized spectrum efficiency, "
+                        "core network virtualization, and multi-year investment discipline to sustain EBITDAaL growth across "
+                        "the Polish mobile and fixed broadband market while preparing for industrial 5G slicing adoption."
+                    ),
+                ),
+            ]
+
+    app = create_app(settings=isolated_settings, llm_client=FocusAuditStubLLM())
+    client = TestClient(app)
+
+    # 1. Focus-first default: extra_focus WITHOUT custom_keywords suppresses broad Orange Polska defaults
+    est_focus = client.post(
+        "/api/refresh/estimate",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "EUROPE",
+            "sub_unit": "ORANGE_POLSKA",
+            "extra_focus": "5G SA launch",
+            "lookback_days": 90,
+        },
+    )
+    assert est_focus.status_code == 200
+    ef = est_focus.json()
+    assert ef["focus_only_mode"] is True
+    assert ef["lookback_days"] == 90
+    assert ef["include_default_queries"] is False
+    preview_qs_focus = [q["q"] for q in ef["queries_preview"]]
+    assert len(preview_qs_focus) == 1
+    assert "5G SA launch" in preview_qs_focus[0]
+    assert not any("Liudmila Climoc" in q or "Play" in q for q in preview_qs_focus)
+
+    # 2. Opt-in stacking: include_default_queries=True includes broad Orange Polska defaults alongside focus
+    est_stacked = client.post(
+        "/api/refresh/estimate",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "EUROPE",
+            "sub_unit": "ORANGE_POLSKA",
+            "extra_focus": "5G SA launch",
+            "lookback_days": 90,
+            "include_default_queries": True,
+        },
+    )
+    assert est_stacked.status_code == 200
+    es = est_stacked.json()
+    assert es["focus_only_mode"] is False
+    assert es["include_default_queries"] is True
+    preview_qs_stacked = [q["q"] for q in es["queries_preview"]]
+    assert len(preview_qs_stacked) >= 2
+    assert any("5G SA launch" in q for q in preview_qs_stacked)
+    assert any("Liudmila Climoc" in q or "Play" in q for q in preview_qs_stacked)
+
+    # 3. Execute focus-first refresh with lookback_days=90 and verify search days, added_sources & state.json audit
+    run_resp = client.post(
+        "/api/refresh",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "EUROPE",
+            "sub_unit": "ORANGE_POLSKA",
+            "extra_focus": "5G SA launch",
+            "lookback_days": 90,
+            "include_default_queries": False,
+            "confirmed_over_limit": True,
+            "fast_mode": True,
+        },
+    )
+    assert run_resp.status_code == 200
+    rdata = run_resp.json()
+    assert rdata["focus_only_mode"] is True
+    assert rdata["lookback_days"] == 90
+    assert rdata["include_default_queries"] is False
+    assert len(search_calls) == 2  # Lane A (Authority Whitelist) + Lane C (Open Web)
+    assert all(c["days"] == 90 for c in search_calls)
+    assert all("5G SA launch" in c["query"] for c in search_calls)
+    assert not any("Liudmila Climoc" in c["query"] for c in search_calls)
+
+    # Verify added_sources includes both the recent active hit and the >30d historical archive hit
+    added = rdata["added_sources"]
+    assert len(added) == 2
+    by_url = {item["original_url"]: item for item in added}
+    assert by_url["https://newsroom.orange.pl/orange-polska-5g-sa-launch-recent"]["in_active_30d"] is True
+    assert by_url["https://www.lightreading.com/5g/orange-polska-5g-sa-historical-milestone"]["in_active_30d"] is False
+
+    # Verify state.json persisted full audit trail
+    persisted_state = app.state.archive.load_state()
+    assert persisted_state["last_sub_unit"] == "ORANGE_POLSKA"
+    assert persisted_state["last_extra_focus"] == "5G SA launch"
+    assert persisted_state["last_lookback_days"] == 90
+    assert persisted_state["last_include_default_queries"] is False
+    assert any(q.startswith("[权威白名单]") and "5G SA launch" in q for q in persisted_state["last_executed_queries"])
+    assert any(q == search_calls[-1]["query"] for q in persisted_state["last_executed_queries"])
+    assert len(persisted_state["last_added_sources"]) == 2
+
+
+def test_same_batch_dedup_and_duplicate_card_consolidation(isolated_settings: Settings) -> None:
+    """Verify real-time intra-batch dedup (without rebuilding active_30d) and anchor-gated consolidation of legacy duplicates."""
+    archive = ArchiveEngine(isolated_settings)
+    today = date.today()
+    d0 = today.isoformat()
+    d2 = (today - timedelta(days=2)).isoformat()
+
+    # Pre-seed an empty/stale active_30d.json to prove ingest_event no longer reads stale feed snapshots
+    archive.rebuild_active_feed(reference_date=today)
+
+    def _vec_with_cos(base: np.ndarray, ortho: np.ndarray, target_cos: float) -> np.ndarray:
+        sin_val = float(np.sqrt(max(0.0, 1.0 - target_cos * target_cos)))
+        v = target_cos * base + sin_val * ortho
+        return (v / float(np.linalg.norm(v))).astype(np.float32)
+
+    e0 = np.zeros((16,), dtype=np.float32)
+    e0[0] = 1.0
+    e1 = np.zeros((16,), dtype=np.float32)
+    e1[1] = 1.0
+    e2 = np.zeros((16,), dtype=np.float32)
+    e2[2] = 1.0
+    e3 = np.zeros((16,), dtype=np.float32)
+    e3[3] = 1.0
+
+    # 1. Same-batch Article 1 -> inserted
+    r1 = archive.ingest_event(
+        {
+            "title": "Orange Polska 与 Play 签署长期双边漫游协议",
+            "published_at": f"{d0}T07:40:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["双方签署长期双边国内漫游协议强化网络韧性"],
+            "source_channel": "OFFICIAL",
+            "source_name": "biuroprasowe.orange.pl",
+            "original_url": "https://biuroprasowe.orange.pl/play-roaming-official",
+            "entities": {"competitors": ["Play"]},
+        },
+        e0,
+        reference_date=today,
+    )
+    assert r1["action"] == "inserted"
+    eid1 = r1["event_id"]
+
+    # 2. Same-batch Article 2 (WITHOUT calling rebuild_active_feed!) cosine=0.95 >= 0.84 -> MUST merge immediately!
+    r2 = archive.ingest_event(
+        {
+            "title": "Play 与 Orange Polska 达成 2G/4G 国内漫游互备协议",
+            "published_at": f"{d0}T07:44:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 3,
+            "summary_points": ["波兰媒体报道双方互开基站提升农村与应急覆盖"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "telix.pl",
+            "original_url": "https://telix.pl/play-orange-roaming-same-batch",
+            "entities": {"competitors": ["Play"]},
+        },
+        _vec_with_cos(e0, e1, 0.95),
+        reference_date=today,
+    )
+    assert r2["action"] == "merged"
+    assert r2["event_id"] == eid1
+
+    # 3. Same-batch Article 3: soft band cosine=0.825 + same BU + 2d gap + shared entity 'Play' -> MUST merge!
+    r3 = archive.ingest_event(
+        {
+            "title": "波兰两大运营商 Orange 与 Play 启动应急双网漫游灾备",
+            "published_at": f"{d2}T09:00:00Z",
+            "published_date": d2,
+            "primary_bu": "EUROPE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 3,
+            "summary_points": ["紧急情况下用户可自动切入对方网络"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "rmf.fm",
+            "original_url": "https://rmf.fm/play-orange-emergency-roaming",
+            "entities": {"competitors": ["Play"]},
+        },
+        _vec_with_cos(e0, e2, 0.825),
+        reference_date=today,
+    )
+    assert r3["action"] == "merged"
+    assert r3["event_id"] == eid1
+    assert len(r3["event"]["sources"]) == 3
+
+    # 4. Distinct article below soft band (cosine=0.79 < 0.815) -> stays separate
+    r4 = archive.ingest_event(
+        {
+            "title": "Orange Polska 公布 2027 年光纤入户资本开支指引",
+            "published_at": f"{d0}T10:00:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["MARKET_FINANCIAL"],
+            "importance": 3,
+            "summary_points": ["聚焦 FTTH 投资与 ARPU 提升"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "parkiet.com",
+            "original_url": "https://parkiet.com/orange-polska-ftth-capex",
+            "entities": {"competitors": ["Play"]},
+        },
+        _vec_with_cos(e0, e3, 0.79),
+        reference_date=today,
+    )
+    assert r4["action"] == "inserted"
+    assert r4["event_id"] != eid1
+
+    # 5. Legacy duplicate consolidation test: seed 2 duplicate 5G SA cards + 1 PRIVATE_LOCAL card with skip_semantic_dedup=True
+    b5g = np.zeros((16,), dtype=np.float32)
+    b5g[8] = 1.0
+    o5g = np.zeros((16,), dtype=np.float32)
+    o5g[9] = 1.0
+
+    d_a = archive.ingest_event(
+        {
+            "title": "Orange Polska 技术上已准备好随时推出 5G SA 商用网络",
+            "published_at": f"{d0}T12:00:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["技术团队已完成 5G SA 核心网就绪测试"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.pl",
+            "original_url": "https://newsroom.orange.pl/5g-sa-ready-official",
+            "entities": {"vendors_partners": ["Ericsson"]},
+        },
+        b5g,
+        skip_semantic_dedup=True,
+        reference_date=today,
+    )
+    d_b = archive.ingest_event(
+        {
+            "title": "Orange Polska：5G SA 已就绪，正等待商业场景落地",
+            "published_at": f"{d0}T12:01:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 3,
+            "summary_points": ["波兰媒体援引管理层表态称 5G SA 随时可启用"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "stockwatch.pl",
+            "original_url": "https://stockwatch.pl/orange-polska-5g-sa-dup",
+            "entities": {"vendors_partners": ["Ericsson"]},
+        },
+        _vec_with_cos(b5g, o5g, 0.94),
+        skip_semantic_dedup=True,
+        reference_date=today,
+    )
+    d_priv = archive.ingest_event(
+        {
+            "title": "【内部独家】Orange Polska 5G SA 商用启动时间表与定价策略",
+            "published_at": f"{d0}T12:02:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 5,
+            "summary_points": ["内部独家信源，必须保留独立卡片不被公网新闻吸收"],
+            "source_channel": "PRIVATE_LOCAL",
+            "source_name": "本地私有信源",
+            "original_url": "private://local/orange-polska-5g-sa-memo",
+        },
+        _vec_with_cos(b5g, o5g, 0.96),
+        skip_semantic_dedup=True,
+        reference_date=today,
+    )
+    master_id = d_a["event_id"]
+    slave_id = d_b["event_id"]
+    priv_id = d_priv["event_id"]
+
+    # Attach watchlist to slave_id so we verify watchlist remapping on consolidation
+    save_watchlist(
+        isolated_settings,
+        [
+            {
+                "id": "wl_5gsa_test",
+                "title": "Orange Polska 5G SA 追踪",
+                "primary_bu": "EUROPE",
+                "status": "ACTIVE",
+                "created_date": d0,
+                "last_updated_date": d0,
+                "observation_due_date": (today + timedelta(days=7)).isoformat(),
+                "keywords": ["Orange Polska", "5G SA"],
+                "linked_event_ids": [slave_id],
+            }
+        ],
+    )
+
+    dry = archive.consolidate_duplicate_events(months=2, dry_run=True, reference_date=today)
+    assert dry["merged_cards_count"] == 1
+    assert dry["merges"][0]["master_event_id"] == master_id
+
+    real = archive.consolidate_duplicate_events(months=2, dry_run=False, reference_date=today)
+    assert real["merged_cards_count"] == 1
+    assert real["clusters_consolidated"] == 1
+
+    feed_after, _ = archive.load_active_feed()
+    active_ids = {e["event_id"] for e in feed_after["events"]}
+    assert master_id in active_ids
+    assert slave_id not in active_ids
+    assert priv_id in active_ids  # PRIVATE_LOCAL strictly preserved
+
+    master_ev = next(e for e in feed_after["events"] if e["event_id"] == master_id)
+    assert len(master_ev["sources"]) == 2
+    assert master_ev["synthesis_mode"] == "MULTI_SOURCE"
+
+    # Verify url_dedup_index & watchlist were remapped from slave_id -> master_id
+    dedup = archive.load_url_dedup_index()
+    assert dedup[url_hash("https://stockwatch.pl/orange-polska-5g-sa-dup")]["event_id"] == master_id
+    wl_after = load_watchlist(isolated_settings)
+    assert wl_after[0]["linked_event_ids"] == [master_id]
+
+
+def test_phase1_three_lane_authority_rerank_and_corroborating_only_gate(isolated_settings: Settings) -> None:
+    """Verify Phase 1: three-lane include_domains routing, pre-fetch rerank, corroborating-only gate, and Brave locales."""
+    from backend.collector import IntelCollector, evaluate_source_quality
+    from backend.llm_search_client import BRAVE_LANG_MAP
+
+    # 1. Expanded Brave locales & upgraded taxonomy policy/RSS
+    for lang in ("en", "fr", "es", "pl", "ar", "ro", "nl", "sk", "de", "pt"):
+        assert lang in BRAVE_LANG_MAP
+
+    collector = IntelCollector(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    qp = collector.quality_policy
+    assert "tier1_domains_by_bu" in qp
+    assert "vendor_partner_domains" in qp
+    assert "corroborating_only_domains" in qp
+    fr_rss = collector.taxonomy["business_units"]["FRANCE"]["rss_seeds"]
+    assert not any("alloforfait.fr" in r for r in fr_rss)
+    assert any("arcep.fr" in r for r in fr_rss)
+
+    # 2. Pre-fetch reranker places OFFICIAL/PARTNER/VENDOR/TIER1 strictly ahead of TIER3_CORROBORATING_ONLY
+    today_iso = date.today().isoformat()
+    raw_cands = [
+        SearchResult(
+            title="Orange Polska 5G SA news snippet",
+            url="https://www.frandroid.com/telecom/orange-polska-5g-sa-blog",
+            snippet="Consumer tech blog recap of Orange Polska 5G SA.",
+            source_name="frandroid.com",
+            published_at=f"{today_iso}T09:00:00Z",
+            provider="tavily",
+            raw_content="x" * 700,
+        ),
+        SearchResult(
+            title="Orange Polska 5G SA network post",
+            url="https://www.linkedin.com/posts/orange-polska-5g-sa",
+            snippet="Short LinkedIn post.",
+            source_name="linkedin.com",
+            published_at=f"{today_iso}T09:00:00Z",
+            provider="brave_news",
+        ),
+        SearchResult(
+            title="Ericsson and Orange Polska validate 5G SA cloud-native core",
+            url="https://www.ericsson.com/en/news/2026/12/orange-polska-5g-sa",
+            snippet="Ericsson joint press release with Orange Polska on 5G SA.",
+            source_name="ericsson.com",
+            published_at=f"{today_iso}T08:00:00Z",
+            provider="tavily_authority",
+            raw_content="x" * 900,
+        ),
+        SearchResult(
+            title="Orange Polska oficjalnie gotowe do wdrozenia 5G SA",
+            url="https://biuroprasowe.orange.pl/informacje-prasowe/orange-polska-5g-sa-gotowe",
+            snippet="Official Orange Polska press room announcement on 5G SA.",
+            source_name="biuroprasowe.orange.pl",
+            published_at=f"{today_iso}T08:30:00Z",
+            provider="tavily_authority",
+            raw_content="x" * 1000,
+        ),
+    ]
+    ranked = collector._rerank_candidates(
+        raw_cands,
+        focus_terms=["5G SA", "Orange Polska"],
+        authority_domains=collector._resolve_authority_domains("EUROPE", {"code": "ORANGE_POLSKA"}),
+    )
+    ranked_hosts = [sr.source_name for sr in ranked]
+    assert ranked_hosts[0] == "biuroprasowe.orange.pl"
+    assert ranked_hosts[1] == "ericsson.com"
+    assert ranked_hosts[-1] in ("frandroid.com", "linkedin.com")
+
+    # 3. Three-lane routing on non-fast scoped refresh (Authority + Vendor + Open Web)
+    lane_calls: list[dict[str, Any]] = []
+
+    class LaneRecordingLLM(DeterministicStubLLM):
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            lane_calls.append(
+                {
+                    "query": query,
+                    "include_domains": kwargs.get("include_domains"),
+                    "ensemble": kwargs.get("ensemble"),
+                    "days": kwargs.get("days"),
+                }
+            )
+            return []
+
+    app = create_app(settings=isolated_settings, llm_client=LaneRecordingLLM())
+    client = TestClient(app)
+    resp = client.post(
+        "/api/refresh",
+        json={
+            "scope_type": "sub_unit",
+            "bu": "EUROPE",
+            "sub_unit": "ORANGE_POLSKA",
+            "extra_focus": "5G SA Ericsson core",
+            "lookback_days": 30,
+            "fast_mode": False,
+            "confirmed_over_limit": True,
+        },
+    )
+    assert resp.status_code == 200
+    assert len(lane_calls) == 3
+    # Lane A: Authority Whitelist includes Orange Polska official + local trade + UKE
+    assert lane_calls[0]["include_domains"] is not None
+    assert "biuroprasowe.orange.pl" in lane_calls[0]["include_domains"]
+    assert "uke.gov.pl" in lane_calls[0]["include_domains"]
+    assert lane_calls[0]["ensemble"] is False
+    # Lane B: Vendor/Partner includes Ericsson & Nokia
+    assert lane_calls[1]["include_domains"] is not None
+    assert "ericsson.com" in lane_calls[1]["include_domains"]
+    assert "nokia.com" in lane_calls[1]["include_domains"]
+    assert lane_calls[1]["ensemble"] is False
+    # Lane C: Open-Web Ensemble
+    assert lane_calls[2]["include_domains"] is None
+    assert lane_calls[2]["ensemble"] is True
+
+    # 4. Corroborating-only gate: frandroid.com blocked from standalone insert, allowed to merge into existing official card
+    q_corrob = evaluate_source_quality(
+        url="https://www.frandroid.com/telecom/orange-france-2g-shutdown-recap",
+        title="Orange France 2G shutdown recap",
+        text="Orange France is completing its 2G shutdown schedule with ARCEP guidance affecting legacy handsets." * 6,
+        source_name="frandroid.com",
+        quality_policy=qp,
+        is_watchlist_hit=False,
+    )
+    assert q_corrob["authority_tier"] == "TIER3_CORROBORATING_ONLY"
+    assert q_corrob["corroborating_only"] is True
+
+    archive = ArchiveEngine(isolated_settings)
+    v0 = _unit_vec(5)
+    # Without existing card -> skipped_corroborating_only (no standalone primary card!)
+    skip_res = archive.ingest_event(
+        {
+            "title": "消费博客转述 Orange 法国 2G 退网进展",
+            "published_at": f"{today_iso}T10:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 3,
+            "summary_points": ["消费科技站转述 2G 退网新闻"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "frandroid.com",
+            "original_url": "https://www.frandroid.com/telecom/orange-france-2g-standalone-skip",
+        },
+        v0,
+        corroborating_only=True,
+    )
+    assert skip_res["action"] == "skipped_corroborating_only"
+
+    # Insert an official card first, then ingest corroborating_only frandroid article -> MUST merge as CORROBORATING!
+    off_res = archive.ingest_event(
+        {
+            "title": "Orange 法国官方确认本土 2G 网络全面退网完成",
+            "published_at": f"{today_iso}T09:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 4,
+            "summary_points": ["Orange 法国官方通告 2G 清频完成"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/france-2g-shutdown-official",
+        },
+        v0,
+        corroborating_only=False,
+    )
+    assert off_res["action"] == "inserted"
+
+    merge_res = archive.ingest_event(
+        {
+            "title": "消费博客佐证 Orange 法国 2G 退网完成",
+            "published_at": f"{today_iso}T11:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 3,
+            "summary_points": ["消费科技站补充终端用户影响细节"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "frandroid.com",
+            "original_url": "https://www.frandroid.com/telecom/orange-france-2g-merge-corrob",
+        },
+        _unit_vec(5, jitter=0.05),
+        corroborating_only=True,
+    )
+    assert merge_res["action"] == "merged"
+    assert merge_res["event_id"] == off_res["event_id"]
+    assert len(merge_res["event"]["sources"]) == 2
+
+
+def test_phase15_index_page_rejection_and_orange_primary_subject_gate(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase 1.5: block directory/author/press-review index URLs and competitor-only vendor/media articles."""
+    from backend.collector import IntelCollector, _is_low_value_page
+    from backend.config_utils import load_dimensions, today_utc
+
+    # 1. Directory, author, paginated, tag, and press-review roundup URLs must be rejected
+    blocked_cases = [
+        ("https://www.nokia.com/newsroom?h=1&t=telecommunications+providers", "Nokia Newsroom"),
+        ("https://www.jeuneafrique.com/auteurs/m-hajbi/page/6", "Articles par M. Hajbi"),
+        (
+            "https://www.arcep.fr/actualites/la-revue-de-presse/detail/n/les-titres-de-la-presse-du-7-decembre-2026.html",
+            "Les titres de la presse du 7 décembre 2026",
+        ),
+        ("https://www.telecoms.com/tag/5g-sa/", "5G SA Tag Archive"),
+        ("https://www.lightreading.com/news?page=3", "Light Reading News Page 3"),
+    ]
+    for bad_url, bad_title in blocked_cases:
+        assert _is_low_value_page(bad_url, bad_title) is True, f"Expected index page blocked: {bad_url}"
+
+    # Real single-article pages on those exact domains must pass
+    allowed_cases = [
+        (
+            "https://www.nokia.com/newsroom/nokia-and-orange-france-complete-live-network-tomography-trial",
+            "Nokia and Orange France complete live network tomography trial",
+        ),
+        (
+            "https://www.arcep.fr/actualites/les-communiques-de-presse/detail/n/cuivre-orange-2026.html",
+            "Arcep publie le calendrier de fermeture du cuivre d'Orange",
+        ),
+        (
+            "https://www.jeuneafrique.com/1789012/economie-entreprises/orange-omea-henique-interview/",
+            "Orange OMEA : Jérôme Hénique face aux défis de la fiscalité et de Starlink",
+        ),
+    ]
+    for good_url, good_title in allowed_cases:
+        assert _is_low_value_page(good_url, good_title) is False, f"Expected real article allowed: {good_url}"
+
+    # 2. Competitor-only vendor/media article (Bell Canada x Nokia x Nvidia) must be rejected both pre-LLM and post-LLM
+    class StubbornCompetitorLLM(DeterministicStubLLM):
+        def generate_json(self, prompt: str, **kwargs: Any) -> Any:
+            if "Bell Canada" in prompt:
+                # Even if an LLM erroneously marks a competitor article as relevant, post-LLM gate must catch it
+                return {
+                    "is_relevant_to_orange": True,
+                    "is_high_signal_intelligence": True,
+                    "is_relevant_to_watchlist": False,
+                    "title": "贝尔加拿大联手诺基亚与英伟达完成AI-RAN 5G通话测试",
+                    "published_date": today_utc().isoformat(),
+                    "primary_bu": "GROUP",
+                    "related_bus": ["GROUP"],
+                    "dimensions": ["STRATEGY_TECH"],
+                    "importance": 4,
+                    "summary_points": [
+                        "贝尔加拿大与诺基亚及英伟达完成AI-RAN 5G外场通话",
+                        "部署于加拿大商用实验网",
+                        "不涉及其他欧洲运营商",
+                    ],
+                    "strategic_significance": "展示北美运营商AI-RAN商用进展。",
+                    "future_impact": "推动北美与全球AI-RAN生态演进。",
+                    "entities": {"partners": ["Nokia", "Nvidia"]},
+                    "evidence_quote": "Bell Canada, Nokia and Nvidia completed an AI-RAN 5G call in Canada.",
+                    "evidence_quote_zh": "贝尔加拿大、诺基亚与英伟达在加拿大完成AI-RAN 5G通话。",
+                }
+            return {
+                "is_relevant_to_orange": True,
+                "is_high_signal_intelligence": True,
+                "is_relevant_to_watchlist": False,
+                "title": "诺基亚与Orange France完成全球首个服务提供商网络层析成像现网测试",
+                "published_date": today_utc().isoformat(),
+                "primary_bu": "FRANCE",
+                "related_bus": ["FRANCE"],
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 4,
+                "summary_points": [
+                    "Orange France联手诺基亚在现网完成服务提供商网络层析成像测试",
+                    "面向5G与光纤传输网实现毫秒级端到端质量感知",
+                    "将于2027年逐步推广至欧洲干线网络",
+                ],
+                "strategic_significance": "强化Orange自智网络与低时延运维能力。",
+                "future_impact": "降低核心网故障定位成本并提升企业SLA。",
+                "entities": {"partners": ["Nokia"]},
+                "evidence_quote": "Nokia and Orange France have completed the first live network tomography trial.",
+                "evidence_quote_zh": "诺基亚与Orange France已完成全球首个现网网络层析成像测试。",
+            }
+
+    archive = ArchiveEngine(isolated_settings)
+    collector = IntelCollector(isolated_settings, archive=archive, llm_client=StubbornCompetitorLLM())
+    dims = load_dimensions(isolated_settings)
+    today_iso = today_utc().isoformat()
+
+    monkeypatch.setattr(
+        "backend.collector.fetch_article_document",
+        lambda url, fallback_text="", raw_content_hint="": {
+            "text": raw_content_hint or fallback_text,
+            "content_type": "html",
+            "page_count": None,
+        },
+    )
+
+    seen: set[str] = set()
+    # Case A: Pre-LLM rejection (Bell Canada x Nokia, zero Orange mention in lead)
+    res_pre = collector._process_candidate(
+        title="Bell Canada, Nokia and Nvidia complete AI-RAN 5G call",
+        url="https://www.nokia.com/newsroom/bell-canada-nokia-nvidia-ai-ran-5g-call",
+        snippet="Bell Canada partners with Nokia and Nvidia for AI-RAN testing in North America.",
+        source_name="nokia.com",
+        published_at=f"{today_iso}T08:00:00Z",
+        hint_bu="GROUP",
+        dimensions=dims,
+        dedup_seen_hashes=seen,
+        raw_content_hint=(
+            "Bell Canada, Nokia and Nvidia completed a live AI-RAN 5G call in Canada using GPU-accelerated RAN nodes. "
+            "The multi-vendor deployment targets enterprise workloads across Toronto and Montreal in 2026-2027. "
+            * 10
+        ),
+    )
+    assert res_pre is None
+
+    # Case B: Post-LLM rejection (Orange only mentioned in sidebar footer of Bell Canada article, LLM mistakenly returns True)
+    res_post = collector._process_candidate(
+        title="Bell Canada and Nokia test AI-RAN 5G with Nvidia",
+        url="https://www.telecoms.com/5g-6g/bell-canada-nokia-nvidia-ai-ran-test-2026",
+        snippet="Bell Canada and Nokia validate AI-RAN 5G in Canada. Related links: Orange.",
+        source_name="telecoms.com",
+        published_at=f"{today_iso}T09:00:00Z",
+        hint_bu="GROUP",
+        dimensions=dims,
+        dedup_seen_hashes=seen,
+        raw_content_hint=(
+            "Bell Canada, Nokia and Nvidia completed an AI-RAN 5G call in Canada. "
+            "Related sidebar tag: Orange. " * 12
+        ),
+    )
+    assert res_post is None
+
+    # Case C: Genuine Orange France x Nokia live trial MUST be accepted!
+    res_ok = collector._process_candidate(
+        title="Nokia and Orange France complete first live network tomography trial",
+        url="https://www.nokia.com/newsroom/nokia-and-orange-france-live-network-tomography-trial",
+        snippet="Nokia and Orange France announced the industry's first live service provider network tomography trial.",
+        source_name="nokia.com",
+        published_at=f"{today_iso}T10:00:00Z",
+        hint_bu="FRANCE",
+        dimensions=dims,
+        dedup_seen_hashes=seen,
+        raw_content_hint=(
+            "Nokia and Orange France have completed the industry's first live service provider network tomography trial "
+            "across Orange France's commercial IP transport backbone, achieving sub-millisecond telemetry visibility "
+            "under Trust the Future 2026-2028 CapEx optimization targets. " * 10
+        ),
+    )
+    assert res_ok is not None
+    assert res_ok["action"] == "inserted"
+    assert "Orange" in res_ok["event"]["title"]
+
+
+def test_phase15_runtime_budget_guardrail_graceful_finalization(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase 1.5: HTTP runtime budget guardrail stops before timeout, persists ingested items, and releases write lock."""
+    import time as _time
+    from backend.collector import IntelCollector
+    from backend.config_utils import today_utc
+    from backend.llm_search_client import SearchResult
+
+    today_iso = today_utc().isoformat()
+
+    class BudgetTestLLM(DeterministicStubLLM):
+        def generate_json(self, prompt: str, **kwargs: Any) -> Any:
+            return {
+                "is_relevant_to_orange": True,
+                "is_high_signal_intelligence": True,
+                "is_relevant_to_watchlist": True,
+                "title": "Orange France 主权云 Bleu 里程碑更新",
+                "published_date": today_iso,
+                "primary_bu": "FRANCE",
+                "related_bus": ["FRANCE"],
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 4,
+                "summary_points": [
+                    "Orange France 与 Bleu 推进法国主权云节点建设",
+                    "面向法国公共部门提供 SecNumCloud 合规云能力",
+                    "匹配 Trust the Future 2026-2028 CapEx 指引",
+                ],
+                "strategic_significance": "强化 Orange 法国主权云护城河。",
+                "future_impact": "推动政企高毛利云收入增长。",
+                "entities": {"partners": ["Bleu"]},
+                "evidence_quote": "Orange France announced sovereign cloud milestone with Bleu.",
+                "evidence_quote_zh": "Orange France 宣布与 Bleu 达成主权云里程碑。",
+            }
+
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            return [
+                SearchResult(
+                    title=f"Orange France sovereign cloud milestone #{idx}",
+                    url=f"https://newsroom.orange.com/france-sovereign-cloud-milestone-{idx}",
+                    snippet="Orange France and Bleu expand sovereign cloud infrastructure for regulated sectors.",
+                    source_name="newsroom.orange.com",
+                    published_at=f"{today_iso}T08:0{idx}:00Z",
+                    provider="tavily_authority",
+                    raw_content=(
+                        f"Orange France announced sovereign cloud milestone #{idx} with Bleu and CapEx guidance "
+                        f"for French public sector workloads under Trust the Future 2026-2028. " * 12
+                    ),
+                )
+                for idx in range(1, 5)
+            ]
+
+    archive = ArchiveEngine(isolated_settings)
+    collector = IntelCollector(isolated_settings, archive=archive, llm_client=BudgetTestLLM())
+
+    monkeypatch.setattr(
+        "backend.collector.fetch_article_document",
+        lambda url, fallback_text="", raw_content_hint="": {
+            "text": raw_content_hint or fallback_text,
+            "content_type": "html",
+            "page_count": None,
+        },
+    )
+
+    orig_process = collector._process_candidate
+    call_count = {"n": 0}
+
+    def _slow_process(**kwargs: Any) -> dict[str, Any] | None:
+        call_count["n"] += 1
+        _time.sleep(0.08)
+        return orig_process(**kwargs)
+
+    monkeypatch.setattr(collector, "_process_candidate", _slow_process)
+
+    # Tight budget (0.09s) -> processes at most 1 candidate, skips tail heavy resynthesis, persists feed & releases lock
+    res = collector.run_daily(
+        bu_filter="FRANCE",
+        skip_rss=True,
+        enable_followup=True,
+        max_candidates_per_bu=4,
+        max_runtime_seconds=0.09,
+    )
+    assert res["status"] == "ok"
+    assert res["budget_exhausted"] is True
+    assert call_count["n"] < 4
+    assert res["new_events_count"] >= 1
+    assert res["total_active_30d"] >= 1
+
+    # Write lock MUST be cleanly released (immediately acquirable again without contention)
+    with archive.storage.write_lock(owner="test.verify_released", ttl_seconds=30, wait_timeout_seconds=1.0):
+        pass
+
+
+def test_serpapi_surgical_routing_and_monthly_budget_protection(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SerpApi: surgical routing (1/BU/day), Google News/Web params, monthly 240 cap, and 429 fallback."""
+    from dataclasses import replace as dc_replace
+    from backend.collector import IntelCollector
+    from backend.llm_search_client import LLMSearchClient, SearchResult
+
+    serp_settings = dc_replace(
+        isolated_settings,
+        tavily_api_key="tvly-stub",
+        brave_search_api_key="",
+        serpapi_api_key="serp-test-key",
+        serpapi_monthly_budget=2,
+    )
+    client = LLMSearchClient(serp_settings)
+    assert client.search_provider_name == "tavily+serpapi"
+    assert client.can_use_serpapi() is True
+
+    captured_calls: list[dict[str, Any]] = []
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: dict[str, Any]) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self) -> dict[str, Any]:
+            return self._payload
+
+    def fake_get(url: str, params: dict[str, Any] | None = None, **kwargs: Any) -> FakeResp:
+        captured_calls.append({"url": url, "params": dict(params or {})})
+        if (params or {}).get("tbm") == "nws":
+            return FakeResp(
+                200,
+                {
+                    "search_metadata": {"cached": False},
+                    "news_results": [
+                        {
+                            "title": "Orange Polska uruchamia 5G SA w Polsce",
+                            "link": "https://www.telepolis.pl/wiadomosci/taryfy-promocje-uslugi/orange-polska-5g-sa",
+                            "snippet": "Orange Polska jako pierwszy operator wdraża 5G Standalone.",
+                            "source": "Telepolis.pl",
+                            "iso_date": "2026-12-07T08:00:00Z",
+                        }
+                    ],
+                },
+            )
+        return FakeResp(
+            200,
+            {
+                "search_metadata": {"cached": False},
+                "organic_results": [
+                    {
+                        "title": "Orange Polska 5G SA 2026 Press Release",
+                        "link": "https://biuroprasowe.orange.pl/informacje-prasowe/orange-polska-5g-sa-2026/",
+                        "snippet": "Official Orange Polska 5G SA commercial launch.",
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(client._http, "get", fake_get)
+    monkeypatch.setattr(
+        client,
+        "_safe_tavily",
+        lambda q, **kw: [
+            SearchResult(
+                title="Tavily Orange Polska 5G",
+                url="https://www.lightreading.com/5g/orange-polska-5g-sa-launch",
+                snippet="Light Reading coverage of Orange Polska 5G SA.",
+                source_name="lightreading.com",
+                provider="tavily",
+                raw_content="Full article content from Tavily.",
+            )
+        ],
+    )
+
+    # 1. use_serpapi=False MUST consume 0 SerpApi credits
+    res_no_serp = client.web_search("Orange Polska 5G", days=7, language="pl", use_serpapi=False)
+    assert len(captured_calls) == 0
+    assert len(res_no_serp) == 1 and res_no_serp[0].provider == "tavily"
+
+    # 2. use_serpapi=True with days=7 & language='pl' -> Google News (tbm=nws, hl=pl, gl=pl, tbs=qdr:w) merged with Tavily
+    res_news = client.web_search("Orange Polska 5G SA", days=7, language="pl", use_serpapi=True)
+    assert len(captured_calls) == 1
+    p0 = captured_calls[0]["params"]
+    assert p0["engine"] == "google"
+    assert p0["tbm"] == "nws"
+    assert p0["hl"] == "pl" and p0["gl"] == "pl"
+    assert p0["tbs"] == "qdr:w"
+    assert any("telepolis.pl" in r.url for r in res_news)
+    assert any("lightreading.com" in r.url for r in res_news)
+    assert client.get_serpapi_usage()["count"] == 1
+
+    # 3. use_serpapi=True with days=180 -> Google Organic (no tbm, tbs=qdr:y), hits monthly budget=2
+    res_hist = client.web_search("Orange Polska 5G SA", days=180, language="pl", use_serpapi=True)
+    assert len(captured_calls) == 2
+    p1 = captured_calls[1]["params"]
+    assert "tbm" not in p1
+    assert p1["tbs"] == "qdr:y"
+    assert any("biuroprasowe.orange.pl" in r.url for r in res_hist)
+    assert client.get_serpapi_usage()["count"] == 2
+    assert client.can_use_serpapi() is False
+
+    # 4. Subsequent call MUST skip SerpApi and seamlessly fall back to Tavily
+    res_capped = client.web_search("Orange France 5G", days=7, language="fr", use_serpapi=True)
+    assert len(captured_calls) == 2  # unchanged!
+    assert len(res_capped) == 1 and res_capped[0].provider == "tavily"
+
+    # 5. Surgical routing in run_daily(bu_filter="EUROPE"): strictly 1 query gets use_serpapi=True
+    serp_flags: list[bool] = []
+
+    class SpySearchLLM(DeterministicStubLLM):
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            if kwargs.get("ensemble") and not kwargs.get("include_domains"):
+                serp_flags.append(bool(kwargs.get("use_serpapi", False)))
+            return []
+
+    archive = ArchiveEngine(isolated_settings)
+    collector = IntelCollector(isolated_settings, archive=archive, llm_client=SpySearchLLM())
+    collector.run_daily(bu_filter="EUROPE", skip_rss=True, enable_followup=False)
+    # Watchlist queries use use_serpapi=False; EUROPE Lane C has 3 atomic queries and exactly 1 has use_serpapi=True
+    assert serp_flags.count(True) == 1
+
+
+def test_scoped_resynthesize_targets_only_touched_events_within_cap(isolated_settings: Settings) -> None:
+    """Manual scoped refresh deep re-synthesis must only process touched events (max 2), leaving backlog for daily Job."""
+    from backend.collector import IntelCollector
+    from backend.config_utils import today_utc
+
+    today_iso = today_utc().isoformat()
+    archive = ArchiveEngine(isolated_settings)
+
+    def _insert_multi_source(seed_idx: int, title: str, slug: str) -> str:
+        vec = _unit_vec(seed_idx)
+        r1 = archive.ingest_event(
+            {
+                "title": title,
+                "published_at": f"{today_iso}T08:00:00Z",
+                "published_date": today_iso,
+                "primary_bu": "EUROPE",
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 4,
+                "summary_points": [f"{title} 要点 1"],
+                "source_channel": "OFFICIAL",
+                "source_name": "newsroom.orange.pl",
+                "original_url": f"https://biuroprasowe.orange.pl/{slug}-official",
+            },
+            vec,
+        )
+        r2 = archive.ingest_event(
+            {
+                "title": f"{title} 媒体印证",
+                "published_at": f"{today_iso}T09:00:00Z",
+                "published_date": today_iso,
+                "primary_bu": "EUROPE",
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 4,
+                "summary_points": [f"{title} 媒体补充"],
+                "source_channel": "MAINSTREAM_MEDIA",
+                "source_name": "tabletowo.pl",
+                "original_url": f"https://www.tabletowo.pl/{slug}-press",
+            },
+            _unit_vec(seed_idx, jitter=0.04),
+        )
+        assert r2["action"] == "merged"
+        return r1["event_id"]
+
+    eid_touched = _insert_multi_source(2, "Orange Polska 5G SA 商用", "orange-polska-5g-sa")
+    eid_backlog_1 = _insert_multi_source(8, "Orange Romania 光纤合资", "orange-romania-fiber")
+    eid_backlog_2 = _insert_multi_source(14, "Orange Belgium 频谱续约", "orange-belgium-spectrum")
+
+    deep_calls: list[str] = []
+
+    class DeepSpyLLM(DeterministicStubLLM):
+        @property
+        def has_gemini_key(self) -> bool:
+            return True
+
+        def generate_json(self, prompt: str, **kwargs: Any) -> Any:
+            deep_calls.append(prompt)
+            return {
+                "title_zh": "Orange Polska 5G SA 商用深度综合",
+                "summary_points_zh": ["要点1", "要点2", "要点3"],
+                "strategic_significance": "强化波兰 5G SA 领先优势与低频覆盖协同。",
+                "future_impact": "加速 B2B 专网与企业切片收入兑现。",
+                "cross_source_synthesis": "官方通告与波兰本地媒体相互印证。",
+                "importance": 4,
+                "info_density_score": 88,
+            }
+
+    collector = IntelCollector(isolated_settings, archive=archive, llm_client=DeepSpyLLM())
+    res = collector.cross_link_and_resynthesize(
+        months=1,
+        consolidate=False,
+        max_resynthesize_per_run=2,
+        target_event_ids={eid_touched},
+    )
+    assert res["resynthesized_events"] == 1
+    assert len(deep_calls) == 1
+    assert "Orange Polska 5G SA" in deep_calls[0]
+
+    # Untouched backlog cards remain queued for the next daily Cloud Run Job
+    feed, _ = archive.load_active_feed()
+    by_id = {e["event_id"]: e for e in feed["events"]}
+    assert not by_id[eid_touched].get("needs_multisource_resynthesis")
+    assert by_id[eid_touched].get("cross_source_synthesis")
+    assert not by_id[eid_backlog_1].get("cross_source_synthesis")
+    assert not by_id[eid_backlog_2].get("cross_source_synthesis")
+
+
+def test_dashboard_daily_refresh_meta_and_pagination_contract(isolated_settings: Settings) -> None:
+    """Dashboard API exposes daily_refresh_meta (page_size=6, daily_refreshed_event_ids, updated_event_ids) cleanly."""
+    from fastapi.testclient import TestClient
+    from backend.app import create_app
+    from backend.config_utils import today_utc
+
+    today_iso = today_utc().isoformat()
+    archive = ArchiveEngine(isolated_settings)
+    e1 = archive.ingest_event(
+        {
+            "title": "Orange France 光纤退铜里程碑",
+            "published_at": f"{today_iso}T08:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 4,
+            "summary_points": ["铜网退网提速"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/copper-milestone-1",
+        },
+        _unit_vec(1),
+    )["event_id"]
+    e2 = archive.ingest_event(
+        {
+            "title": "Orange Polska 5G SA 推进",
+            "published_at": f"{today_iso}T09:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["波兰 5G SA 进展"],
+            "source_channel": "OFFICIAL",
+            "source_name": "biuroprasowe.orange.pl",
+            "original_url": "https://biuroprasowe.orange.pl/5g-sa-milestone-2",
+        },
+        _unit_vec(7),
+    )["event_id"]
+    archive.rebuild_active_feed()
+
+    app = create_app(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    client = TestClient(app)
+
+    # 1. Fallback before any explicit daily Job state exists: infers from latest collection date
+    d_fallback = client.get("/api/dashboard").json()
+    meta1 = d_fallback["daily_refresh_meta"]
+    assert meta1["page_size"] == 6
+    assert set(meta1["daily_refreshed_event_ids"]) == {e1, e2}
+
+    # 2. Explicit daily Job refreshed IDs + scoped refresh updated IDs are returned distinctly
+    archive.save_state(
+        {
+            "last_run_at": f"{today_iso}T10:00:00Z",
+            "last_daily_run_at": f"{today_iso}T07:30:00Z",
+            "last_daily_refreshed_event_ids": [e1],
+            "last_refreshed_event_ids": [e2],
+        }
+    )
+    d_explicit = client.get("/api/dashboard").json()
+    meta2 = d_explicit["daily_refresh_meta"]
+    assert meta2["daily_refreshed_event_ids"] == [e1]
+    assert meta2["updated_event_ids"] == [e2, e1]
+
+
+def test_tiered_auto_archive_retention_high_importance_30d_vs_standard_7d(isolated_settings: Settings) -> None:
+    """Option B tiered retention: ★1-3 auto-archive >7d, ★4-5 retain full 30d (0-14d ACTIVE, 15-30d COOLING)."""
+    from backend.config_utils import today_utc
+
+    ref = today_utc()
+    d_10 = (ref - timedelta(days=10)).isoformat()
+    d_20 = (ref - timedelta(days=20)).isoformat()
+    d_35 = (ref - timedelta(days=35)).isoformat()
+
+    archive = ArchiveEngine(isolated_settings)
+    e_std_10 = archive.ingest_event(
+        {
+            "title": "常规三星期动向（10天前）",
+            "published_at": f"{d_10}T08:00:00Z",
+            "published_date": d_10,
+            "primary_bu": "FRANCE",
+            "dimensions": ["MARKET_FINANCIAL"],
+            "importance": 3,
+            "summary_points": ["常规动态，满7天应自动归档"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "telecoms.com",
+            "original_url": "https://telecoms.com/std-10d-event",
+        },
+        _unit_vec(1),
+    )["event_id"]
+
+    e_hi_10 = archive.ingest_event(
+        {
+            "title": "Orange 集团四星战略动态（10天前）",
+            "published_at": f"{d_10}T09:00:00Z",
+            "published_date": d_10,
+            "primary_bu": "GROUP",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["高优四星战略卡，10天仍保留活跃区"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/hi-10d-event",
+        },
+        _unit_vec(6),
+    )["event_id"]
+
+    e_hi_20 = archive.ingest_event(
+        {
+            "title": "Orange 集团五星重大并购（20天前）",
+            "published_at": f"{d_20}T10:00:00Z",
+            "published_date": d_20,
+            "primary_bu": "GROUP",
+            "dimensions": ["MA_PARTNERSHIP"],
+            "importance": 5,
+            "summary_points": ["高优五星卡，20天保留于冷却区(15-30d)"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/hi-20d-event",
+        },
+        _unit_vec(12),
+    )["event_id"]
+
+    e_hi_35 = archive.ingest_event(
+        {
+            "title": "Orange 35天前高优历史事件",
+            "published_at": f"{d_35}T10:00:00Z",
+            "published_date": d_35,
+            "primary_bu": "OB",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["超过30天，应被移出活跃区"],
+            "source_channel": "OFFICIAL",
+            "source_name": "orange-business.com",
+            "original_url": "https://orange-business.com/hi-35d-event",
+        },
+        _unit_vec(18),
+    )["event_id"]
+
+    archive.rebuild_active_feed(reference_date=ref)
+    res = archive.run_auto_archive([], reference_date=ref, auto_archive_days=7)
+
+    # 10d ★3 standard card MUST be auto-archived; 10d ★4 & 20d ★5 MUST remain active!
+    assert e_std_10 in res["archived_event_ids"]
+    assert e_hi_10 not in res["archived_event_ids"]
+    assert e_hi_20 not in res["archived_event_ids"]
+    assert res["high_importance_protected_count"] == 2
+
+    feed_after, _ = archive.load_active_feed()
+    by_id = {e["event_id"]: e for e in feed_after["events"]}
+    assert e_std_10 not in by_id
+    assert e_hi_35 not in by_id
+    assert by_id[e_hi_10]["heat_status"] == "ACTIVE"
+    assert by_id[e_hi_20]["heat_status"] == "COOLING"
+
+
+
+
+
+
+
 
 
 

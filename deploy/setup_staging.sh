@@ -76,9 +76,9 @@ read_prod_env() {
 }
 
 GEMINI_MODEL_FAST="${GEMINI_MODEL_FAST:-$(read_prod_env GEMINI_MODEL_FAST)}"
-GEMINI_MODEL_FAST="${GEMINI_MODEL_FAST:-gemini-2.5-flash}"
+GEMINI_MODEL_FAST="${GEMINI_MODEL_FAST:-gemini-4-hydrogen}"
 GEMINI_MODEL_DEEP="${GEMINI_MODEL_DEEP:-$(read_prod_env GEMINI_MODEL_DEEP)}"
-GEMINI_MODEL_DEEP="${GEMINI_MODEL_DEEP:-gemini-2.5-pro}"
+GEMINI_MODEL_DEEP="${GEMINI_MODEL_DEEP:-gemini-4-neon}"
 DASHBOARD_AUTH_USER="${DASHBOARD_AUTH_USER:-$(read_prod_env DASHBOARD_AUTH_USER)}"
 
 echo "==> [2/6] Ensuring IAM permissions & Artifact Registry repo '${REPO_NAME}'..."
@@ -126,7 +126,7 @@ secret_exists() {
 }
 
 SECRET_ITEMS=()
-for SEC in GEMINI_API_KEY TAVILY_API_KEY BRAVE_SEARCH_API_KEY; do
+for SEC in GEMINI_API_KEY TAVILY_API_KEY BRAVE_SEARCH_API_KEY SERPAPI_API_KEY; do
   if secret_exists "${SEC}"; then
     SECRET_ITEMS+=("${SEC}=${SEC}:latest")
   else
@@ -178,6 +178,14 @@ fi
 "${DEPLOY_CMD[@]}"
 
 STAGING_URL="$(gcloud run services describe "${SERVICE_NAME}" --region="${REGION}" --format='value(status.url)')"
+
+echo "==> [5b/6] Deploying isolated Staging Cloud Run Job '${STAGING_DAILY_JOB_NAME:-orange-intel-daily-job-staging}'..."
+PROJECT_ID="${PROJECT_ID}" REGION="${REGION}" REPO_NAME="${REPO_NAME}" IMAGE_NAME="${IMAGE_NAME}" \
+  STAGING_STORAGE_BACKEND="${STAGING_STORAGE_BACKEND}" \
+  STAGING_GDRIVE_ROOT_FOLDER_NAME="${STAGING_GDRIVE_ROOT_FOLDER_NAME}" \
+  STAGING_GDRIVE_ROOT_FOLDER_ID="${STAGING_GDRIVE_ROOT_FOLDER_ID}" \
+  GEMINI_MODEL_FAST="${GEMINI_MODEL_FAST}" GEMINI_MODEL_DEEP="${GEMINI_MODEL_DEEP}" \
+  bash "${SCRIPT_DIR}/setup_staging_job.sh"
 
 echo "==> [6/6] Probing Staging /health endpoint (${STAGING_URL}/health)..."
 curl -fsS "${STAGING_URL}/health" || true

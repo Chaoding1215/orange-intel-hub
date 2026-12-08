@@ -16,9 +16,19 @@
       "orange-business.com",
       "orangecyberdefense.com",
       "totem-towers.com",
+      "techinsights.orange.com",
+      "biuroprasowe.orange.pl",
+      "saladecomunicacion.masorange.es",
+      "sonatel.sn",
       "arcep.fr",
       "anfr.fr",
+      "cnmc.es",
+      "uke.gov.pl",
+      "bipt.be",
+      "anrt.ma",
       "ec.europa.eu",
+      "berec.europa.eu",
+      "amf-france.org",
       "reuters.com",
       "bloomberg.com",
       "ft.com",
@@ -33,14 +43,19 @@
       "totaltele.com",
       "telcotitans.com",
       "fierce-network.com",
+      "rcrwireless.com",
+      "subtelforum.com",
+      "mobileeurope.co.uk",
       "euractiv.com",
       "developingtelecoms.com",
       "agenceecofin.com",
       "jeuneafrique.com",
+      "zawya.com",
       "cincodias.elpais.com",
       "expansion.com",
       "eleconomista.es",
       "telko.in",
+      "telepolis.pl",
       "isg-one.com",
       "omdia.tech.informa.com"
     ],
@@ -64,6 +79,128 @@
       "instagram.com",
       "tiktok.com",
       "pinterest.com"
+    ],
+    "tier1_domains_by_bu": {
+      "GROUP": [
+        "newsroom.orange.com",
+        "orange.com",
+        "techinsights.orange.com",
+        "totem-towers.com",
+        "ec.europa.eu",
+        "berec.europa.eu",
+        "amf-france.org",
+        "reuters.com",
+        "bloomberg.com",
+        "ft.com",
+        "lesechos.fr",
+        "lightreading.com",
+        "mobileworldlive.com",
+        "telecomtv.com",
+        "capacitymedia.com",
+        "telcotitans.com",
+        "fierce-network.com",
+        "subtelforum.com"
+      ],
+      "FRANCE": [
+        "newsroom.orange.com",
+        "orange.com",
+        "arcep.fr",
+        "anfr.fr",
+        "lesechos.fr",
+        "lefigaro.fr",
+        "latribune.fr",
+        "reuters.com",
+        "telecomtv.com",
+        "lightreading.com",
+        "mobileworldlive.com",
+        "telcotitans.com"
+      ],
+      "EUROPE": [
+        "newsroom.orange.com",
+        "orange.com",
+        "biuroprasowe.orange.pl",
+        "saladecomunicacion.masorange.es",
+        "masorange.es",
+        "cnmc.es",
+        "uke.gov.pl",
+        "bipt.be",
+        "ec.europa.eu",
+        "cincodias.elpais.com",
+        "expansion.com",
+        "eleconomista.es",
+        "telko.in",
+        "telepolis.pl",
+        "euractiv.com",
+        "lightreading.com",
+        "mobileworldlive.com",
+        "telecomtv.com",
+        "telcotitans.com",
+        "reuters.com"
+      ],
+      "OMEA": [
+        "newsroom.orange.com",
+        "orange.com",
+        "sonatel.sn",
+        "anrt.ma",
+        "developingtelecoms.com",
+        "agenceecofin.com",
+        "jeuneafrique.com",
+        "zawya.com",
+        "reuters.com",
+        "bloomberg.com",
+        "capacitymedia.com",
+        "mobileworldlive.com",
+        "telecomtv.com",
+        "totaltele.com"
+      ],
+      "OB": [
+        "orange-business.com",
+        "orangecyberdefense.com",
+        "newsroom.orange.com",
+        "orange.com",
+        "bleucloud.fr",
+        "lightreading.com",
+        "telecomtv.com",
+        "capacitymedia.com",
+        "fierce-network.com",
+        "rcrwireless.com",
+        "isg-one.com",
+        "omdia.tech.informa.com",
+        "lesechos.fr",
+        "reuters.com",
+        "telcotitans.com"
+      ]
+    },
+    "vendor_partner_domains": [
+      "ericsson.com",
+      "nokia.com",
+      "cisco.com",
+      "aws.amazon.com",
+      "aboutamazon.com",
+      "news.microsoft.com",
+      "cloud.google.com",
+      "mistral.ai",
+      "telesat.com",
+      "eutelsat.com",
+      "capgemini.com",
+      "bleucloud.fr",
+      "ekinops.com",
+      "nvidia.com",
+      "qualcomm.com",
+      "fortinet.com",
+      "paloaltonetworks.com"
+    ],
+    "corroborating_only_domains": [
+      "alloforfait.fr",
+      "frandroid.com",
+      "echosdunet.net",
+      "livebox-news.com",
+      "linkedin.com",
+      "ariase.com",
+      "zoneadsl.com",
+      "degrouptest.com",
+      "01net.com",
+      "clubic.com"
     ]
   },
   "business_units": {
@@ -73,7 +210,9 @@
         "Christel Heydemann",
         "Frédéric Sanchez",
         "Laurent Martinez",
-        "Nicolas Guérin"
+        "Nicolas Guérin",
+        "Michaël Trabbia",
+        "Guillaume Poupard"
       ],
       "keywords": [
         "Trust the Future",
@@ -86,9 +225,146 @@
         "en",
         "fr"
       ],
+      "sub_units": [
+        {
+          "code": "ORANGE_INNOVATION",
+          "label": "Orange Innovation（研发 / AI / 专利）",
+          "short_label": "Orange Innovation",
+          "group": "集团核心横向事业部",
+          "match_terms": [
+            "orange innovation",
+            "orange labs",
+            "opentech",
+            "open tech",
+            "research",
+            "patent",
+            "6g",
+            "ai-ran",
+            "quantum",
+            "量子",
+            "研发",
+            "专利"
+          ],
+          "keywords": [
+            "Orange Innovation",
+            "Orange OpenTech",
+            "Orange Labs AI 6G",
+            "Orange quantum-safe network"
+          ],
+          "semantic_focus": "Orange 集团技术研发、AI-RAN、6G 标准、OpenTech 发布、量子安全网络与专利创新动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Innovation\" OR \"Orange OpenTech\" OR \"Orange Labs\" AI 6G quantum network strategy",
+              "lang": "en"
+            },
+            {
+              "q": "\"Orange Innovation\" IA réseau 6G recherche brevets OpenTech",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_WHOLESALE",
+          "label": "Orange Wholesale（全球批发 / 海缆 / UCP）",
+          "short_label": "Orange Wholesale",
+          "group": "集团核心横向事业部",
+          "match_terms": [
+            "orange wholesale",
+            "orange marine",
+            "subsea cable",
+            "submarine cable",
+            "海缆",
+            "international carriers",
+            "michaël trabbia",
+            "michael trabbia",
+            "ucp",
+            "unified cloud platform",
+            "wholesale"
+          ],
+          "keywords": [
+            "Orange Wholesale",
+            "Orange Marine subsea cable",
+            "Michaël Trabbia Orange Wholesale",
+            "Orange Unified Cloud Platform"
+          ],
+          "semantic_focus": "Orange Wholesale 国际与法国批发互联、Orange Marine 海缆工程、数据中心互联与 UCP 集团私有云平台动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Wholesale\" OR \"Orange Marine\" subsea cable OR interconnect OR \"Michaël Trabbia\"",
+              "lang": "en"
+            },
+            {
+              "q": "\"Orange Wholesale\" câble sous-marin OR \"Orange Marine\" OR UCP cloud",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "TOTEM",
+          "label": "TOTEM（欧洲铁塔公司）",
+          "short_label": "TOTEM",
+          "group": "独立基建与投资平台",
+          "match_terms": [
+            "totem",
+            "towerco",
+            "铁塔",
+            "nicolas roy",
+            "co-location",
+            "mobile sites"
+          ],
+          "keywords": [
+            "TOTEM Orange tower",
+            "TOTEM France Spain TowerCo",
+            "TOTEM co-location neutral host"
+          ],
+          "semantic_focus": "TOTEM 在法国与西班牙的铁塔站址经营、共址率提升、室分 DAS 与低碳能源基建进展",
+          "search_queries": [
+            {
+              "q": "\"TOTEM\" Orange TowerCo France Spain mobile sites co-location strategy",
+              "lang": "en"
+            },
+            {
+              "q": "\"TOTEM\" Orange pylônes France Espagne infrastructures mobiles",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_VENTURES",
+          "label": "Orange Ventures（集团创投）",
+          "short_label": "Orange Ventures",
+          "group": "独立基建与投资平台",
+          "match_terms": [
+            "orange ventures",
+            "startup",
+            "start-up",
+            "handilab",
+            "venture capital",
+            "创投",
+            "初创"
+          ],
+          "keywords": [
+            "Orange Ventures investment",
+            "Orange Ventures startup AI cyber",
+            "Orange Ventures MEA"
+          ],
+          "semantic_focus": "Orange Ventures 在 AI、网络安全、云基础设施与非洲数字初创领域的股权投资与生态合作",
+          "search_queries": [
+            {
+              "q": "\"Orange Ventures\" investment funding startup AI cybersecurity Africa Europe",
+              "lang": "en"
+            },
+            {
+              "q": "\"Orange Ventures\" investissement start-up IA cybersécurité",
+              "lang": "fr"
+            }
+          ]
+        }
+      ],
       "rss_seeds": [
-        "https://news.google.com/rss/search?q=(site:newsroom.orange.com+OR+site:orange.com/en/press-release)+when:14d&hl=en-US&gl=US&ceid=US:en",
-        "https://news.google.com/rss/search?q=%22Orange%22+(%22Christel+Heydemann%22+OR+%22Trust+the+Future%22+OR+%22CapEx%22+OR+%22consolidation%22+OR+%22subsea+cable%22)+when:14d&hl=en-US&gl=US&ceid=US:en",
+        "https://news.google.com/rss/search?q=(site:newsroom.orange.com+OR+site:orange.com/en/press-release+OR+site:totem-towers.com)+when:14d&hl=en-US&gl=US&ceid=US:en",
+        "https://news.google.com/rss/search?q=%22Orange%22+(site:ericsson.com+OR+site:nokia.com+OR+site:mistral.ai+OR+site:telesat.com+OR+site:eutelsat.com+OR+site:aws.amazon.com)+when:30d&hl=en-US&gl=US&ceid=US:en",
+        "https://news.google.com/rss/search?q=%22Orange%22+(site:lightreading.com+OR+site:mobileworldlive.com+OR+site:telecomtv.com+OR+site:capacitymedia.com+OR+site:telcotitans.com)+when:14d&hl=en-US&gl=US&ceid=US:en",
         "https://news.google.com/rss/search?q=%22Orange%22+(%22Christel+Heydemann%22+OR+%22strat%C3%A9gie%22+OR+%22r%C3%A9sultats%22+OR+%22TOTEM%22)+-forfait+-promo+when:14d&hl=fr&gl=FR&ceid=FR:fr"
       ],
       "search_queries": [
@@ -126,9 +402,113 @@
       "languages": [
         "fr"
       ],
+      "sub_units": [
+        {
+          "code": "FRANCE_RETAIL",
+          "label": "Retail（Grand Public / 公众与 Sosh）",
+          "short_label": "Retail",
+          "group": "商业客群",
+          "match_terms": [
+            "grand public",
+            "retail",
+            "sosh",
+            "livebox",
+            "particuliers",
+            "maison protégée",
+            "fibre",
+            "5g",
+            "forfait",
+            "abonnés",
+            "arcep",
+            "2g",
+            "3g",
+            "cuivre"
+          ],
+          "keywords": [
+            "Orange France Grand Public",
+            "Orange France Sosh fibre 5G",
+            "Orange France ARCEP qualité mobile",
+            "Orange France extinction 2G 3G cuivre"
+          ],
+          "semantic_focus": "Orange France 个人与家庭公众市场（含 Sosh、光纤宽带、5G SA、2G/3G/铜退迁转及与 Free/SFR/Bouygues 竞争态势）",
+          "search_queries": [
+            {
+              "q": "\"Orange France\" \"grand public\" OR Sosh OR Livebox fibre 5G ARCEP",
+              "lang": "fr"
+            },
+            {
+              "q": "\"Orange France\" \"fermeture cuivre\" OR \"extinction 2G\" OR \"3G\" particuliers",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "FRANCE_PRO_PME",
+          "label": "Pro-PME（个体商户与中小企业）",
+          "short_label": "Pro-PME",
+          "group": "商业客群",
+          "match_terms": [
+            "pro-pme",
+            "pro pme",
+            "orange pro",
+            "pme",
+            "tpe",
+            "professionnels",
+            "dm2p",
+            "中小企业"
+          ],
+          "keywords": [
+            "Orange Pro-PME",
+            "Orange France professionnels PME",
+            "Orange Pro fibre cybersécurité IA"
+          ],
+          "semantic_focus": "Orange France 面向法国个体商户（TPE/Pro）与中小企业（PME）的连接、云办公、AI 与安全产品及组织变革",
+          "search_queries": [
+            {
+              "q": "\"Orange\" \"Pro-PME\" OR \"Orange Pro\" PME TPE fibre cybersécurité IA",
+              "lang": "fr"
+            },
+            {
+              "q": "\"Orange France\" \"marché Pro PME\" OR \"professionnels\" stratégie offres",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_CONCESSIONS",
+          "label": "Orange Concessions（法国乡村光纤 RIP 基建）",
+          "short_label": "Orange Concessions",
+          "group": "法国本土基建合资",
+          "match_terms": [
+            "orange concessions",
+            "rip",
+            "réseau d'initiative publique",
+            "乡村光纤",
+            "rural fibre",
+            "collectivités"
+          ],
+          "keywords": [
+            "Orange Concessions",
+            "Orange Concessions fibre RIP",
+            "Orange Concessions rural FTTH France"
+          ],
+          "semantic_focus": "Orange Concessions 在法国乡村公共倡议光纤网（RIP）建设、运维、融资与地方政府合作动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Concessions\" fibre RIP territoires déploiement financement",
+              "lang": "fr"
+            },
+            {
+              "q": "\"Orange Concessions\" rural fibre FTTH France partnership",
+              "lang": "en"
+            }
+          ]
+        }
+      ],
       "rss_seeds": [
-        "https://alloforfait.fr/feed",
-        "https://news.google.com/rss/search?q=%22Orange+France%22+(%22r%C3%A9seau+cuivre%22+OR+%22extinction+2G%22+OR+ARCEP+OR+%22J%C3%A9r%C3%B4me+H%C3%A9nique%22+OR+FTTH)+-promo+-%22bon+plan%22+when:14d&hl=fr&gl=FR&ceid=FR:fr"
+        "https://news.google.com/rss/search?q=(site:arcep.fr+OR+site:anfr.fr)+(Orange+OR+2G+OR+3G+OR+cuivre+OR+fibre+OR+5G)+when:21d&hl=fr&gl=FR&ceid=FR:fr",
+        "https://news.google.com/rss/search?q=%22Orange%22+(site:lesechos.fr+OR+site:latribune.fr+OR+site:lefigaro.fr)+-forfait+-promo+when:14d&hl=fr&gl=FR&ceid=FR:fr",
+        "https://news.google.com/rss/search?q=%22Orange+France%22+(%22r%C3%A9seau+cuivre%22+OR+%22extinction+2G%22+OR+ARCEP+OR+%22J%C3%A9r%C3%B4me+H%C3%A9nique%22+OR+%22Orange+Concessions%22)+-promo+-%22bon+plan%22+when:14d&hl=fr&gl=FR&ceid=FR:fr"
       ],
       "search_queries": [
         {
@@ -166,10 +546,199 @@
         "pl",
         "fr"
       ],
+      "sub_units": [
+        {
+          "code": "ORANGE_ESPANA",
+          "label": "Orange España（西班牙）",
+          "short_label": "Orange España",
+          "group": "西欧子网",
+          "match_terms": [
+            "orange españa",
+            "orange espana",
+            "orange spain",
+            "masorange",
+            "meinrad spenger",
+            "西班牙",
+            "cnmc"
+          ],
+          "keywords": [
+            "Orange España",
+            "MasOrange",
+            "Meinrad Spenger",
+            "Orange España FiberCo 5G SA"
+          ],
+          "semantic_focus": "Orange España（原 MasOrange 合资体）全资整合、协同效应、FiberCo 光纤网、5G SA 与 CNMC 监管动态",
+          "search_queries": [
+            {
+              "q": "\"MasOrange\" OR \"Orange España\" \"Meinrad Spenger\" sinergias fibra 5G inversión",
+              "lang": "es"
+            },
+            {
+              "q": "\"Orange\" \"MasOrange\" OR \"Orange Spain\" ownership integration FiberCo strategy",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_POLSKA",
+          "label": "Orange Polska（波兰）",
+          "short_label": "Orange Polska",
+          "group": "中东欧子网",
+          "match_terms": [
+            "orange polska",
+            "orange poland",
+            "liudmila climoc",
+            "polski światłowód",
+            "polski swiatlowod",
+            "波兰",
+            "play"
+          ],
+          "keywords": [
+            "Orange Polska",
+            "Liudmila Climoc",
+            "Orange Polska 5G FTTH Play",
+            "Polski Światłowód Otwarty"
+          ],
+          "semantic_focus": "Orange Polska（波兰）Lead the Future 战略、5G 频谱、光纤合作与同业漫游/基建协议动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Polska\" 5G FTTH inwestycje Play strategia",
+              "lang": "pl"
+            },
+            {
+              "q": "\"Orange Polska\" \"Liudmila Climoc\" strategy 5G fiber earnings",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_BELGIUM",
+          "label": "Orange Belgium（比利时 · 含 VOO）",
+          "short_label": "Orange Belgium",
+          "group": "西欧子网",
+          "match_terms": [
+            "orange belgium",
+            "orange belgique",
+            "voo",
+            "比利时",
+            "proximus",
+            "wyre"
+          ],
+          "keywords": [
+            "Orange Belgium",
+            "Orange Belgium VOO",
+            "Orange Belgium fiber 5G Proximus"
+          ],
+          "semantic_focus": "Orange Belgium（含 VOO 整合）光纤合作融资、5G 部署与比利时市场竞争格局",
+          "search_queries": [
+            {
+              "q": "\"Orange Belgium\" VOO fiber 5G strategy Proximus",
+              "lang": "en"
+            },
+            {
+              "q": "\"Orange Belgique\" fibre 5G VOO investissement",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_ROMANIA",
+          "label": "Orange Romania（罗马尼亚）",
+          "short_label": "Orange Romania",
+          "group": "中东欧子网",
+          "match_terms": [
+            "orange romania",
+            "orange românia",
+            "罗马尼亚",
+            "telekom romania"
+          ],
+          "keywords": [
+            "Orange Romania",
+            "Orange Romania 5G fiber",
+            "Orange Romania strategy"
+          ],
+          "semantic_focus": "Orange Romania 固移融合、5G 网络扩展、企业数字化与罗马尼亚电信竞争动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Romania\" 5G fiber investment strategy",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_SLOVENSKO",
+          "label": "Orange Slovensko（斯洛伐克）",
+          "short_label": "Orange Slovensko",
+          "group": "中东欧子网",
+          "match_terms": [
+            "orange slovensko",
+            "orange slovakia",
+            "斯洛伐克"
+          ],
+          "keywords": [
+            "Orange Slovensko",
+            "Orange Slovakia 5G fiber"
+          ],
+          "semantic_focus": "Orange Slovensko（斯洛伐克）5G 覆盖、光纤扩张、频谱与监管动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Slovensko\" OR \"Orange Slovakia\" 5G fiber strategy",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_MOLDOVA",
+          "label": "Orange Moldova（摩尔多瓦）",
+          "short_label": "Orange Moldova",
+          "group": "中东欧子网",
+          "match_terms": [
+            "orange moldova",
+            "摩尔多瓦"
+          ],
+          "keywords": [
+            "Orange Moldova",
+            "Orange Moldova 5G fiber digital"
+          ],
+          "semantic_focus": "Orange Moldova（摩尔多瓦）5G 商用、数字基建与市场经营动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Moldova\" 5G fiber investment telecom",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_LUXEMBOURG",
+          "label": "Orange Luxembourg（卢森堡）",
+          "short_label": "Orange Luxembourg",
+          "group": "西欧子网",
+          "match_terms": [
+            "orange luxembourg",
+            "卢森堡"
+          ],
+          "keywords": [
+            "Orange Luxembourg",
+            "Orange Luxembourg 5G fiber B2B"
+          ],
+          "semantic_focus": "Orange Luxembourg（卢森堡）5G、光纤、企业业务与比卢协同动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Luxembourg\" 5G fibre stratégie B2B",
+              "lang": "fr"
+            },
+            {
+              "q": "\"Orange Luxembourg\" 5G fiber strategy",
+              "lang": "en"
+            }
+          ]
+        }
+      ],
       "rss_seeds": [
         "https://www.euractiv.com/sections/digital/feed/",
-        "https://news.google.com/rss/search?q=(MasOrange+OR+%22Orange+Espa%C3%B1a%22)+(sinergias+OR+5G+OR+fibra+OR+%22Meinrad+Spenger%22+OR+CNMC+OR+inversi%C3%B3n)+-tarifa+-oferta+when:14d&hl=es&gl=ES&ceid=ES:es",
-        "https://news.google.com/rss/search?q=(%22Orange+Polska%22+OR+%22Orange+Belgium%22+OR+%22Orange+Romania%22)+(strategy+OR+5G+OR+CapEx+OR+M%26A+OR+spectrum)+when:14d&hl=en-US&gl=US&ceid=US:en"
+        "https://news.google.com/rss/search?q=(site:biuroprasowe.orange.pl+OR+site:telko.in+OR+site:telepolis.pl+OR+site:uke.gov.pl)+Orange+when:14d&hl=pl&gl=PL&ceid=PL:pl",
+        "https://news.google.com/rss/search?q=(MasOrange+OR+%22Orange+Espa%C3%B1a%22)+(site:saladecomunicacion.masorange.es+OR+site:cincodias.elpais.com+OR+site:expansion.com+OR+site:eleconomista.es+OR+site:cnmc.es)+when:14d&hl=es&gl=ES&ceid=ES:es",
+        "https://news.google.com/rss/search?q=(%22Orange+Polska%22+OR+%22Orange+Belgium%22+OR+%22Orange+Romania%22+OR+%22Orange+Slovensko%22)+(strategy+OR+5G+OR+CapEx+OR+M%26A+OR+spectrum)+when:14d&hl=en-US&gl=US&ceid=US:en"
       ],
       "search_queries": [
         {
@@ -206,10 +775,474 @@
         "en",
         "ar"
       ],
+      "sub_units": [
+        {
+          "code": "OMEA_MONEY_MAXIT",
+          "label": "Orange Money & Max it（泛非金融与超级应用）",
+          "short_label": "Orange Money & Max it",
+          "group": "跨国核心引擎",
+          "match_terms": [
+            "orange money",
+            "max it",
+            "mobile money",
+            "fintech",
+            "super app",
+            "移动支付",
+            "超级应用"
+          ],
+          "keywords": [
+            "Orange Money",
+            "Max it Orange",
+            "Orange OMEA fintech mobile money"
+          ],
+          "semantic_focus": "Orange Money 移动金融与 Max it 超级应用在非洲和中东的活跃增长、费率政策、生态合作与监管动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Money\" OR \"Max it\" Orange Africa fintech mobile money growth",
+              "lang": "en"
+            },
+            {
+              "q": "\"Orange Money\" OR \"Max it\" Afrique fintech croissance",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_EGYPT",
+          "label": "Orange Egypt（埃及）",
+          "short_label": "Orange Egypt",
+          "group": "北非与中东 (4国)",
+          "match_terms": [
+            "orange egypt",
+            "egypt",
+            "埃及",
+            "أورنج مصر"
+          ],
+          "keywords": [
+            "Orange Egypt",
+            "Orange Egypt 5G data center",
+            "Orange Egypt fintech"
+          ],
+          "semantic_focus": "Orange Egypt（埃及）5G 商用、数据中心、企业级托管与数字金融进展",
+          "search_queries": [
+            {
+              "q": "\"Orange Egypt\" 5G investment data center strategy",
+              "lang": "en"
+            },
+            {
+              "q": "أورنج مصر 5G استثمار شبكات",
+              "lang": "ar"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_MAROC",
+          "label": "Orange Maroc（摩洛哥）",
+          "short_label": "Orange Maroc",
+          "group": "北非与中东 (4国)",
+          "match_terms": [
+            "orange maroc",
+            "orange morocco",
+            "morocco",
+            "maroc",
+            "摩洛哥",
+            "أورنج المغرب"
+          ],
+          "keywords": [
+            "Orange Maroc",
+            "Orange Morocco 5G fiber",
+            "Orange Maroc OMEA Casablanca"
+          ],
+          "semantic_focus": "Orange Maroc（摩洛哥）5G、光纤、OMEA 区域总部与 AI/云战略合作动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Maroc\" 5G fibre investissement stratégie",
+              "lang": "fr"
+            },
+            {
+              "q": "\"Orange Morocco\" OR \"Orange Maroc\" 5G digital strategy",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_TUNISIE",
+          "label": "Orange Tunisie（突尼斯）",
+          "short_label": "Orange Tunisie",
+          "group": "北非与中东 (4国)",
+          "match_terms": [
+            "orange tunisie",
+            "orange tunisia",
+            "tunisie",
+            "tunisia",
+            "突尼斯"
+          ],
+          "keywords": [
+            "Orange Tunisie",
+            "Orange Tunisia 5G fiber"
+          ],
+          "semantic_focus": "Orange Tunisie（突尼斯）5G 牌照商用、光纤与数字创新中心进展",
+          "search_queries": [
+            {
+              "q": "\"Orange Tunisie\" 5G fibre investissement télécoms",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_JORDAN",
+          "label": "Orange Jordan（约旦）",
+          "short_label": "Orange Jordan",
+          "group": "北非与中东 (4国)",
+          "match_terms": [
+            "orange jordan",
+            "jordan",
+            "约旦"
+          ],
+          "keywords": [
+            "Orange Jordan",
+            "Orange Jordan 5G fiber Trust the Future"
+          ],
+          "semantic_focus": "Orange Jordan（约旦）5G、光纤、数据中心与数字转型合作动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Jordan\" 5G fiber digital transformation partnership",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_SENEGAL",
+          "label": "Orange Sénégal / Sonatel（塞内加尔）",
+          "short_label": "Sonatel (塞内加尔)",
+          "group": "西非 · Sonatel 集群 (5国)",
+          "match_terms": [
+            "sonatel",
+            "orange sénégal",
+            "orange senegal",
+            "sénégal",
+            "senegal",
+            "塞内加尔"
+          ],
+          "keywords": [
+            "Sonatel Orange",
+            "Orange Sénégal 5G",
+            "Sonatel CapEx Orange Money"
+          ],
+          "semantic_focus": "Sonatel / Orange Sénégal（塞内加尔）网络 CapEx 投资、5G、Orange Money 与西非集群业绩动态",
+          "search_queries": [
+            {
+              "q": "Sonatel OR \"Orange Sénégal\" investissement 5G fibre résultats",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_MALI",
+          "label": "Orange Mali（马里）",
+          "short_label": "Orange Mali",
+          "group": "西非 · Sonatel 集群 (5国)",
+          "match_terms": [
+            "orange mali",
+            "mali",
+            "马里"
+          ],
+          "keywords": [
+            "Orange Mali",
+            "Orange Mali Sonatel 4G 5G Orange Money"
+          ],
+          "semantic_focus": "Orange Mali（马里）网络建设、监管税费、移动金融与经营动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Mali\" télécoms investissement \"Orange Money\" réseau",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_GUINEE",
+          "label": "Orange Guinée（几内亚）",
+          "short_label": "Orange Guinée",
+          "group": "西非 · Sonatel 集群 (5国)",
+          "match_terms": [
+            "orange guinée",
+            "orange guinee",
+            "orange guinea",
+            "guinée",
+            "guinea conakry",
+            "几内亚"
+          ],
+          "keywords": [
+            "Orange Guinée",
+            "Orange Guinea 4G fiber Orange Money"
+          ],
+          "semantic_focus": "Orange Guinée（几内亚）网络覆盖、数据中心、能源站点与移动金融进展",
+          "search_queries": [
+            {
+              "q": "\"Orange Guinée\" réseau investissement fibre \"Orange Money\"",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_BISSAU",
+          "label": "Orange Bissau（几内亚比绍）",
+          "short_label": "Orange Bissau",
+          "group": "西非 · Sonatel 集群 (5国)",
+          "match_terms": [
+            "orange bissau",
+            "guinea-bissau",
+            "guinea bissau",
+            "几内亚比绍"
+          ],
+          "keywords": [
+            "Orange Bissau",
+            "Orange Guinea-Bissau telecom"
+          ],
+          "semantic_focus": "Orange Bissau（几内亚比绍）移动连接与 Orange Money 发展动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Bissau\" OR \"Orange Guinea-Bissau\" telecom network",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_SIERRA_LEONE",
+          "label": "Orange Sierra Leone（塞拉利昂）",
+          "short_label": "Orange Sierra Leone",
+          "group": "西非 · Sonatel 集群 (5国)",
+          "match_terms": [
+            "orange sierra leone",
+            "sierra leone",
+            "塞拉利昂"
+          ],
+          "keywords": [
+            "Orange Sierra Leone",
+            "Orange Sierra Leone 4G Orange Money"
+          ],
+          "semantic_focus": "Orange Sierra Leone（塞拉利昂）移动网络扩容、太阳能站点与金融普惠动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Sierra Leone\" telecom network investment \"Orange Money\"",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_COTE_DIVOIRE",
+          "label": "Orange Côte d'Ivoire（科特迪瓦）",
+          "short_label": "Orange Côte d'Ivoire",
+          "group": "西非 · 科特迪瓦集群 (3国)",
+          "match_terms": [
+            "orange côte d'ivoire",
+            "orange cote d'ivoire",
+            "côte d'ivoire",
+            "ivory coast",
+            "科特迪瓦",
+            "brvm"
+          ],
+          "keywords": [
+            "Orange Côte d'Ivoire",
+            "Orange Cote d'Ivoire BRVM 5G",
+            "Orange Bank Africa"
+          ],
+          "semantic_focus": "Orange Côte d'Ivoire（科特迪瓦，BRVM 上市）财报、5G/光纤、Orange Money 与西非区域扩张动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Côte d'Ivoire\" résultats 5G fibre investissement",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_BURKINA_FASO",
+          "label": "Orange Burkina Faso（布基纳法索）",
+          "short_label": "Orange Burkina Faso",
+          "group": "西非 · 科特迪瓦集群 (3国)",
+          "match_terms": [
+            "orange burkina",
+            "burkina faso",
+            "布基纳法索"
+          ],
+          "keywords": [
+            "Orange Burkina Faso",
+            "Orange Burkina Faso telecom Orange Money"
+          ],
+          "semantic_focus": "Orange Burkina Faso（布基纳法索）移动宽带、监管与金融服务进展",
+          "search_queries": [
+            {
+              "q": "\"Orange Burkina Faso\" télécoms réseau investissement",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_LIBERIA",
+          "label": "Orange Liberia（利比里亚）",
+          "short_label": "Orange Liberia",
+          "group": "西非 · 科特迪瓦集群 (3国)",
+          "match_terms": [
+            "orange liberia",
+            "liberia",
+            "利比里亚"
+          ],
+          "keywords": [
+            "Orange Liberia",
+            "Orange Liberia 4G fiber Orange Money"
+          ],
+          "semantic_focus": "Orange Liberia（利比里亚）4G/光纤覆盖与移动金融服务动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Liberia\" network investment telecom \"Orange Money\"",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_CAMEROUN",
+          "label": "Orange Cameroun（喀麦隆）",
+          "short_label": "Orange Cameroun",
+          "group": "中非 / 南部非洲 / 印度洋 (6国)",
+          "match_terms": [
+            "orange cameroun",
+            "orange cameroon",
+            "cameroun",
+            "cameroon",
+            "喀麦隆"
+          ],
+          "keywords": [
+            "Orange Cameroun",
+            "Orange Cameroon 4G 5G Orange Money"
+          ],
+          "semantic_focus": "Orange Cameroun（喀麦隆）网络质量、监管、5G 筹备与 Orange Money 动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Cameroun\" télécoms réseau investissement \"Orange Money\"",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_RDC",
+          "label": "Orange RDC（刚果民主共和国 / DRC）",
+          "short_label": "Orange RDC",
+          "group": "中非 / 南部非洲 / 印度洋 (6国)",
+          "match_terms": [
+            "orange rdc",
+            "orange drc",
+            "congo",
+            "kinshasa",
+            "刚果"
+          ],
+          "keywords": [
+            "Orange RDC",
+            "Orange DRC satellite backhaul 4G Orange Money"
+          ],
+          "semantic_focus": "Orange RDC（刚果金）卫星回传、农村覆盖、太阳能基站与移动支付扩展动态",
+          "search_queries": [
+            {
+              "q": "\"Orange RDC\" OR \"Orange DRC\" réseau satellite investissement",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_CENTRAFRIQUE",
+          "label": "Orange Centrafrique（中非共和国 / CAR）",
+          "short_label": "Orange Centrafrique",
+          "group": "中非 / 南部非洲 / 印度洋 (6国)",
+          "match_terms": [
+            "orange centrafrique",
+            "central african republic",
+            "centrafrique",
+            "中非共和国"
+          ],
+          "keywords": [
+            "Orange Centrafrique",
+            "Orange Central African Republic telecom"
+          ],
+          "semantic_focus": "Orange Centrafrique（中非共和国）基础通信覆盖与金融普惠动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Centrafrique\" télécoms réseau \"Orange Money\"",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_MADAGASCAR",
+          "label": "Orange Madagascar（马达加斯加）",
+          "short_label": "Orange Madagascar",
+          "group": "中非 / 南部非洲 / 印度洋 (6国)",
+          "match_terms": [
+            "orange madagascar",
+            "madagascar",
+            "马达加斯加"
+          ],
+          "keywords": [
+            "Orange Madagascar",
+            "Orange Madagascar 5G fiber Orange Money"
+          ],
+          "semantic_focus": "Orange Madagascar（马达加斯加）5G、海缆接入、绿色能源站点与移动金融进展",
+          "search_queries": [
+            {
+              "q": "\"Orange Madagascar\" 5G fibre investissement \"Orange Money\"",
+              "lang": "fr"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_BOTSWANA",
+          "label": "Orange Botswana（博茨瓦纳）",
+          "short_label": "Orange Botswana",
+          "group": "中非 / 南部非洲 / 印度洋 (6国)",
+          "match_terms": [
+            "orange botswana",
+            "botswana",
+            "博茨瓦纳"
+          ],
+          "keywords": [
+            "Orange Botswana",
+            "Orange Botswana 5G fiber Orange Money"
+          ],
+          "semantic_focus": "Orange Botswana（博茨瓦纳）5G 商用、光纤宽带与数字金融业务动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Botswana\" 5G fiber investment \"Orange Money\"",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "MAURITIUS_TELECOM",
+          "label": "Mauritius Telecom（毛里求斯 · 参股 40%）",
+          "short_label": "Mauritius Telecom",
+          "group": "中非 / 南部非洲 / 印度洋 (6国)",
+          "match_terms": [
+            "mauritius telecom",
+            "mauritius",
+            "毛里求斯",
+            "my.t"
+          ],
+          "keywords": [
+            "Mauritius Telecom Orange",
+            "Mauritius Telecom 5G AI fiber"
+          ],
+          "semantic_focus": "Mauritius Telecom（Orange 参股 40%）与 OMEA 在 AI、安全、海缆及数字转型领域的协同动态",
+          "search_queries": [
+            {
+              "q": "\"Mauritius Telecom\" Orange AI 5G partnership strategy",
+              "lang": "en"
+            }
+          ]
+        }
+      ],
       "rss_seeds": [
         "https://developingtelecoms.com/index.php?format=feed&type=rss",
+        "https://news.google.com/rss/search?q=(site:agenceecofin.com+OR+site:jeuneafrique.com+OR+site:sonatel.sn+OR+site:anrt.ma)+Orange+when:21d&hl=fr&gl=MA&ceid=MA:fr",
         "https://news.google.com/rss/search?q=(%22Orange+Afrique%22+OR+%22Orange+Money%22+OR+Sonatel+OR+%22Orange+Maroc%22)+(investissement+OR+5G+OR+satellite+OR+fintech+OR+strat%C3%A9gie)+when:14d&hl=fr&gl=MA&ceid=MA:fr",
-        "https://news.google.com/rss/search?q=(%22Orange+Egypt%22+OR+%22Orange+MEA%22+OR+%22Yasser+Shaker%22+OR+%22Max+it+Orange%22)+(growth+OR+5G+OR+satellite+OR+data+center)+when:14d&hl=en-US&gl=US&ceid=US:en"
+        "https://news.google.com/rss/search?q=(%22Orange+Egypt%22+OR+%22Orange+Jordan%22+OR+%22Mauritius+Telecom%22+OR+%22Yasser+Shaker%22+OR+%22Max+it+Orange%22)+(site:zawya.com+OR+growth+OR+5G+OR+satellite+OR+data+center)+when:14d&hl=en-US&gl=US&ceid=US:en"
       ],
       "search_queries": [
         {
@@ -243,9 +1276,170 @@
         "en",
         "fr"
       ],
+      "sub_units": [
+        {
+          "code": "OB_FRANCE",
+          "label": "OB 法国（France）",
+          "short_label": "OB 法国",
+          "group": "区域大区 (4区)",
+          "match_terms": [
+            "orange business",
+            "bleu",
+            "cloud souverain",
+            "secnumcloud",
+            "france",
+            "法国",
+            "aliette mousnier-lompré",
+            "live intelligence"
+          ],
+          "keywords": [
+            "Orange Business France",
+            "Orange Business Bleu cloud souverain",
+            "Orange Business Live Intelligence France"
+          ],
+          "semantic_focus": "Orange Business 在法国本土的政企大客户订单、Bleu 主权云（SecNumCloud）、AI 与数字化集成进展",
+          "search_queries": [
+            {
+              "q": "\"Orange Business\" France \"cloud souverain\" OR Bleu OR \"Live Intelligence\" contrat",
+              "lang": "fr"
+            },
+            {
+              "q": "\"Orange Business\" France sovereign cloud enterprise AI transformation",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "OB_EMEA",
+          "label": "OB EMEA（欧洲、中东与非洲）",
+          "short_label": "OB EMEA",
+          "group": "区域大区 (4区)",
+          "match_terms": [
+            "orange business",
+            "emea",
+            "europe",
+            "uk",
+            "germany",
+            "spain",
+            "egypt",
+            "middle east",
+            "africa",
+            "taskus",
+            "ekinops"
+          ],
+          "keywords": [
+            "Orange Business EMEA",
+            "Orange Business Europe enterprise network cloud",
+            "Orange Business Middle East Africa"
+          ],
+          "semantic_focus": "Orange Business 在 EMEA 区域（欧洲/中东/非洲）的跨国企业托管网络、云与边缘计算大单及合作动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Business\" EMEA OR Europe OR \"Middle East\" enterprise contract SD-WAN cloud",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "OB_AMERICAS",
+          "label": "OB Americas（美洲）",
+          "short_label": "OB Americas",
+          "group": "区域大区 (4区)",
+          "match_terms": [
+            "orange business",
+            "americas",
+            "north america",
+            "latin america",
+            "usa",
+            "united states",
+            "brazil",
+            "canada",
+            "美洲",
+            "美国"
+          ],
+          "keywords": [
+            "Orange Business Americas",
+            "Orange Business North America enterprise",
+            "Orange Business Latin America"
+          ],
+          "semantic_focus": "Orange Business 在北美与拉美地区的跨国企业连接、云安全与数字化转型客户落地动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Business\" Americas OR \"North America\" OR \"Latin America\" enterprise partnership cloud",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "OB_APAC",
+          "label": "OB APAC（亚太）",
+          "short_label": "OB APAC",
+          "group": "区域大区 (4区)",
+          "match_terms": [
+            "orange business",
+            "apac",
+            "asia",
+            "asia-pacific",
+            "singapore",
+            "india",
+            "japan",
+            "australia",
+            "china",
+            "亚太"
+          ],
+          "keywords": [
+            "Orange Business APAC",
+            "Orange Business Asia Pacific",
+            "Orange Business Singapore India Japan"
+          ],
+          "semantic_focus": "Orange Business 在亚太区（新加坡、印度、日本、澳新等）的跨国企业连接、托管服务与生态伙伴动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Business\" APAC OR \"Asia Pacific\" OR Singapore OR India enterprise cloud connectivity",
+              "lang": "en"
+            }
+          ]
+        },
+        {
+          "code": "ORANGE_CYBERDEFENSE",
+          "label": "Orange Cyberdefense（网络安全独立品牌）",
+          "short_label": "Orange Cyberdefense",
+          "group": "核心专业线",
+          "match_terms": [
+            "orange cyberdefense",
+            "cyberdefense",
+            "cybersecurity",
+            "cybersécurité",
+            "xdr",
+            "soc",
+            "mdr",
+            "nis2",
+            "security navigator",
+            "网络安全"
+          ],
+          "keywords": [
+            "Orange Cyberdefense",
+            "Orange Cyberdefense Mistral AI",
+            "Orange Cyberdefense MDR XDR SOC",
+            "Orange Cyberdefense Security Navigator"
+          ],
+          "semantic_focus": "Orange Cyberdefense 托管检测响应（MDR/XDR/SOC）、AI 增强安全、国防主权安全与全球扩张动态",
+          "search_queries": [
+            {
+              "q": "\"Orange Cyberdefense\" MDR OR XDR OR Mistral OR partnership expansion",
+              "lang": "en"
+            },
+            {
+              "q": "\"Orange Cyberdefense\" cybersécurité IA souveraineté défense partenariat",
+              "lang": "fr"
+            }
+          ]
+        }
+      ],
       "rss_seeds": [
         "https://www.lightreading.com/rss.xml",
         "http://capacityglobal.com/feed/",
+        "https://news.google.com/rss/search?q=(site:orange-business.com+OR+site:orangecyberdefense.com+OR+site:bleucloud.fr)+when:21d&hl=en-US&gl=US&ceid=US:en",
         "https://news.google.com/rss/search?q=(%22Orange+Business%22+OR+%22Orange+Cyberdefense%22)+(sovereign+cloud+OR+%22Live+Intelligence%22+OR+%22Alternative+WAN%22+OR+contract+OR+AI)+when:14d&hl=en-US&gl=US&ceid=US:en",
         "https://news.google.com/rss/search?q=%22Orange+Business%22+(%22cloud+souverain%22+OR+Bleu+OR+%22Live+Intelligence%22+OR+%22Aliette+Mousnier-Lompr%C3%A9%22)+when:14d&hl=fr&gl=FR&ceid=FR:fr"
       ],

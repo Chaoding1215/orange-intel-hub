@@ -19,7 +19,10 @@ substitutions:
   _PROD_IMAGE: orange-intel-hub
   _TAG: latest
   _SERVICE: orange-intel-hub-staging
+  _STAGING_DAILY_JOB: orange-intel-daily-job-staging
   _DEPLOY: "true"
+  _GEMINI_MODEL_FAST: gemini-4-hydrogen
+  _GEMINI_MODEL_DEEP: gemini-4-neon
 
 timeout: 1200s
 
@@ -110,10 +113,56 @@ steps:
           DEPLOY_TAG="${_TAG}"
         fi
         IMG="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:$${DEPLOY_TAG}"
-        echo "==> Updating Staging Cloud Run Service '${_SERVICE}' to $${IMG}"
-        gcloud run services update "${_SERVICE}" \
-          --region="${_REGION}" \
+        echo "==> Updating Staging Cloud Run Service '${_SERVICE}' to $${IMG} (fast=${_GEMINI_MODEL_FAST}, deep=${_GEMINI_MODEL_DEEP})"
+        SVC_CMD=(
+          gcloud run services update "${_SERVICE}"
+          --region="${_REGION}"
           --image="$${IMG}"
+          --update-env-vars="GEMINI_MODEL_FAST=${_GEMINI_MODEL_FAST},GEMINI_MODEL_DEEP=${_GEMINI_MODEL_DEEP}"
+        )
+        if gcloud secrets describe SERPAPI_API_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
+          echo "   Detected Secret 'SERPAPI_API_KEY' in Secret Manager; binding to Staging Service."
+          SVC_CMD+=(--update-secrets="SERPAPI_API_KEY=SERPAPI_API_KEY:latest")
+        fi
+        "$${SVC_CMD[@]}"
+
+  # 4b. Keep isolated Staging Cloud Run Job in lockstep if bootstrapped (skips cleanly if not created yet)
+  - id: update-staging-job
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        if [[ "${_DEPLOY}" != "true" ]]; then
+          echo "Skipping Staging Cloud Run Job update (_DEPLOY=${_DEPLOY})"
+          exit 0
+        fi
+        if [[ "${_STAGING_DAILY_JOB}" == "orange-intel-daily-job" || "${_STAGING_DAILY_JOB}" == "orange-intel-monthly-cluster-job" ]]; then
+          echo "ERROR: Refusing to update production Cloud Run Job '${_STAGING_DAILY_JOB}'." >&2
+          exit 1
+        fi
+        DEPLOY_TAG="${SHORT_SHA}"
+        if [[ -z "$${DEPLOY_TAG}" ]]; then
+          DEPLOY_TAG="${_TAG}"
+        fi
+        IMG="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:$${DEPLOY_TAG}"
+        if gcloud run jobs describe "${_STAGING_DAILY_JOB}" --region="${_REGION}" >/dev/null 2>&1; then
+          echo "==> Updating Staging Cloud Run Job '${_STAGING_DAILY_JOB}' to $${IMG}"
+          JOB_CMD=(
+            gcloud run jobs update "${_STAGING_DAILY_JOB}"
+            --region="${_REGION}"
+            --image="$${IMG}"
+            --update-env-vars="GEMINI_MODEL_FAST=${_GEMINI_MODEL_FAST},GEMINI_MODEL_DEEP=${_GEMINI_MODEL_DEEP}"
+          )
+          if gcloud secrets describe SERPAPI_API_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
+            echo "   Detected Secret 'SERPAPI_API_KEY' in Secret Manager; binding to Staging Job."
+            JOB_CMD+=(--update-secrets="SERPAPI_API_KEY=SERPAPI_API_KEY:latest")
+          fi
+          "$${JOB_CMD[@]}"
+        else
+          echo "==> Staging Cloud Run Job '${_STAGING_DAILY_JOB}' not bootstrapped yet (run ./deploy/setup_staging_job.sh once in Cloud Shell to enable); skipping."
+        fi
 
   # 5. Post-deploy health probe on Staging service (supports public & IAM-protected Cloud Run)
   - id: verify-staging-health

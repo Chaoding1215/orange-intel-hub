@@ -18,7 +18,7 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel
 
-from backend.config_utils import Settings, load_settings, normalize_url
+from backend.config_utils import Settings, load_settings, normalize_url, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +30,11 @@ BRAVE_LANG_MAP = {
     "es": "es",
     "pl": "pl",
     "ar": "ar",
+    "ro": "ro",
+    "nl": "nl",
+    "sk": "sk",
+    "de": "de",
+    "pt": "pt",
 }
 
 BRAVE_COUNTRY_MAP = {
@@ -37,7 +42,25 @@ BRAVE_COUNTRY_MAP = {
     "es": "ES",
     "pl": "PL",
     "ar": "MA",
+    "nl": "BE",
+    "de": "DE",
+    "pt": "PT",
+    "ro": "ALL",
+    "sk": "ALL",
     "en": "ALL",
+}
+
+SERPAPI_LOCALE_MAP = {
+    "fr": ("fr", "fr"),
+    "es": ("es", "es"),
+    "pl": ("pl", "pl"),
+    "ro": ("ro", "ro"),
+    "sk": ("sk", "sk"),
+    "nl": ("nl", "be"),
+    "ar": ("ar", "ma"),
+    "de": ("de", "de"),
+    "pt": ("pt", "pt"),
+    "en": ("en", "gb"),
 }
 
 
@@ -115,6 +138,10 @@ class LLMSearchClient:
         self._exhausted_models: set[str] = set()
         self._brave_lock = threading.Lock()
         self._brave_last_call_ts = 0.0
+        self._serpapi_lock = threading.Lock()
+        self._serpapi_exhausted = False
+        self._serpapi_month = utc_now().strftime("%Y-%m")
+        self._serpapi_used_count = 0
         self._http = httpx.Client(
             timeout=httpx.Timeout(30.0, connect=10.0),
             follow_redirects=True,
@@ -135,16 +162,64 @@ class LLMSearchClient:
         return bool(key and key != "your_gemini_api_key_here")
 
     @property
+    def has_serpapi_key(self) -> bool:
+        return bool((self.settings.serpapi_api_key or "").strip())
+
+    def sync_serpapi_usage(self, persisted: dict[str, Any] | None) -> None:
+        """Load persisted monthly SerpApi counter from state.json so Cloud Run cold starts respect the 250/mo cap."""
+        cur_ym = utc_now().strftime("%Y-%m")
+        with self._serpapi_lock:
+            if self._serpapi_month != cur_ym:
+                self._serpapi_month = cur_ym
+                self._serpapi_used_count = 0
+                self._serpapi_exhausted = False
+            if isinstance(persisted, dict) and str(persisted.get("month") or "") == cur_ym:
+                try:
+                    persisted_cnt = max(0, int(persisted.get("count") or 0))
+                    if persisted_cnt > self._serpapi_used_count:
+                        self._serpapi_used_count = persisted_cnt
+                except Exception:
+                    pass
+
+    def get_serpapi_usage(self) -> dict[str, Any]:
+        cur_ym = utc_now().strftime("%Y-%m")
+        with self._serpapi_lock:
+            if self._serpapi_month != cur_ym:
+                self._serpapi_month = cur_ym
+                self._serpapi_used_count = 0
+                self._serpapi_exhausted = False
+            budget = int(getattr(self.settings, "serpapi_monthly_budget", 240))
+            return {
+                "enabled": self.has_serpapi_key,
+                "month": self._serpapi_month,
+                "count": self._serpapi_used_count,
+                "budget": budget,
+                "remaining": max(0, budget - self._serpapi_used_count),
+                "exhausted": self._serpapi_exhausted or (self._serpapi_used_count >= budget),
+            }
+
+    def can_use_serpapi(self) -> bool:
+        if not self.has_serpapi_key:
+            return False
+        cur_ym = utc_now().strftime("%Y-%m")
+        with self._serpapi_lock:
+            if self._serpapi_month != cur_ym:
+                self._serpapi_month = cur_ym
+                self._serpapi_used_count = 0
+                self._serpapi_exhausted = False
+            budget = int(getattr(self.settings, "serpapi_monthly_budget", 240))
+            return (not self._serpapi_exhausted) and (budget > 0) and (self._serpapi_used_count < budget)
+
+    @property
     def search_provider_name(self) -> str:
-        has_t = bool(self.settings.tavily_api_key)
-        has_b = bool(self.settings.brave_search_api_key)
-        if has_t and has_b:
-            return "tavily+brave"
-        if has_t:
-            return "tavily"
-        if has_b:
-            return "brave"
-        return "gemini_grounding"
+        providers: list[str] = []
+        if self.settings.tavily_api_key:
+            providers.append("tavily")
+        if self.settings.brave_search_api_key:
+            providers.append("brave")
+        if self.has_serpapi_key:
+            providers.append("serpapi")
+        return "+".join(providers) if providers else "gemini_grounding"
 
     @property
     def genai_client(self) -> genai.Client:
@@ -297,41 +372,92 @@ class LLMSearchClient:
         language: str | None = None,
         ensemble: bool = True,
         include_raw_content: bool = True,
+        include_domains: list[str] | None = None,
+        use_serpapi: bool = False,
     ) -> list[SearchResult]:
         """Execute live web search returning strictly verified source URLs (never LLM-fabricated).
 
-        When both Tavily and Brave keys are present and `ensemble=True`, queries both engines in
-        parallel and merges/deduplicates by normalized URL so Tavily's cloud-extracted full text
-        and Brave's multilingual regional news coverage reinforce each other.
+        When `include_domains` is supplied and Tavily is configured, runs Tavily's domain-scoped
+        search lane directly so official/regulatory/Tier-1 authority sources are never crowded out.
+        When `use_serpapi=True` and SerpApi is configured within its monthly free-tier budget
+        (default 240/month), runs SerpApi Google News/Search in parallel and merges/deduplicates
+        with Tavily + Brave by normalized URL.
         """
         has_tavily = bool(self.settings.tavily_api_key)
         has_brave = bool(self.settings.brave_search_api_key)
+        run_serpapi = bool(use_serpapi and self.can_use_serpapi())
+        cleaned_domains = [str(d).strip().lower() for d in (include_domains or []) if str(d).strip()]
 
-        if has_tavily and has_brave and ensemble:
-            tavily_res: list[SearchResult] = []
-            brave_res: list[SearchResult] = []
+        if cleaned_domains and has_tavily:
+            return self._safe_tavily(
+                query,
+                max_results=max_results,
+                days=days,
+                include_raw_content=include_raw_content,
+                include_domains=cleaned_domains,
+            )
+
+        active_engines = int(has_tavily) + int(has_brave) + int(run_serpapi)
+        if active_engines >= 2 and (ensemble or run_serpapi):
             per_engine = max(3, max_results)
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                fut_t = pool.submit(
-                    self._safe_tavily,
-                    query,
-                    max_results=per_engine,
-                    days=days,
-                    include_raw_content=include_raw_content,
-                )
-                fut_b = pool.submit(
-                    self._safe_brave,
-                    query,
-                    max_results=per_engine,
-                    days=days,
-                    language=language,
-                )
-                tavily_res = fut_t.result()
-                brave_res = fut_b.result()
+            engine_lists: list[list[SearchResult]] = []
+            with ThreadPoolExecutor(max_workers=active_engines) as pool:
+                futs: list[tuple[str, Any]] = []
+                if run_serpapi:
+                    futs.append(
+                        (
+                            "serpapi",
+                            pool.submit(
+                                self._safe_serpapi,
+                                query,
+                                max_results=per_engine,
+                                days=days,
+                                language=language,
+                            ),
+                        )
+                    )
+                if has_tavily:
+                    futs.append(
+                        (
+                            "tavily",
+                            pool.submit(
+                                self._safe_tavily,
+                                query,
+                                max_results=per_engine,
+                                days=days,
+                                include_raw_content=include_raw_content,
+                            ),
+                        )
+                    )
+                if has_brave:
+                    futs.append(
+                        (
+                            "brave",
+                            pool.submit(
+                                self._safe_brave,
+                                query,
+                                max_results=per_engine,
+                                days=days,
+                                language=language,
+                            ),
+                        )
+                    )
+                for _name, fut in futs:
+                    engine_lists.append(fut.result())
 
-            merged = self._merge_ensemble_results(tavily_res, brave_res, max_results=max_results)
+            merged = self._merge_ensemble_results(*engine_lists, max_results=max_results)
             if merged:
                 return merged
+
+        if run_serpapi:
+            results = self._safe_serpapi(
+                query,
+                max_results=max_results,
+                days=days,
+                language=language,
+            )
+            if results:
+                return results
 
         if has_tavily:
             results = self._safe_tavily(
@@ -339,6 +465,7 @@ class LLMSearchClient:
                 max_results=max_results,
                 days=days,
                 include_raw_content=include_raw_content,
+                include_domains=cleaned_domains or None,
             )
             if results:
                 return results
@@ -362,6 +489,7 @@ class LLMSearchClient:
         max_results: int,
         days: int | None,
         include_raw_content: bool,
+        include_domains: list[str] | None = None,
     ) -> list[SearchResult]:
         try:
             return self._search_tavily(
@@ -369,6 +497,7 @@ class LLMSearchClient:
                 max_results=max_results,
                 days=days,
                 include_raw_content=include_raw_content,
+                include_domains=include_domains,
             )
         except Exception as exc:
             logger.warning("Tavily search failed for '%s': %s", query, exc)
@@ -388,25 +517,153 @@ class LLMSearchClient:
             logger.warning("Brave search failed for '%s': %s", query, exc)
             return []
 
-    @staticmethod
-    def _merge_ensemble_results(
-        tavily_res: list[SearchResult],
-        brave_res: list[SearchResult],
+    def _safe_serpapi(
+        self,
+        query: str,
         *,
         max_results: int,
+        days: int | None,
+        language: str | None,
     ) -> list[SearchResult]:
-        """Interleave and deduplicate Tavily + Brave results by normalized URL, keeping richer content."""
+        try:
+            return self._search_serpapi(query, max_results=max_results, days=days, language=language)
+        except Exception as exc:
+            logger.warning("SerpApi search failed for '%s': %s", query, exc)
+            return []
+
+    def _search_serpapi(
+        self,
+        query: str,
+        *,
+        max_results: int = 6,
+        days: int | None = 7,
+        language: str | None = None,
+    ) -> list[SearchResult]:
+        """Query Google News / Google Search via SerpApi with strict monthly budget protection."""
+        if not self.can_use_serpapi():
+            return []
+
+        use_news_tab = days is None or days <= 30
+        params: dict[str, Any] = {
+            "engine": "google",
+            "q": query,
+            "api_key": self.settings.serpapi_api_key,
+            "num": min(10, max(3, max_results)),
+            "no_cache": "false",
+        }
+        if use_news_tab:
+            params["tbm"] = "nws"
+
+        if days is not None:
+            if days <= 1:
+                params["tbs"] = "qdr:d"
+            elif days <= 7:
+                params["tbs"] = "qdr:w"
+            elif days <= 30:
+                params["tbs"] = "qdr:m"
+            else:
+                params["tbs"] = "qdr:y"
+
+        locale = SERPAPI_LOCALE_MAP.get((language or "").lower())
+        if locale:
+            params["hl"], params["gl"] = locale
+
+        resp = self._http.get("https://serpapi.com/search.json", params=params)
+        if resp.status_code in (401, 403, 429):
+            body_l = (resp.text or "").lower()
+            if resp.status_code == 429 or any(
+                tok in body_l for tok in ("run out of searches", "exceeded", "limit", "invalid api key")
+            ):
+                with self._serpapi_lock:
+                    self._serpapi_exhausted = True
+                logger.warning("SerpApi quota/auth exhausted (HTTP %d); auto-disabling for this process.", resp.status_code)
+                return []
+            resp.raise_for_status()
+
+        resp.raise_for_status()
+        data = resp.json()
+        err_msg = str(data.get("error") or "").strip()
+        if err_msg:
+            if any(tok in err_msg.lower() for tok in ("run out of searches", "exceeded", "limit", "invalid api key")):
+                with self._serpapi_lock:
+                    self._serpapi_exhausted = True
+                logger.warning("SerpApi error indicates exhausted quota (%s); falling back to Tavily+Brave.", err_msg[:120])
+                return []
+            logger.warning("SerpApi returned error for '%s': %s", query, err_msg[:160])
+            return []
+
+        # Track usage conservatively (cached hits inside 1h are free on SerpApi, non-cached consume 1 credit)
+        meta = data.get("search_metadata") or {}
+        is_cached = bool(meta.get("cached"))
+        if not is_cached:
+            cur_ym = utc_now().strftime("%Y-%m")
+            with self._serpapi_lock:
+                if self._serpapi_month != cur_ym:
+                    self._serpapi_month = cur_ym
+                    self._serpapi_used_count = 0
+                self._serpapi_used_count += 1
+
+        raw_items = data.get("news_results") if use_news_tab else data.get("organic_results")
+        if not raw_items:
+            raw_items = data.get("organic_results") or data.get("news_results") or []
+
+        provider_tag = "serpapi_news" if use_news_tab and data.get("news_results") else "serpapi_web"
+        out: list[SearchResult] = []
+        seen_urls: set[str] = set()
+        for item in raw_items:
+            raw_url = str(item.get("link") or "").strip()
+            if not raw_url.startswith(("http://", "https://")):
+                continue
+            norm = normalize_url(raw_url)
+            if not norm or norm in seen_urls:
+                continue
+            seen_urls.add(norm)
+            raw_src = item.get("source")
+            src_fallback = (
+                raw_src.get("name", "") if isinstance(raw_src, dict) else str(raw_src or "")
+            ).strip()
+            pub_raw = str(item.get("iso_date") or item.get("date") or "").strip()
+            pub_at = pub_raw if re.match(r"^\d{4}-\d{2}-\d{2}", pub_raw) else None
+            out.append(
+                SearchResult(
+                    title=(str(item.get("title") or "").strip() or raw_url),
+                    url=raw_url,
+                    snippet=str(item.get("snippet") or "").strip(),
+                    source_name=_domain_to_source_name(raw_url, fallback=src_fallback),
+                    published_at=pub_at,
+                    provider=provider_tag,
+                )
+            )
+            if len(out) >= max_results:
+                break
+        return out
+
+    @staticmethod
+    def _merge_ensemble_results(
+        *result_lists: list[SearchResult],
+        max_results: int,
+    ) -> list[SearchResult]:
+        """Interleave and deduplicate multi-engine results by normalized URL, keeping richer content."""
         by_norm: dict[str, SearchResult] = {}
         order: list[str] = []
 
-        # Interleave so both engines contribute top hits before hitting max_results
-        max_len = max(len(tavily_res), len(brave_res))
+        non_empty = [lst for lst in result_lists if lst]
+        max_len = max((len(lst) for lst in non_empty), default=0)
         interleaved: list[SearchResult] = []
         for i in range(max_len):
-            if i < len(tavily_res):
-                interleaved.append(tavily_res[i])
-            if i < len(brave_res):
-                interleaved.append(brave_res[i])
+            for lst in non_empty:
+                if i < len(lst):
+                    interleaved.append(lst[i])
+
+        def _engine_family(tag: str) -> str:
+            t = (tag or "").lower()
+            if "serpapi" in t:
+                return "serpapi"
+            if "tavily" in t:
+                return "tavily"
+            if "brave" in t:
+                return "brave"
+            return t
 
         for item in interleaved:
             norm = normalize_url(item.url)
@@ -418,8 +675,15 @@ class LLMSearchClient:
             else:
                 existing = by_norm[norm]
                 # Merge corroboration & keep whichever has fuller raw_content / published_at
-                if existing.provider != item.provider:
-                    existing.provider = "tavily+brave"
+                fams = list(
+                    dict.fromkeys(
+                        _engine_family(p)
+                        for p in f"{existing.provider}+{item.provider}".split("+")
+                        if p.strip()
+                    )
+                )
+                if len(fams) >= 2:
+                    existing.provider = "+".join(fams)
                 if len(item.raw_content) > len(existing.raw_content):
                     existing.raw_content = item.raw_content
                 if len(item.snippet) > len(existing.snippet):
@@ -436,19 +700,27 @@ class LLMSearchClient:
         max_results: int = 5,
         days: int | None = 7,
         include_raw_content: bool = True,
+        include_domains: list[str] | None = None,
     ) -> list[SearchResult]:
+        is_news_window = bool(days and days <= 30)
         payload: dict[str, Any] = {
             "api_key": self.settings.tavily_api_key,
             "query": query,
             "search_depth": "advanced",
-            "topic": "news" if (days and days <= 30) else "general",
+            "topic": "news" if is_news_window else "general",
             "max_results": max_results,
             "include_answer": False,
             "include_raw_content": include_raw_content,
             "exclude_domains": TAVILY_EXCLUDE_DOMAINS,
         }
+        cleaned_inc = [str(d).strip().lower() for d in (include_domains or []) if str(d).strip()]
+        if cleaned_inc:
+            payload["include_domains"] = cleaned_inc[:100]
         if days:
-            payload["days"] = max(1, int(days))
+            if is_news_window:
+                payload["days"] = max(1, int(days))
+            else:
+                payload["time_range"] = "year"
 
         resp = self._http.post("https://api.tavily.com/search", json=payload)
         resp.raise_for_status()
@@ -467,7 +739,7 @@ class LLMSearchClient:
                     snippet=snippet,
                     source_name=_domain_to_source_name(raw_url),
                     published_at=item.get("published_date"),
-                    provider="tavily",
+                    provider="tavily_authority" if cleaned_inc else "tavily",
                     raw_content=raw_body[:15000],
                 )
             )
@@ -502,6 +774,8 @@ class LLMSearchClient:
                 base_params["freshness"] = "pw"
             elif days <= 31:
                 base_params["freshness"] = "pm"
+            elif days <= 366:
+                base_params["freshness"] = "py"
         lang_code = BRAVE_LANG_MAP.get((language or "").lower())
         if lang_code:
             base_params["search_lang"] = lang_code
@@ -520,6 +794,14 @@ class LLMSearchClient:
                 params=base_params,
                 headers=headers,
             )
+            if news_resp.status_code == 422 and ("search_lang" in base_params or "country" in base_params):
+                fallback_params = {k: v for k, v in base_params.items() if k not in ("search_lang", "country")}
+                self._throttle_brave()
+                news_resp = self._http.get(
+                    "https://api.search.brave.com/res/v1/news/search",
+                    params=fallback_params,
+                    headers=headers,
+                )
             if news_resp.status_code == 200:
                 data = news_resp.json()
                 for item in data.get("results", []):
@@ -553,6 +835,14 @@ class LLMSearchClient:
                 params=base_params,
                 headers=headers,
             )
+            if web_resp.status_code == 422 and ("search_lang" in base_params or "country" in base_params):
+                fallback_params = {k: v for k, v in base_params.items() if k not in ("search_lang", "country")}
+                self._throttle_brave()
+                web_resp = self._http.get(
+                    "https://api.search.brave.com/res/v1/web/search",
+                    params=fallback_params,
+                    headers=headers,
+                )
             web_resp.raise_for_status()
             data = web_resp.json()
             for item in data.get("web", {}).get("results", []):
@@ -616,11 +906,30 @@ class LLMSearchClient:
             temperature=0.1,
             tools=[types.Tool(google_search=types.GoogleSearch())],
         )
-        response = self.genai_client.models.generate_content(
-            model=self.settings.gemini_model_fast,
-            contents=prompt,
-            config=config,
+        candidate_models = list(
+            dict.fromkeys([self.settings.gemini_model_fast, "gemini-3.5-flash-lite"])
         )
+        response = None
+        last_exc: Exception | None = None
+        for model_name in candidate_models:
+            try:
+                response = self.genai_client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=config,
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+                err_s = str(exc)
+                if any(tok in err_s for tok in ("404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED")):
+                    logger.warning("Gemini grounding model %s unavailable (%s); trying fallback", model_name, err_s[:120])
+                    continue
+                raise
+        if response is None:
+            if last_exc:
+                raise last_exc
+            return []
 
         candidates = getattr(response, "candidates", None) or []
         if not candidates:
