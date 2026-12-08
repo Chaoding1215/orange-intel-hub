@@ -73,11 +73,21 @@ done
 PYTHONPATH="${REPO_DIR}${PYTHONPATH:+:${PYTHONPATH}}" "${VENV_DIR}/bin/python" -W ignore::Warning -c \
   "import importlib.util, fastapi, duckdb, numpy, pyarrow; assert importlib.util.find_spec('backend.app') is not None" >/dev/null
 
+# 7. Idempotently hydrate remote tracking refs (main/staging/dev) in single-branch cloud clones
+#    Best-effort with short timeout: never switches HEAD and never fails offline.
+if git -C "${REPO_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  timeout 8 git -C "${REPO_DIR}" fetch --quiet origin \
+    +refs/heads/main:refs/remotes/origin/main \
+    +refs/heads/staging:refs/remotes/origin/staging \
+    +refs/heads/dev:refs/remotes/origin/dev 2>/dev/null || true
+fi
+
 CUR_BRANCH="$(git -C "${REPO_DIR}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'unknown')"
 CUR_SHA_SHORT="$(git -C "${REPO_DIR}" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
 PY_VER="$("${VENV_DIR}/bin/python" --version 2>&1)"
+STAGING_AHEAD="$(git -C "${REPO_DIR}" rev-list --count origin/main..origin/staging 2>/dev/null || echo '?')"
 
-echo "[env-setup] Ready: ${REPO_DIR} (${CUR_BRANCH}@${CUR_SHA_SHORT}) | ${PY_VER}"
+echo "[env-setup] Ready: ${REPO_DIR} (${CUR_BRANCH}@${CUR_SHA_SHORT}) | ${PY_VER} | staging_ahead_of_main=${STAGING_AHEAD}"
 if [ -f "${REPO_DIR}/.agents/CONTEXT_SNAPSHOT.md" ]; then
   echo "[env-setup] Context snapshot: ${REPO_DIR}/.agents/CONTEXT_SNAPSHOT.md"
 fi
