@@ -659,6 +659,10 @@ def create_app(
             "service": os.getenv("K_SERVICE", "local"),
             "revision": os.getenv("K_REVISION", "dev"),
             "storage": archive.storage.describe(),
+            "models": {
+                "fast": cfg.gemini_model_fast,
+                "deep": cfg.gemini_model_deep,
+            },
         }
 
     # Expose internals for testing/inspection

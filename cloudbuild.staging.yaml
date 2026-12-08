@@ -20,6 +20,8 @@ substitutions:
   _TAG: latest
   _SERVICE: orange-intel-hub-staging
   _DEPLOY: "true"
+  _GEMINI_MODEL_FAST: gemini-4-hydrogen
+  _GEMINI_MODEL_DEEP: gemini-4-neon
 
 timeout: 1200s
 
@@ -110,10 +112,11 @@ steps:
           DEPLOY_TAG="${_TAG}"
         fi
         IMG="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:$${DEPLOY_TAG}"
-        echo "==> Updating Staging Cloud Run Service '${_SERVICE}' to $${IMG}"
+        echo "==> Updating Staging Cloud Run Service '${_SERVICE}' to $${IMG} (fast=${_GEMINI_MODEL_FAST}, deep=${_GEMINI_MODEL_DEEP})"
         gcloud run services update "${_SERVICE}" \
           --region="${_REGION}" \
-          --image="$${IMG}"
+          --image="$${IMG}" \
+          --update-env-vars="GEMINI_MODEL_FAST=${_GEMINI_MODEL_FAST},GEMINI_MODEL_DEEP=${_GEMINI_MODEL_DEEP}"
 
   # 5. Post-deploy health probe on Staging service (supports public & IAM-protected Cloud Run)
   - id: verify-staging-health

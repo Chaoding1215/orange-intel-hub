@@ -117,8 +117,8 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
     return Settings(
         base_dir=root,
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
-        gemini_model_fast=os.getenv("GEMINI_MODEL_FAST", "gemini-2.5-flash").strip() or "gemini-2.5-flash",
-        gemini_model_deep=os.getenv("GEMINI_MODEL_DEEP", "gemini-2.5-pro").strip() or "gemini-2.5-pro",
+        gemini_model_fast=os.getenv("GEMINI_MODEL_FAST", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen",
+        gemini_model_deep=os.getenv("GEMINI_MODEL_DEEP", "gemini-4-neon").strip() or "gemini-4-neon",
         tavily_api_key=os.getenv("TAVILY_API_KEY", "").strip(),
         brave_search_api_key=os.getenv("BRAVE_SEARCH_API_KEY", "").strip(),
         embedding_provider=(os.getenv("EMBEDDING_PROVIDER", "gemini").strip() or "gemini").lower(),
