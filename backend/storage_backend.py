@@ -462,6 +462,7 @@ class GDriveStorageBackend(StorageBackend):
         self._dir_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         # rel_file -> (timestamp, bytes)
         self._content_cache: dict[str, tuple[float, bytes]] = {}
+        self._write_lock_held_count: int = 0
 
         if self._root_folder_id:
             self._folder_ids[""] = self._root_folder_id
@@ -536,7 +537,13 @@ class GDriveStorageBackend(StorageBackend):
             self._tls.drive_service = svc
         return svc
 
-    def _sdk_call_with_retry(self, fn: Any, *, op_name: str = "drive_api", max_retries: int = 4) -> Any:
+    def _effective_cache_ttl(self) -> float:
+        """Keep in-memory caches valid across an entire exclusive write lock (no other writer can mutate Drive)."""
+        if self._write_lock_held_count > 0 or getattr(self._tls, "write_lock_depth", 0) > 0:
+            return max(self.cache_ttl, 1800.0)
+        return self.cache_ttl
+
+    def _sdk_call_with_retry(self, fn: Any, *, op_name: str = "drive_api", max_retries: int = 5) -> Any:
         last_exc: Exception | None = None
         for attempt in range(max_retries):
             try:
@@ -545,19 +552,20 @@ class GDriveStorageBackend(StorageBackend):
                 last_exc = exc
                 status = getattr(getattr(exc, "resp", None), "status", None)
                 msg_lower = str(exc).lower()
+                is_quota_limit = status == 429 or (
+                    status == 403
+                    and any(
+                        tok in msg_lower
+                        for tok in ("ratelimitexceeded", "userratelimitexceeded", "quota", "rate limit")
+                    )
+                )
                 transient = (
                     status in (429, 500, 502, 503, 504)
-                    or (
-                        status == 403
-                        and any(
-                            tok in msg_lower
-                            for tok in ("ratelimitexceeded", "userratelimitexceeded", "quota", "rate limit")
-                        )
-                    )
+                    or is_quota_limit
                     or any(tok in msg_lower for tok in ("timed out", "timeout", "connection reset", "temporarily"))
                 )
                 if transient and attempt + 1 < max_retries:
-                    wait_s = min(1.2 * (2 ** attempt), 10.0)
+                    wait_s = min(6.0 * (2 ** attempt), 32.0) if is_quota_limit else min(1.2 * (2 ** attempt), 10.0)
                     logger.warning(
                         "Drive API v3 transient error in %s (attempt %d/%d), retrying in %.1fs: %s",
                         op_name,
@@ -722,9 +730,10 @@ class GDriveStorageBackend(StorageBackend):
 
     def _list_folder_by_id(self, rel_dir: str, folder_id: str, *, force: bool = False) -> list[dict[str, Any]]:
         now = time.monotonic()
+        eff_ttl = self._effective_cache_ttl()
         if not force and rel_dir in self._dir_cache:
             ts, cached = self._dir_cache[rel_dir]
-            if now - ts <= self.cache_ttl:
+            if now - ts <= eff_ttl:
                 return cached
 
         raw_items: list[dict[str, Any]] = []
@@ -1113,6 +1122,8 @@ class GDriveStorageBackend(StorageBackend):
 
         # CRITICAL: Purge all stale RAM caches BEFORE any read-modify-write executes inside this lock!
         self.invalidate_cache(clear_ids=True)
+        with self._lock:
+            self._write_lock_held_count += 1
         self._tls.write_lock_depth = 1
         self._tls.write_lock_info = acquired_payload
         logger.info("Acquired Google Drive write lock %s (owner=%s, ttl=%ds)", acquired_file_id, full_owner, ttl)
@@ -1121,6 +1132,8 @@ class GDriveStorageBackend(StorageBackend):
         finally:
             self._tls.write_lock_depth = 0
             self._tls.write_lock_info = None
+            with self._lock:
+                self._write_lock_held_count = max(0, self._write_lock_held_count - 1)
             if acquired_file_id:
                 self._trash_file_by_id_quiet(acquired_file_id)
                 logger.info("Released Google Drive write lock %s (owner=%s)", acquired_file_id, full_owner)
@@ -1136,9 +1149,10 @@ class GDriveStorageBackend(StorageBackend):
     def read_bytes(self, rel_path: str) -> bytes | None:
         norm = normalize_rel_data_path(rel_path)
         now = time.monotonic()
+        eff_ttl = self._effective_cache_ttl()
         with self._lock:
             cached = self._content_cache.get(norm)
-            if cached and (now - cached[0]) <= self.cache_ttl:
+            if cached and (now - cached[0]) <= eff_ttl:
                 return cached[1]
 
         fid = self._resolve_file_id(norm)

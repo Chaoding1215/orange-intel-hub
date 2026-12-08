@@ -1029,11 +1029,12 @@ class IntelCollector:
 
         return {"translated_count": translated_total}
 
-    def audit_and_enrich_archive(self, *, months: int = 3, batch_size: int = 6) -> dict[str, Any]:
+    def audit_and_enrich_archive(self, *, months: int = 3, batch_size: int = 6, force: bool = False) -> dict[str, Any]:
         """Filter out low-density/promo/clickbait entries and enrich surviving events with strategic significance & future impact."""
         pruned_ids: list[str] = []
         pruned_reasons: list[dict[str, str]] = []
         enriched_count = 0
+        min_density = int((self.quality_policy or {}).get("min_density_score", 45))
         target_months = self.archive.list_archive_months()[: max(1, int(months))]
 
         for ym in target_months:
@@ -1041,12 +1042,23 @@ class IntelCollector:
             if not records:
                 continue
 
-            # Phase A: Deterministic source-quality & noise gate
+            # Phase A: Deterministic source-quality & noise gate (skip already verified+enriched events to avoid redundant Drive snapshot reads)
             kept: list[dict[str, Any]] = []
             month_pruned_ids: set[str] = set()
+            month_modified = False
             for ev in records:
                 if ev.get("source_channel") == "PRIVATE_LOCAL":
                     ev.setdefault("info_density_score", 80)
+                    kept.append(ev)
+                    continue
+
+                if (
+                    not force
+                    and ev.get("verification_status") == "VERIFIED"
+                    and (ev.get("strategic_significance") or "").strip()
+                    and (ev.get("future_impact") or "").strip()
+                    and int(ev.get("info_density_score") or 0) >= min_density
+                ):
                     kept.append(ev)
                     continue
 
@@ -1296,13 +1308,18 @@ class IntelCollector:
                     links_added += 1
                     modified_months.add(ym_i)
 
-        # Phase 2: Event-level Multi-Source Re-Synthesis (4-thread concurrent LLM calls, incremental atomic disk write)
+        # Phase 2: Event-level Multi-Source Re-Synthesis (bounded per run to avoid Drive API quota spikes)
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
         resynthesized_count = 0
+        max_resynthesize_per_run = 6
         pending_tasks: list[tuple[str, int, dict[str, Any], str]] = []
         for ym, recs in month_records.items():
+            if len(pending_tasks) >= max_resynthesize_per_run:
+                break
             for idx, ev in enumerate(recs):
+                if len(pending_tasks) >= max_resynthesize_per_run:
+                    break
                 sources = ev.get("sources") or []
                 if len(sources) < 2:
                     continue
@@ -1398,8 +1415,6 @@ class IntelCollector:
                     month_records[ym][idx] = ev
                     resynthesized_count += 1
                     modified_months.add(ym)
-                    # Incremental flush so completed deep cards are never lost
-                    self.archive.write_month_events(ym, month_records[ym])
 
         for ym in modified_months:
             self.archive.write_month_events(ym, month_records[ym])
