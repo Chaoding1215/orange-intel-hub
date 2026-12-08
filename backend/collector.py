@@ -9,6 +9,7 @@ import math
 import re
 import sys
 import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -475,10 +476,23 @@ def fetch_article_text(
     )["text"]
 
 
+ORANGE_IDENTITY_REGEX = re.compile(
+    r"(?:(?<![a-z])orange|masorange|\bsonatel\b|\bsosh\b|\btotem\b|\bmax\s+it\b|"
+    r"\bbleu\s+cloud\b|\bcloud\s+souverain\s+bleu\b|\bmauritius\s+telecom\b|"
+    r"\bheydemann\b|\bmousnier[- ]lompr[eé]\b|\bh[eé]nique\b|\bspenger\b|\byasser\s+shaker\b|"
+    r"أورنج|橙色集团|奥兰治|玛斯奥兰治|毛里求斯电信|索纳特尔)",
+    flags=re.IGNORECASE,
+)
+
+
+def _has_orange_identity_signal(text: str) -> bool:
+    """Return True if text explicitly references Orange Group, its subsidiaries, or executives."""
+    return bool(ORANGE_IDENTITY_REGEX.search(text or ""))
+
+
 def _is_orange_keyword_hit(text: str, bu_keywords: list[str], executives: list[str]) -> bool:
     lowered = text.lower()
-    core_terms = ["orange", "masorange", "sonatel", "sosh", "totem", "bleu cloud", "أورنج"]
-    if any(t in lowered for t in core_terms):
+    if _has_orange_identity_signal(text):
         return True
     for kw in bu_keywords + executives:
         if kw and kw.lower() in lowered:
@@ -514,7 +528,22 @@ NOISE_TITLE_OR_URL_PATTERNS = [
     r"/knowledge/company/",
     r"/login",
     r"/signup",
+    # Directory / author / pagination / press-review digest / taxonomy index pages
+    r"/auteurs?/",
+    r"/authors?/",
+    r"/page/\d+(?:/|\?|\s|$)",
+    r"/la-revue-de-presse/",
+    r"les-titres-de-la-presse",
+    r"/(?:tag|tags|category|categories|topic|topics|dossier|dossiers)/[^/\s]+/?(?:\?|\s|$)",
+    r"/search(?:/|\?|\s|$)",
 ]
+
+# Bare section/directory landing paths (with or without query parameters, no article slug)
+_INDEX_LANDING_PATH_RE = re.compile(
+    r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/(?:newsroom|news|press|press-releases|media|actualites|actualités|"
+    r"communiques-de-presse|blog|articles|insights|investors|publications|releases)$",
+    flags=re.IGNORECASE,
+)
 
 STRATEGIC_SIGNAL_TERMS = [
     "strategy", "stratégie", "estrategia", "trust the future", "capex", "ebitda",
@@ -533,10 +562,11 @@ STRATEGIC_SIGNAL_TERMS = [
 
 
 def _is_low_value_page(url: str, title: str, blocked_domains: list[str] | None = None) -> bool:
-    """Reject consumer retail promo pages, static catalogs, stock-tip clickbait, and blocked domains."""
+    """Reject consumer retail promo pages, directory/author/digest index pages, stock-tip clickbait, and blocked domains."""
     lower_u = (url or "").lower()
     lower_t = (title or "").lower()
-    host = urlparse(lower_u).netloc
+    parsed = urlparse(lower_u)
+    host = parsed.netloc
     if host.startswith("www."):
         host = host[4:]
 
@@ -550,7 +580,12 @@ def _is_low_value_page(url: str, title: str, blocked_domains: list[str] | None =
         if re.search(pat, combined, flags=re.IGNORECASE):
             return True
 
-    parsed = urlparse(lower_u)
+    clean_path = (parsed.path or "").rstrip("/")
+    if _INDEX_LANDING_PATH_RE.match(clean_path):
+        return True
+    # Reject query-paginated shallow index pages (e.g. ?page=2, ?paged=3) lacking an article slug
+    if re.search(r"(?:^|&)(?:page|paged)=\d+", parsed.query or "") and clean_path.count("/") <= 2:
+        return True
     if parsed.path in ("", "/") and len(title or "") < 35:
         return True
     return False
@@ -723,8 +758,8 @@ class IntelCollector:
         system_instruction = (
             "You are a Chief Telecom Strategy Analyst advising Orange Group leadership (strategy cycle: Trust the Future 2026-2028).\n"
             "STRICT RULES:\n"
-            "1. Set is_relevant_to_orange=false if NOT about Orange telecom group.\n"
-            "2. Set is_high_signal_intelligence=false for consumer mobile/broadband retail promos, handset discounts, generic product/tariff landing pages, stock-tip clickbait blogs, or bare one-line fluff with no strategic/business/regulatory/technical significance.\n"
+            "1. Set is_relevant_to_orange=false if Orange Group (including Orange France, Orange España/MasOrange, Orange Business, Orange Cyberdefense, OMEA/Sonatel/Jordan/Egypt/Morocco, Orange Polska/Belgium/Romania/Slovakia, TOTEM, Bleu, Orange Money/Max it, Orange Concessions, Mauritius Telecom) is NOT a primary subject, direct partner, or directly impacted regulated operator. Competitor-only announcements (e.g., Bell Canada, Vodafone, Telefónica, Deutsche Telekom, AT&T, Verizon, BT, SFR, Bouygues) where Orange is absent or only mentioned in passing/sidebar links MUST set is_relevant_to_orange=false.\n"
+            "2. Set is_high_signal_intelligence=false for consumer mobile/broadband retail promos, handset discounts, generic product/tariff landing pages, stock-tip clickbait blogs, newsroom/author directory listing pages, daily multi-headline press roundups, or bare one-line fluff with no strategic/business/regulatory/technical significance.\n"
             "3. Terminology normalization MUST replace: MasOrange/MASORANGE -> Orange España; OBS/Orange Business Services -> Orange Business; Orange MEA -> OMEA.\n"
             "4. `title` MUST be in fluent Simplified Chinese (简体中文).\n"
             "5. `summary_points` MUST contain 3 high-density Simplified Chinese bullet points: [1] 核心事实与量化数据; [2] 背后动因与关键参与方; [3] 执行节奏或边界条件.\n"
@@ -1605,6 +1640,16 @@ class IntelCollector:
             dedup_seen_hashes.add(u_hash)
             return None
 
+        # Pre-LLM Orange primary-subject gate: prevent vendor/media competitor-only news
+        # (e.g., Bell Canada x Nokia AI-RAN) from slipping through via sidebar links or broad vendor queries.
+        channel = infer_source_channel(url, source_name)
+        if not watchlist_item and channel not in ("OFFICIAL", "PARTNER"):
+            lead_window = 1500 if channel == "VENDOR" else 2500
+            if not _has_orange_identity_signal(f"{title}\n{snippet}\n{full_text[:lead_window]}"):
+                logger.info("Filtered non-Orange %s candidate pre-LLM: %s (%s)", channel, title[:80], url)
+                dedup_seen_hashes.add(u_hash)
+                return None
+
         structured = self._extract_structured_event(
             raw_title=title,
             raw_text=full_text,
@@ -1618,6 +1663,19 @@ class IntelCollector:
         if not structured:
             dedup_seen_hashes.add(u_hash)
             return None
+
+        # Post-LLM primary-subject verification: ensure extracted title/summary/quote actually involves Orange
+        if not watchlist_item and channel not in ("OFFICIAL", "PARTNER"):
+            extracted_core = (
+                f"{structured.get('title', '')}\n"
+                f"{structured.get('title_original', '')}\n"
+                f"{structured.get('summary', '')}\n"
+                f"{structured.get('evidence_quote', '')}"
+            )
+            if not _has_orange_identity_signal(extracted_core):
+                logger.info("Filtered non-Orange primary subject post-LLM (%s): %s", channel, structured.get("title", "")[:80])
+                dedup_seen_hashes.add(u_hash)
+                return None
 
         structured["info_density_score"] = quality["density_score"]
         structured["content_type"] = doc["content_type"]
@@ -1815,6 +1873,7 @@ class IntelCollector:
         skip_rss: bool = False,
         skip_search: bool = False,
         reference_date: date | None = None,
+        max_runtime_seconds: float | None = None,
     ) -> dict[str, Any]:
         """Execute full daily / incremental intelligence collection under single-thread + cross-client write lock."""
         with _COLLECTOR_LOCK:
@@ -1832,6 +1891,7 @@ class IntelCollector:
                     skip_rss=skip_rss,
                     skip_search=skip_search,
                     reference_date=reference_date,
+                    max_runtime_seconds=max_runtime_seconds,
                 )
 
     def _run_daily_locked(
@@ -1845,8 +1905,22 @@ class IntelCollector:
         skip_rss: bool = False,
         skip_search: bool = False,
         reference_date: date | None = None,
+        max_runtime_seconds: float | None = None,
     ) -> dict[str, Any]:
         with _COLLECTOR_LOCK:
+            run_started_mono = time.monotonic()
+            budget_sec = float(max_runtime_seconds) if (max_runtime_seconds is not None and max_runtime_seconds > 0) else None
+            budget_exhausted = False
+
+            def _remaining_budget() -> float:
+                if budget_sec is None:
+                    return float("inf")
+                return budget_sec - (time.monotonic() - run_started_mono)
+
+            candidate_reserve = min(45.0, budget_sec * 0.25) if budget_sec is not None else 0.0
+            followup_reserve = min(75.0, budget_sec * 0.35) if budget_sec is not None else 0.0
+            tail_enrich_reserve = min(55.0, budget_sec * 0.30) if budget_sec is not None else 0.0
+
             ref_date = reference_date or today_utc()
             now_dt = utc_now()
             state = self.archive.load_state()
@@ -1875,6 +1949,9 @@ class IntelCollector:
             checked_watchlist_ids: set[str] = set()
 
             for wl in watchlist:
+                if _remaining_budget() <= candidate_reserve:
+                    budget_exhausted = True
+                    break
                 if str(wl.get("status", "")).upper() == "ARCHIVED":
                     continue
                 if target_bu != "ALL" and wl.get("primary_bu") != target_bu:
@@ -1900,6 +1977,9 @@ class IntelCollector:
                         include_raw_content=True,
                     )
                     for sr in results:
+                        if _remaining_budget() <= candidate_reserve:
+                            budget_exhausted = True
+                            break
                         try:
                             res = self._process_candidate(
                                 title=sr.title,
@@ -1932,6 +2012,8 @@ class IntelCollector:
                     msg = f"Watchlist {wid} search failed: {exc}"
                     logger.warning(msg)
                     errors.append(msg)
+                if budget_exhausted:
+                    break
 
             # Update Watchlist state machine atomically (NEVER auto-archive)
             updated_watchlist, watchlist_hits, expired_ids = update_watchlist_after_check(
@@ -1948,6 +2030,9 @@ class IntelCollector:
             # ---------------------------------------------------------------
             vendor_domains = self._resolve_vendor_domains()
             for bu_code in selected_bus:
+                if budget_exhausted or _remaining_budget() <= candidate_reserve:
+                    budget_exhausted = True
+                    break
                 bu_cfg = self.taxonomy["business_units"][bu_code]
                 bu_auth_domains = self._resolve_authority_domains(bu_code)
                 candidates: list[SearchResult] = []
@@ -2051,6 +2136,14 @@ class IntelCollector:
                 for sr in bu_unique:
                     if processed_bu >= max_candidates_per_bu:
                         break
+                    if _remaining_budget() <= candidate_reserve:
+                        budget_exhausted = True
+                        logger.info(
+                            "Runtime budget guardrail reached during BU %s candidate loop (%.1fs remaining); finalizing cleanly.",
+                            bu_code,
+                            _remaining_budget(),
+                        )
+                        break
                     try:
                         res = self._process_candidate(
                             title=sr.title,
@@ -2077,36 +2170,58 @@ class IntelCollector:
                         msg = f"BU {bu_code} candidate error ({sr.url}): {exc}"
                         logger.warning(msg)
                         errors.append(msg)
+                if budget_exhausted:
+                    break
 
             # ---------------------------------------------------------------
             # STEP 2.5: Round-2 Agentic Follow-up Fan-out for High-Priority Leads
             # ---------------------------------------------------------------
             followup_hits = 0
             if enable_followup and not skip_search:
-                high_priority_seeds = sorted(
-                    [e for e in inserted_events if int(e.get("importance", 0)) >= 4 or e.get("watchlist_id")],
-                    key=lambda e: (int(e.get("importance", 0)), bool(e.get("watchlist_id"))),
-                    reverse=True,
-                )
-                if high_priority_seeds:
-                    followup_hits = self._run_followup_fanout(
-                        high_priority_seeds,
-                        lookback_days=max(7, lookback_days),
-                        dimensions=dimensions,
-                        dedup_seen_hashes=seen_hashes,
-                        inserted_events=inserted_events,
-                        merged_events=merged_events,
-                        bu_breakdown=bu_breakdown,
-                        errors=errors,
+                if _remaining_budget() <= followup_reserve:
+                    budget_exhausted = True
+                    logger.info(
+                        "Skipping Round-2 follow-up fan-out due to runtime budget guardrail (%.1fs remaining).",
+                        _remaining_budget(),
                     )
+                else:
+                    high_priority_seeds = sorted(
+                        [e for e in inserted_events if int(e.get("importance", 0)) >= 4 or e.get("watchlist_id")],
+                        key=lambda e: (int(e.get("importance", 0)), bool(e.get("watchlist_id"))),
+                        reverse=True,
+                    )
+                    if high_priority_seeds:
+                        followup_hits = self._run_followup_fanout(
+                            high_priority_seeds,
+                            lookback_days=max(7, lookback_days),
+                            dimensions=dimensions,
+                            dedup_seen_hashes=seen_hashes,
+                            inserted_events=inserted_events,
+                            merged_events=merged_events,
+                            bu_breakdown=bu_breakdown,
+                            errors=errors,
+                        )
 
             # ---------------------------------------------------------------
             # STEP 3: Batch Chinese localization + strategic enrichment + M:N multi-source synthesis
             # ---------------------------------------------------------------
-            self.localize_archive_to_chinese(months=2, batch_size=8)
+            if _remaining_budget() > tail_enrich_reserve:
+                self.localize_archive_to_chinese(months=2, batch_size=8)
+            else:
+                budget_exhausted = True
             if self.llm.has_gemini_key:
-                self.audit_and_enrich_archive(months=2, batch_size=6)
-                self.cross_link_and_resynthesize(months=2)
+                if _remaining_budget() > tail_enrich_reserve:
+                    self.audit_and_enrich_archive(months=2, batch_size=6)
+                else:
+                    budget_exhausted = True
+                if _remaining_budget() > tail_enrich_reserve:
+                    self.cross_link_and_resynthesize(months=2)
+                else:
+                    budget_exhausted = True
+                    logger.info(
+                        "Skipping heavy tail resynthesis due to runtime budget guardrail (%.1fs remaining).",
+                        _remaining_budget(),
+                    )
             active_payload = self.archive.rebuild_active_feed(reference_date=ref_date)
 
             # STEP 3.5: Time-based 7-day auto-archive sweep (protects Watchlist items with '保持关注')
@@ -2117,6 +2232,7 @@ class IntelCollector:
             if auto_arc.get("archived_events_count", 0) > 0 or auto_arc.get("archived_watchlists_count", 0) > 0:
                 active_payload, _ = self.archive.load_active_feed()
 
+            elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
             new_state = {
                 "last_run_at": utc_now_iso(),
                 "last_mode": "daily",
@@ -2135,6 +2251,8 @@ class IntelCollector:
                 "total_active_30d": active_payload["total"],
                 "active_14d_count": active_payload["active_count"],
                 "cooling_30d_count": active_payload["cooling_count"],
+                "last_elapsed_seconds": elapsed_seconds,
+                "last_budget_exhausted": budget_exhausted,
                 "last_errors": errors[:20],
             }
             self.archive.save_state(new_state)
@@ -2151,6 +2269,8 @@ class IntelCollector:
                 "expired_watchlist_ids": expired_ids,
                 "auto_archive": auto_arc,
                 "total_active_30d": active_payload["total"],
+                "elapsed_seconds": elapsed_seconds,
+                "budget_exhausted": budget_exhausted,
                 "errors": errors,
                 "state": new_state,
             }
@@ -2752,6 +2872,7 @@ class IntelCollector:
         fast_mode: bool = False,
         skip_rss: bool = False,
         skip_search: bool = False,
+        max_runtime_seconds: float | None = None,
     ) -> dict[str, Any]:
         """Execute fast targeted refresh strictly limited to the user's selected scope & reviewed keywords/focus."""
         est = self.estimate_scoped_refresh(
@@ -2795,6 +2916,7 @@ class IntelCollector:
                 skip_search=bool(skip_search),
                 enable_followup=not fast_mode,
                 max_candidates_per_bu=6 if fast_mode else 10,
+                max_runtime_seconds=max_runtime_seconds,
             )
             res["scope_type"] = "bu"
             res["scope_label"] = est["scope_label"]
@@ -2832,6 +2954,7 @@ class IntelCollector:
                     event_ids=event_ids,
                     fast_mode=fast_mode,
                     skip_search=skip_search,
+                    max_runtime_seconds=max_runtime_seconds,
                 )
 
     def _run_scoped_locked(
@@ -2851,8 +2974,21 @@ class IntelCollector:
         event_ids: list[str] | None = None,
         fast_mode: bool = False,
         skip_search: bool = False,
+        max_runtime_seconds: float | None = None,
     ) -> dict[str, Any]:
         with _COLLECTOR_LOCK:
+            run_started_mono = time.monotonic()
+            budget_sec = float(max_runtime_seconds) if (max_runtime_seconds is not None and max_runtime_seconds > 0) else None
+            budget_exhausted = False
+
+            def _remaining_budget() -> float:
+                if budget_sec is None:
+                    return float("inf")
+                return budget_sec - (time.monotonic() - run_started_mono)
+
+            candidate_reserve = min(45.0, budget_sec * 0.25) if budget_sec is not None else 0.0
+            tail_enrich_reserve = min(55.0, budget_sec * 0.30) if budget_sec is not None else 0.0
+
             now_dt = datetime.now(timezone.utc)
             ref_date = now_dt.date()
             state = self.archive.load_state()
@@ -3111,6 +3247,13 @@ class IntelCollector:
 
                 max_proc = 6 if fast_mode else 10
                 for sr in unique_cands[:max_proc]:
+                    if _remaining_budget() <= candidate_reserve:
+                        budget_exhausted = True
+                        logger.info(
+                            "Runtime budget guardrail reached during scoped candidate loop (%.1fs remaining); finalizing cleanly.",
+                            _remaining_budget(),
+                        )
+                        break
                     try:
                         res = self._process_candidate(
                             title=sr.title,
@@ -3148,10 +3291,19 @@ class IntelCollector:
                             enrich_months = min(12, month_diff)
                     except Exception:
                         pass
-                self.localize_archive_to_chinese(months=enrich_months, batch_size=8)
+                if _remaining_budget() > tail_enrich_reserve:
+                    self.localize_archive_to_chinese(months=enrich_months, batch_size=8)
+                else:
+                    budget_exhausted = True
                 if self.llm.has_gemini_key and not fast_mode:
-                    self.audit_and_enrich_archive(months=enrich_months, batch_size=6)
-                    self.cross_link_and_resynthesize(months=enrich_months)
+                    if _remaining_budget() > tail_enrich_reserve:
+                        self.audit_and_enrich_archive(months=enrich_months, batch_size=6)
+                    else:
+                        budget_exhausted = True
+                    if _remaining_budget() > tail_enrich_reserve:
+                        self.cross_link_and_resynthesize(months=enrich_months)
+                    else:
+                        budget_exhausted = True
                 active_payload = self.archive.rebuild_active_feed(reference_date=ref_date)
 
                 # Refresh finalized Chinese titles & active-30d visibility on added_sources
@@ -3183,6 +3335,7 @@ class IntelCollector:
             else:
                 active_payload, _ = self.archive.load_active_feed()
 
+            elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
             new_state = dict(state)
             new_state.update(
                 {
@@ -3203,6 +3356,8 @@ class IntelCollector:
                     "last_bu_breakdown": bu_breakdown,
                     "last_watchlist_hits": watchlist_hits,
                     "total_active_30d": active_payload.get("total", len(active_payload.get("events") or [])),
+                    "last_elapsed_seconds": elapsed_seconds,
+                    "last_budget_exhausted": budget_exhausted,
                     "last_errors": errors[:20],
                 }
             )
@@ -3222,6 +3377,8 @@ class IntelCollector:
                 "executed_queries": executed_queries,
                 "added_sources": added_sources,
                 "estimated_seconds": est["estimated_seconds"],
+                "elapsed_seconds": elapsed_seconds,
+                "budget_exhausted": budget_exhausted,
                 "search_provider": new_state["last_search_provider"],
                 "window_hours": window_hours,
                 "new_events_count": len(inserted_events),

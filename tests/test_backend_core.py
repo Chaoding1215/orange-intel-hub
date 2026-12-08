@@ -2749,6 +2749,258 @@ def test_phase1_three_lane_authority_rerank_and_corroborating_only_gate(isolated
     assert len(merge_res["event"]["sources"]) == 2
 
 
+def test_phase15_index_page_rejection_and_orange_primary_subject_gate(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase 1.5: block directory/author/press-review index URLs and competitor-only vendor/media articles."""
+    from backend.collector import IntelCollector, _is_low_value_page
+    from backend.config_utils import load_dimensions, today_utc
+
+    # 1. Directory, author, paginated, tag, and press-review roundup URLs must be rejected
+    blocked_cases = [
+        ("https://www.nokia.com/newsroom?h=1&t=telecommunications+providers", "Nokia Newsroom"),
+        ("https://www.jeuneafrique.com/auteurs/m-hajbi/page/6", "Articles par M. Hajbi"),
+        (
+            "https://www.arcep.fr/actualites/la-revue-de-presse/detail/n/les-titres-de-la-presse-du-7-decembre-2026.html",
+            "Les titres de la presse du 7 décembre 2026",
+        ),
+        ("https://www.telecoms.com/tag/5g-sa/", "5G SA Tag Archive"),
+        ("https://www.lightreading.com/news?page=3", "Light Reading News Page 3"),
+    ]
+    for bad_url, bad_title in blocked_cases:
+        assert _is_low_value_page(bad_url, bad_title) is True, f"Expected index page blocked: {bad_url}"
+
+    # Real single-article pages on those exact domains must pass
+    allowed_cases = [
+        (
+            "https://www.nokia.com/newsroom/nokia-and-orange-france-complete-live-network-tomography-trial",
+            "Nokia and Orange France complete live network tomography trial",
+        ),
+        (
+            "https://www.arcep.fr/actualites/les-communiques-de-presse/detail/n/cuivre-orange-2026.html",
+            "Arcep publie le calendrier de fermeture du cuivre d'Orange",
+        ),
+        (
+            "https://www.jeuneafrique.com/1789012/economie-entreprises/orange-omea-henique-interview/",
+            "Orange OMEA : Jérôme Hénique face aux défis de la fiscalité et de Starlink",
+        ),
+    ]
+    for good_url, good_title in allowed_cases:
+        assert _is_low_value_page(good_url, good_title) is False, f"Expected real article allowed: {good_url}"
+
+    # 2. Competitor-only vendor/media article (Bell Canada x Nokia x Nvidia) must be rejected both pre-LLM and post-LLM
+    class StubbornCompetitorLLM(DeterministicStubLLM):
+        def generate_json(self, prompt: str, **kwargs: Any) -> Any:
+            if "Bell Canada" in prompt:
+                # Even if an LLM erroneously marks a competitor article as relevant, post-LLM gate must catch it
+                return {
+                    "is_relevant_to_orange": True,
+                    "is_high_signal_intelligence": True,
+                    "is_relevant_to_watchlist": False,
+                    "title": "贝尔加拿大联手诺基亚与英伟达完成AI-RAN 5G通话测试",
+                    "published_date": today_utc().isoformat(),
+                    "primary_bu": "GROUP",
+                    "related_bus": ["GROUP"],
+                    "dimensions": ["STRATEGY_TECH"],
+                    "importance": 4,
+                    "summary_points": [
+                        "贝尔加拿大与诺基亚及英伟达完成AI-RAN 5G外场通话",
+                        "部署于加拿大商用实验网",
+                        "不涉及其他欧洲运营商",
+                    ],
+                    "strategic_significance": "展示北美运营商AI-RAN商用进展。",
+                    "future_impact": "推动北美与全球AI-RAN生态演进。",
+                    "entities": {"partners": ["Nokia", "Nvidia"]},
+                    "evidence_quote": "Bell Canada, Nokia and Nvidia completed an AI-RAN 5G call in Canada.",
+                    "evidence_quote_zh": "贝尔加拿大、诺基亚与英伟达在加拿大完成AI-RAN 5G通话。",
+                }
+            return {
+                "is_relevant_to_orange": True,
+                "is_high_signal_intelligence": True,
+                "is_relevant_to_watchlist": False,
+                "title": "诺基亚与Orange France完成全球首个服务提供商网络层析成像现网测试",
+                "published_date": today_utc().isoformat(),
+                "primary_bu": "FRANCE",
+                "related_bus": ["FRANCE"],
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 4,
+                "summary_points": [
+                    "Orange France联手诺基亚在现网完成服务提供商网络层析成像测试",
+                    "面向5G与光纤传输网实现毫秒级端到端质量感知",
+                    "将于2027年逐步推广至欧洲干线网络",
+                ],
+                "strategic_significance": "强化Orange自智网络与低时延运维能力。",
+                "future_impact": "降低核心网故障定位成本并提升企业SLA。",
+                "entities": {"partners": ["Nokia"]},
+                "evidence_quote": "Nokia and Orange France have completed the first live network tomography trial.",
+                "evidence_quote_zh": "诺基亚与Orange France已完成全球首个现网网络层析成像测试。",
+            }
+
+    archive = ArchiveEngine(isolated_settings)
+    collector = IntelCollector(isolated_settings, archive=archive, llm_client=StubbornCompetitorLLM())
+    dims = load_dimensions(isolated_settings)
+    today_iso = today_utc().isoformat()
+
+    monkeypatch.setattr(
+        "backend.collector.fetch_article_document",
+        lambda url, fallback_text="", raw_content_hint="": {
+            "text": raw_content_hint or fallback_text,
+            "content_type": "html",
+            "page_count": None,
+        },
+    )
+
+    seen: set[str] = set()
+    # Case A: Pre-LLM rejection (Bell Canada x Nokia, zero Orange mention in lead)
+    res_pre = collector._process_candidate(
+        title="Bell Canada, Nokia and Nvidia complete AI-RAN 5G call",
+        url="https://www.nokia.com/newsroom/bell-canada-nokia-nvidia-ai-ran-5g-call",
+        snippet="Bell Canada partners with Nokia and Nvidia for AI-RAN testing in North America.",
+        source_name="nokia.com",
+        published_at=f"{today_iso}T08:00:00Z",
+        hint_bu="GROUP",
+        dimensions=dims,
+        dedup_seen_hashes=seen,
+        raw_content_hint=(
+            "Bell Canada, Nokia and Nvidia completed a live AI-RAN 5G call in Canada using GPU-accelerated RAN nodes. "
+            "The multi-vendor deployment targets enterprise workloads across Toronto and Montreal in 2026-2027. "
+            * 10
+        ),
+    )
+    assert res_pre is None
+
+    # Case B: Post-LLM rejection (Orange only mentioned in sidebar footer of Bell Canada article, LLM mistakenly returns True)
+    res_post = collector._process_candidate(
+        title="Bell Canada and Nokia test AI-RAN 5G with Nvidia",
+        url="https://www.telecoms.com/5g-6g/bell-canada-nokia-nvidia-ai-ran-test-2026",
+        snippet="Bell Canada and Nokia validate AI-RAN 5G in Canada. Related links: Orange.",
+        source_name="telecoms.com",
+        published_at=f"{today_iso}T09:00:00Z",
+        hint_bu="GROUP",
+        dimensions=dims,
+        dedup_seen_hashes=seen,
+        raw_content_hint=(
+            "Bell Canada, Nokia and Nvidia completed an AI-RAN 5G call in Canada. "
+            "Related sidebar tag: Orange. " * 12
+        ),
+    )
+    assert res_post is None
+
+    # Case C: Genuine Orange France x Nokia live trial MUST be accepted!
+    res_ok = collector._process_candidate(
+        title="Nokia and Orange France complete first live network tomography trial",
+        url="https://www.nokia.com/newsroom/nokia-and-orange-france-live-network-tomography-trial",
+        snippet="Nokia and Orange France announced the industry's first live service provider network tomography trial.",
+        source_name="nokia.com",
+        published_at=f"{today_iso}T10:00:00Z",
+        hint_bu="FRANCE",
+        dimensions=dims,
+        dedup_seen_hashes=seen,
+        raw_content_hint=(
+            "Nokia and Orange France have completed the industry's first live service provider network tomography trial "
+            "across Orange France's commercial IP transport backbone, achieving sub-millisecond telemetry visibility "
+            "under Trust the Future 2026-2028 CapEx optimization targets. " * 10
+        ),
+    )
+    assert res_ok is not None
+    assert res_ok["action"] == "inserted"
+    assert "Orange" in res_ok["event"]["title"]
+
+
+def test_phase15_runtime_budget_guardrail_graceful_finalization(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase 1.5: HTTP runtime budget guardrail stops before timeout, persists ingested items, and releases write lock."""
+    import time as _time
+    from backend.collector import IntelCollector
+    from backend.config_utils import today_utc
+    from backend.llm_search_client import SearchResult
+
+    today_iso = today_utc().isoformat()
+
+    class BudgetTestLLM(DeterministicStubLLM):
+        def generate_json(self, prompt: str, **kwargs: Any) -> Any:
+            return {
+                "is_relevant_to_orange": True,
+                "is_high_signal_intelligence": True,
+                "is_relevant_to_watchlist": True,
+                "title": "Orange France 主权云 Bleu 里程碑更新",
+                "published_date": today_iso,
+                "primary_bu": "FRANCE",
+                "related_bus": ["FRANCE"],
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 4,
+                "summary_points": [
+                    "Orange France 与 Bleu 推进法国主权云节点建设",
+                    "面向法国公共部门提供 SecNumCloud 合规云能力",
+                    "匹配 Trust the Future 2026-2028 CapEx 指引",
+                ],
+                "strategic_significance": "强化 Orange 法国主权云护城河。",
+                "future_impact": "推动政企高毛利云收入增长。",
+                "entities": {"partners": ["Bleu"]},
+                "evidence_quote": "Orange France announced sovereign cloud milestone with Bleu.",
+                "evidence_quote_zh": "Orange France 宣布与 Bleu 达成主权云里程碑。",
+            }
+
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            return [
+                SearchResult(
+                    title=f"Orange France sovereign cloud milestone #{idx}",
+                    url=f"https://newsroom.orange.com/france-sovereign-cloud-milestone-{idx}",
+                    snippet="Orange France and Bleu expand sovereign cloud infrastructure for regulated sectors.",
+                    source_name="newsroom.orange.com",
+                    published_at=f"{today_iso}T08:0{idx}:00Z",
+                    provider="tavily_authority",
+                    raw_content=(
+                        f"Orange France announced sovereign cloud milestone #{idx} with Bleu and CapEx guidance "
+                        f"for French public sector workloads under Trust the Future 2026-2028. " * 12
+                    ),
+                )
+                for idx in range(1, 5)
+            ]
+
+    archive = ArchiveEngine(isolated_settings)
+    collector = IntelCollector(isolated_settings, archive=archive, llm_client=BudgetTestLLM())
+
+    monkeypatch.setattr(
+        "backend.collector.fetch_article_document",
+        lambda url, fallback_text="", raw_content_hint="": {
+            "text": raw_content_hint or fallback_text,
+            "content_type": "html",
+            "page_count": None,
+        },
+    )
+
+    orig_process = collector._process_candidate
+    call_count = {"n": 0}
+
+    def _slow_process(**kwargs: Any) -> dict[str, Any] | None:
+        call_count["n"] += 1
+        _time.sleep(0.08)
+        return orig_process(**kwargs)
+
+    monkeypatch.setattr(collector, "_process_candidate", _slow_process)
+
+    # Tight budget (0.09s) -> processes at most 1 candidate, skips tail heavy resynthesis, persists feed & releases lock
+    res = collector.run_daily(
+        bu_filter="FRANCE",
+        skip_rss=True,
+        enable_followup=True,
+        max_candidates_per_bu=4,
+        max_runtime_seconds=0.09,
+    )
+    assert res["status"] == "ok"
+    assert res["budget_exhausted"] is True
+    assert call_count["n"] < 4
+    assert res["new_events_count"] >= 1
+    assert res["total_active_30d"] >= 1
+
+    # Write lock MUST be cleanly released (immediately acquirable again without contention)
+    with archive.storage.write_lock(owner="test.verify_released", ttl_seconds=30, wait_timeout_seconds=1.0):
+        pass
+
+
+
 
 
 

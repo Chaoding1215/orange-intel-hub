@@ -667,11 +667,30 @@ class LLMSearchClient:
             temperature=0.1,
             tools=[types.Tool(google_search=types.GoogleSearch())],
         )
-        response = self.genai_client.models.generate_content(
-            model=self.settings.gemini_model_fast,
-            contents=prompt,
-            config=config,
+        candidate_models = list(
+            dict.fromkeys([self.settings.gemini_model_fast, "gemini-3.5-flash-lite"])
         )
+        response = None
+        last_exc: Exception | None = None
+        for model_name in candidate_models:
+            try:
+                response = self.genai_client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=config,
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+                err_s = str(exc)
+                if any(tok in err_s for tok in ("404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED")):
+                    logger.warning("Gemini grounding model %s unavailable (%s); trying fallback", model_name, err_s[:120])
+                    continue
+                raise
+        if response is None:
+            if last_exc:
+                raise last_exc
+            return []
 
         candidates = getattr(response, "candidates", None) or []
         if not candidates:
