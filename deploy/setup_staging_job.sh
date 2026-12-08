@@ -66,7 +66,7 @@ secret_exists() {
 }
 
 SECRET_ITEMS=()
-for SEC in GEMINI_API_KEY TAVILY_API_KEY BRAVE_SEARCH_API_KEY; do
+for SEC in GEMINI_API_KEY TAVILY_API_KEY BRAVE_SEARCH_API_KEY SERPAPI_API_KEY; do
   if secret_exists "${SEC}"; then
     SECRET_ITEMS+=("${SEC}=${SEC}:latest")
   else

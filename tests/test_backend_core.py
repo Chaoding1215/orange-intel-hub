@@ -3000,6 +3000,137 @@ def test_phase15_runtime_budget_guardrail_graceful_finalization(
         pass
 
 
+def test_serpapi_surgical_routing_and_monthly_budget_protection(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SerpApi: surgical routing (1/BU/day), Google News/Web params, monthly 240 cap, and 429 fallback."""
+    from dataclasses import replace as dc_replace
+    from backend.collector import IntelCollector
+    from backend.llm_search_client import LLMSearchClient, SearchResult
+
+    serp_settings = dc_replace(
+        isolated_settings,
+        tavily_api_key="tvly-stub",
+        brave_search_api_key="",
+        serpapi_api_key="serp-test-key",
+        serpapi_monthly_budget=2,
+    )
+    client = LLMSearchClient(serp_settings)
+    assert client.search_provider_name == "tavily+serpapi"
+    assert client.can_use_serpapi() is True
+
+    captured_calls: list[dict[str, Any]] = []
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: dict[str, Any]) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self) -> dict[str, Any]:
+            return self._payload
+
+    def fake_get(url: str, params: dict[str, Any] | None = None, **kwargs: Any) -> FakeResp:
+        captured_calls.append({"url": url, "params": dict(params or {})})
+        if (params or {}).get("tbm") == "nws":
+            return FakeResp(
+                200,
+                {
+                    "search_metadata": {"cached": False},
+                    "news_results": [
+                        {
+                            "title": "Orange Polska uruchamia 5G SA w Polsce",
+                            "link": "https://www.telepolis.pl/wiadomosci/taryfy-promocje-uslugi/orange-polska-5g-sa",
+                            "snippet": "Orange Polska jako pierwszy operator wdraża 5G Standalone.",
+                            "source": "Telepolis.pl",
+                            "iso_date": "2026-12-07T08:00:00Z",
+                        }
+                    ],
+                },
+            )
+        return FakeResp(
+            200,
+            {
+                "search_metadata": {"cached": False},
+                "organic_results": [
+                    {
+                        "title": "Orange Polska 5G SA 2026 Press Release",
+                        "link": "https://biuroprasowe.orange.pl/informacje-prasowe/orange-polska-5g-sa-2026/",
+                        "snippet": "Official Orange Polska 5G SA commercial launch.",
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(client._http, "get", fake_get)
+    monkeypatch.setattr(
+        client,
+        "_safe_tavily",
+        lambda q, **kw: [
+            SearchResult(
+                title="Tavily Orange Polska 5G",
+                url="https://www.lightreading.com/5g/orange-polska-5g-sa-launch",
+                snippet="Light Reading coverage of Orange Polska 5G SA.",
+                source_name="lightreading.com",
+                provider="tavily",
+                raw_content="Full article content from Tavily.",
+            )
+        ],
+    )
+
+    # 1. use_serpapi=False MUST consume 0 SerpApi credits
+    res_no_serp = client.web_search("Orange Polska 5G", days=7, language="pl", use_serpapi=False)
+    assert len(captured_calls) == 0
+    assert len(res_no_serp) == 1 and res_no_serp[0].provider == "tavily"
+
+    # 2. use_serpapi=True with days=7 & language='pl' -> Google News (tbm=nws, hl=pl, gl=pl, tbs=qdr:w) merged with Tavily
+    res_news = client.web_search("Orange Polska 5G SA", days=7, language="pl", use_serpapi=True)
+    assert len(captured_calls) == 1
+    p0 = captured_calls[0]["params"]
+    assert p0["engine"] == "google"
+    assert p0["tbm"] == "nws"
+    assert p0["hl"] == "pl" and p0["gl"] == "pl"
+    assert p0["tbs"] == "qdr:w"
+    assert any("telepolis.pl" in r.url for r in res_news)
+    assert any("lightreading.com" in r.url for r in res_news)
+    assert client.get_serpapi_usage()["count"] == 1
+
+    # 3. use_serpapi=True with days=180 -> Google Organic (no tbm, tbs=qdr:y), hits monthly budget=2
+    res_hist = client.web_search("Orange Polska 5G SA", days=180, language="pl", use_serpapi=True)
+    assert len(captured_calls) == 2
+    p1 = captured_calls[1]["params"]
+    assert "tbm" not in p1
+    assert p1["tbs"] == "qdr:y"
+    assert any("biuroprasowe.orange.pl" in r.url for r in res_hist)
+    assert client.get_serpapi_usage()["count"] == 2
+    assert client.can_use_serpapi() is False
+
+    # 4. Subsequent call MUST skip SerpApi and seamlessly fall back to Tavily
+    res_capped = client.web_search("Orange France 5G", days=7, language="fr", use_serpapi=True)
+    assert len(captured_calls) == 2  # unchanged!
+    assert len(res_capped) == 1 and res_capped[0].provider == "tavily"
+
+    # 5. Surgical routing in run_daily(bu_filter="EUROPE"): strictly 1 query gets use_serpapi=True
+    serp_flags: list[bool] = []
+
+    class SpySearchLLM(DeterministicStubLLM):
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            if kwargs.get("ensemble") and not kwargs.get("include_domains"):
+                serp_flags.append(bool(kwargs.get("use_serpapi", False)))
+            return []
+
+    archive = ArchiveEngine(isolated_settings)
+    collector = IntelCollector(isolated_settings, archive=archive, llm_client=SpySearchLLM())
+    collector.run_daily(bu_filter="EUROPE", skip_rss=True, enable_followup=False)
+    # Watchlist queries use use_serpapi=False; EUROPE Lane C has 3 atomic queries and exactly 1 has use_serpapi=True
+    assert serp_flags.count(True) == 1
+
+
+
 
 
 
