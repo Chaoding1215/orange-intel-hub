@@ -55,25 +55,26 @@ def is_same_event_match(
     hard_threshold: float = 0.84,
     soft_threshold: float | None = None,
     max_day_gap: int = 10,
+    hard_max_day_gap: int = 21,
 ) -> bool:
-    """Two-tier same-event matcher: hard cosine threshold OR soft threshold with compatible BU, close dates, and shared entity."""
+    """Two-tier same-event matcher: hard cosine threshold (<=21d gap) OR soft threshold with compatible BU, <=10d gap, and shared entity."""
+    try:
+        da = parse_iso_date(ev_a.get("published_date") or ev_a.get("published_at"))
+        db = parse_iso_date(ev_b.get("published_date") or ev_b.get("published_at"))
+        day_gap = abs((da - db).days)
+    except Exception:
+        day_gap = 0
+
     if sim >= hard_threshold:
-        return True
+        return day_gap <= hard_max_day_gap
     eff_soft = soft_threshold if soft_threshold is not None else max(0.78, round(hard_threshold - 0.025, 4))
-    if sim < eff_soft:
+    if sim < eff_soft or day_gap > max_day_gap:
         return False
     bu_a = str(ev_a.get("primary_bu") or "GROUP").upper()
     bu_b = str(ev_b.get("primary_bu") or "GROUP").upper()
     rel_a = {str(x).upper() for x in (ev_a.get("related_bus") or [])}
     rel_b = {str(x).upper() for x in (ev_b.get("related_bus") or [])}
     if not (bu_a == bu_b or bu_a in rel_b or bu_b in rel_a):
-        return False
-    try:
-        da = parse_iso_date(ev_a.get("published_date") or ev_a.get("published_at"))
-        db = parse_iso_date(ev_b.get("published_date") or ev_b.get("published_at"))
-        if abs((da - db).days) > max_day_gap:
-            return False
-    except Exception:
         return False
     return bool(_extract_non_generic_entities(ev_a) & _extract_non_generic_entities(ev_b))
 
