@@ -3,7 +3,7 @@
   "staging_ahead_of_main_summary": [],
   "pending_next_steps": [
     "确认生产环境 Cloud Run 最新部署（PR #21 / adfb6ab）运行正常",
-    "保持开发分支在 feat/cloud-run-job，等待下一阶段功能开发或优化任务"
+    "保持开发分支在 dev（dev → staging → main），等待下一阶段功能开发或优化任务"
   ],
   "production_state": {
     "cloud_run_revision": "PR #21 merged to main (adfb6ab, 2026-12-08 15:30 UTC; prev: orange-intel-hub-00006-rjt)",

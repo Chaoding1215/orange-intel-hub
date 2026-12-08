@@ -41,7 +41,7 @@ def _run(cmd: list[str], *, cwd: Path = REPO_DIR, timeout: int = 20) -> tuple[in
         return 1, str(exc)
 
 
-TRACKED_REMOTE_BRANCHES = ("main", "staging", "feat/cloud-run-job")
+TRACKED_REMOTE_BRANCHES = ("main", "staging", "dev")
 
 
 def _sync_remote_refs() -> bool:
@@ -162,11 +162,12 @@ def build_snapshot(*, skip_checks: bool = False, fetch_remote: bool = True) -> s
     _, dirty = _run(["git", "status", "--short"])
     worktree_state = "clean" if not dirty else f"{len(dirty.splitlines())} uncommitted file(s)"
 
-    feat_head = _git_one_line("feat/cloud-run-job")
+    dev_ref = "dev" if _git_ref_exists("dev") else "origin/dev"
+    dev_head = _git_one_line(dev_ref)
     staging_head = _git_one_line("origin/staging")
     main_head = _git_one_line("origin/main")
     staging_ahead_count, staging_ahead = _git_ahead_commits("origin/main", "origin/staging", limit=8)
-    feat_ahead_count, feat_ahead = _git_ahead_commits("origin/staging", "feat/cloud-run-job", limit=8)
+    dev_ahead_count, dev_ahead = _git_ahead_commits("origin/staging", dev_ref, limit=8)
     prs = _recent_prs(limit=8)
 
     test_summary = "(skipped)" if skip_checks else _count_pytest_cases()
@@ -185,8 +186,8 @@ def build_snapshot(*, skip_checks: bool = False, fetch_remote: bool = True) -> s
     else:
         sync_label = f"`origin/staging` 领先 `origin/main` {staging_ahead_count} 个提交（待验收发布）"
 
-    if feat_ahead_count is not None and feat_ahead_count > 0:
-        sync_label += f"；`feat/cloud-run-job` 领先 `origin/staging` {feat_ahead_count} 个提交"
+    if dev_ahead_count is not None and dev_ahead_count > 0:
+        sync_label += f"；`{dev_ref}` 领先 `origin/staging` {dev_ahead_count} 个提交"
 
     lines: list[str] = [
         "# Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)",
@@ -213,7 +214,7 @@ def build_snapshot(*, skip_checks: bool = False, fetch_remote: bool = True) -> s
             "## 2. 分支与发布拓扑 (Live Git & Runtime State)",
             f"- **本地当前分支**: `{cur_branch}`（工作区: `{worktree_state}`）",
             f"- **发布同步状态**: {sync_label}",
-            f"- **`feat/cloud-run-job`**: `{feat_head}`",
+            f"- **`dev`**: `{dev_head}`",
             f"- **`origin/staging`**: `{staging_head}`",
             f"- **`origin/main`**: `{main_head}`",
             f"- **测试与语法**: Backend `{test_summary}` | Frontend JS `{js_summary}`",
@@ -234,9 +235,9 @@ def build_snapshot(*, skip_checks: bool = False, fetch_remote: bool = True) -> s
         for c in staging_ahead:
             lines.append(f"- `{c}`")
 
-    if feat_ahead:
-        lines.extend(["", "### `feat/cloud-run-job` 领先 `origin/staging` 的提交"])
-        for c in feat_ahead:
+    if dev_ahead:
+        lines.extend(["", f"### `{dev_ref}` 领先 `origin/staging` 的提交"])
+        for c in dev_ahead:
             lines.append(f"- `{c}`")
 
     if prs:
@@ -247,7 +248,7 @@ def build_snapshot(*, skip_checks: bool = False, fetch_remote: bool = True) -> s
         [
             "",
             "## 4. 环境隔离与不可违背红线 (Hard Guardrails)",
-            "- **分支工作流（强制）**：开发保持在 `feat/cloud-run-job`；改动通过 PR 合入 `staging` 验证；**未经用户明确确认严禁合入/直推 `main`**；不得删除 `feat/cloud-run-job` 或 `staging`。无应用代码变更合并到 `staging`/`main` 时，在提交与 PR 合并提交标题/正文加入 `[skip ci]` 以跳过 GCP Cloud Build。",
+            "- **分支工作流（强制）**：开发保持在 `dev`；改动通过 PR 合入 `staging` 验证（三层稳定拓扑：`dev` → `staging` → `main`）；**未经用户明确确认严禁合入/直推 `main`**；不得删除 `dev` 或 `staging`。无应用代码变更合并到 `staging`/`main` 时，在提交与 PR 合并提交标题/正文加入 `[skip ci]` 以跳过 GCP Cloud Build。",
             "- **Google Drive 隔离（强制）**：",
             "  - **Staging Drive（默认安全目录）**: `orange-intel-hub-data-staging` (`1j535_FIqoE1I0unCu1wdT-aV7AVD1pu4`)",
             "  - **Production Drive（只读红线，未经授权禁写）**: `orange-intel-hub-data` (`1-Qf4RhHtfGlIeHD-iw5gAuG2fQWGZ6qF`)",
@@ -260,7 +261,7 @@ def build_snapshot(*, skip_checks: bool = False, fetch_remote: bool = True) -> s
             "bash scripts/setup_dev_env.sh",
             "# 2) 运行全量后端单测",
             "python3 -m pytest -q tests/test_backend_core.py",
-            "# 3) 阶段收尾/PR合并后原子覆写本上下文快照（自动 fetch main/staging/feat）",
+            "# 3) 阶段收尾/PR合并后原子覆写本上下文快照（自动 fetch main/staging/dev）",
             "python3 scripts/update_context_snapshot.py",
             "```",
             "",
@@ -275,7 +276,7 @@ def main() -> int:
     parser.add_argument("--pending", action="append", help="Replace pending_next_steps (can pass multiple times)")
     parser.add_argument("--clear-ahead", action="store_true", help="Clear staging_ahead_of_main_summary in context_focus.json")
     parser.add_argument("--skip-checks", action="store_true", help="Skip pytest collection and node syntax check for instant update")
-    parser.add_argument("--no-fetch", action="store_true", help="Skip git fetch of origin/main, origin/staging, and origin/feat/cloud-run-job")
+    parser.add_argument("--no-fetch", action="store_true", help="Skip git fetch of origin/main, origin/staging, and origin/dev")
     args = parser.parse_args()
 
     if args.milestone is not None or args.pending is not None or args.clear_ahead:

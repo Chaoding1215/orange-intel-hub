@@ -2,11 +2,11 @@
 
 ## 1. 新对话首轮自动对齐（强制）
 - 每次新对话第 1 轮，先读取 `.agents/CONTEXT_SNAPSHOT.md` 对齐当前阶段、分支拓扑与待办（严禁一上来全量扫描 `git log` 或遍历整个代码库）。
-- 确认本地分支位于 `feat/cloud-run-job`；运行环境已由 `.agents/environment.json` 自动执行 `bash scripts/setup_dev_env.sh` 准备就绪（需要复核时可幂等重跑）。
+- 确认本地分支位于 `dev`；运行环境已由 `.agents/environment.json` 自动执行 `bash scripts/setup_dev_env.sh` 准备就绪（需要复核时可幂等重跑）。
 
 ## 2. 分支与 CI/CD 红线（强制）
-- 所有开发保持在 `feat/cloud-run-job`；改动通过 PR 合入 `staging` 验证。
-- **未经用户明确确认，严禁合入或直推 `main`**；严禁删除 `feat/cloud-run-job` 或 `staging` 分支。
+- 所有开发保持在 `dev`；改动通过 PR 合入 `staging` 验证（三层稳定拓扑：`dev` → `staging` → `main`）。
+- **未经用户明确确认，严禁合入或直推 `main`**；严禁删除 `dev` 或 `staging` 分支。
 - 无应用代码变更（仅改文档/快照/脚本等）合并到 `staging` 或 `main` 时，必须在提交信息、PR 标题及 PR 合并提交的 `--subject`/`--body` 中包含 `[skip ci]`，避免误触发 GCP Cloud Build。
 
 ## 3. 数据隔离与架构红线（强制）
