@@ -663,6 +663,8 @@ def create_app(
                 "fast": cfg.gemini_model_fast,
                 "deep": cfg.gemini_model_deep,
             },
+            "search_provider": getattr(llm, "search_provider_name", "unknown"),
+            "serpapi_enabled": bool(getattr(llm, "has_serpapi_key", False)),
         }
 
     # Expose internals for testing/inspection

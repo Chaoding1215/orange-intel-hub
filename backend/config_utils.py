@@ -71,6 +71,8 @@ class Settings:
     gdrive_oauth_token_uri: str = "https://oauth2.googleapis.com/token"
     dashboard_auth_user: str = ""
     dashboard_auth_pass: str = ""
+    serpapi_api_key: str = ""
+    serpapi_monthly_budget: int = 240
 
     @property
     def config_dir(self) -> Path:
@@ -145,6 +147,8 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
         or "https://oauth2.googleapis.com/token",
         dashboard_auth_user=os.getenv("DASHBOARD_AUTH_USER", "").strip(),
         dashboard_auth_pass=os.getenv("DASHBOARD_AUTH_PASS", "").strip(),
+        serpapi_api_key=os.getenv("SERPAPI_API_KEY", "").strip(),
+        serpapi_monthly_budget=max(0, int(os.getenv("SERPAPI_MONTHLY_BUDGET", "240"))),
     )
 
 

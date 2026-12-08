@@ -1924,6 +1924,8 @@ class IntelCollector:
             ref_date = reference_date or today_utc()
             now_dt = utc_now()
             state = self.archive.load_state()
+            if hasattr(self.llm, "sync_serpapi_usage"):
+                self.llm.sync_serpapi_usage(state.get("serpapi_usage"))
             window_hours = compute_lookback_hours(state, now=now_dt, max_hours=72)
             lookback_days = max(1, math.ceil(window_hours / 24.0))
             cutoff_dt = now_dt - timedelta(hours=window_hours)
@@ -2091,8 +2093,13 @@ class IntelCollector:
                         except Exception as exc:
                             logger.warning("BU %s vendor-lane search failed: %s", bu_code, exc)
 
-                    # Lane C: Open-Web Multilingual Ensemble (Tavily + Brave) for long-tail & local media discovery
-                    for q_item in atomic_queries:
+                    # Lane C: Open-Web Multilingual Ensemble (Tavily + Brave + surgical 1/BU/day SerpApi Google News)
+                    serpapi_q_idx = (
+                        (ref_date.day % len(atomic_queries))
+                        if (bu_code in ("EUROPE", "OMEA") and atomic_queries)
+                        else 0
+                    )
+                    for q_idx, q_item in enumerate(atomic_queries):
                         q_str = q_item["q"] if isinstance(q_item, dict) else str(q_item)
                         lang = q_item.get("lang", "en") if isinstance(q_item, dict) else "en"
                         try:
@@ -2103,6 +2110,7 @@ class IntelCollector:
                                 language=lang,
                                 ensemble=True,
                                 include_raw_content=True,
+                                use_serpapi=(q_idx == serpapi_q_idx),
                             )
                             candidates.extend(sr_list)
                         except Exception as exc:
@@ -2233,6 +2241,11 @@ class IntelCollector:
                 active_payload, _ = self.archive.load_active_feed()
 
             elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
+            serpapi_usage = (
+                self.llm.get_serpapi_usage()
+                if hasattr(self.llm, "get_serpapi_usage")
+                else state.get("serpapi_usage")
+            )
             new_state = {
                 "last_run_at": utc_now_iso(),
                 "last_mode": "daily",
@@ -2253,6 +2266,7 @@ class IntelCollector:
                 "cooling_30d_count": active_payload["cooling_count"],
                 "last_elapsed_seconds": elapsed_seconds,
                 "last_budget_exhausted": budget_exhausted,
+                "serpapi_usage": serpapi_usage,
                 "last_errors": errors[:20],
             }
             self.archive.save_state(new_state)
@@ -2271,6 +2285,7 @@ class IntelCollector:
                 "total_active_30d": active_payload["total"],
                 "elapsed_seconds": elapsed_seconds,
                 "budget_exhausted": budget_exhausted,
+                "serpapi_usage": serpapi_usage,
                 "errors": errors,
                 "state": new_state,
             }
@@ -2992,6 +3007,8 @@ class IntelCollector:
             now_dt = datetime.now(timezone.utc)
             ref_date = now_dt.date()
             state = self.archive.load_state()
+            if hasattr(self.llm, "sync_serpapi_usage"):
+                self.llm.sync_serpapi_usage(state.get("serpapi_usage"))
             window_hours = compute_lookback_hours(state, now=now_dt, max_hours=72)
             default_lookback_days = max(7, math.ceil(window_hours / 24.0))
             effective_lookback_days = (
@@ -3202,8 +3219,8 @@ class IntelCollector:
                             except Exception as exc:
                                 errors.append(f"Vendor lane failed ({q0['q']}): {exc}")
 
-                    # Lane C: Open-Web Multilingual Ensemble (Tavily + Brave)
-                    for q_item in queries_plan:
+                    # Lane C: Open-Web Multilingual Ensemble (Tavily + Brave + surgical 1/run SerpApi on #1 focus query)
+                    for q_idx, q_item in enumerate(queries_plan):
                         executed_queries.append(q_item["q"])
                         try:
                             sr_list = self.llm.web_search(
@@ -3213,6 +3230,7 @@ class IntelCollector:
                                 language=q_item.get("lang", "en"),
                                 ensemble=True,
                                 include_raw_content=True,
+                                use_serpapi=(q_idx == 0),
                             )
                             candidates.extend(sr_list)
                         except Exception as exc:
@@ -3336,6 +3354,11 @@ class IntelCollector:
                 active_payload, _ = self.archive.load_active_feed()
 
             elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
+            serpapi_usage = (
+                self.llm.get_serpapi_usage()
+                if hasattr(self.llm, "get_serpapi_usage")
+                else state.get("serpapi_usage")
+            )
             new_state = dict(state)
             new_state.update(
                 {
@@ -3358,6 +3381,7 @@ class IntelCollector:
                     "total_active_30d": active_payload.get("total", len(active_payload.get("events") or [])),
                     "last_elapsed_seconds": elapsed_seconds,
                     "last_budget_exhausted": budget_exhausted,
+                    "serpapi_usage": serpapi_usage,
                     "last_errors": errors[:20],
                 }
             )
@@ -3379,6 +3403,7 @@ class IntelCollector:
                 "estimated_seconds": est["estimated_seconds"],
                 "elapsed_seconds": elapsed_seconds,
                 "budget_exhausted": budget_exhausted,
+                "serpapi_usage": serpapi_usage,
                 "search_provider": new_state["last_search_provider"],
                 "window_hours": window_hours,
                 "new_events_count": len(inserted_events),
