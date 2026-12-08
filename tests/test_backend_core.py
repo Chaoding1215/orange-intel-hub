@@ -3371,17 +3371,201 @@ def test_tiered_auto_archive_retention_high_importance_30d_vs_standard_7d(isolat
     assert by_id[e_hi_20]["heat_status"] == "COOLING"
 
 
+def test_gdrive_write_lock_surgical_invalidation_and_404_self_heal() -> None:
+    """Verify write_lock preserves Drive ID caches & unrelated hot files, and self-heals on stale 404 IDs."""
+    from backend.storage_backend import GDriveStorageBackend
+
+    class _Counting404DriveServer(_FakeDriveServer):
+        def __init__(self, root_id: str = "root_opt") -> None:
+            super().__init__(root_id=root_id)
+            self.list_calls = 0
+            self.download_calls = 0
+
+        def make_service(self) -> Any:
+            base_svc = super().make_service()
+            server = self
+
+            class _Http404(RuntimeError):
+                def __init__(self, fid: str) -> None:
+                    super().__init__(f"HttpError 404: File not found: {fid}")
+                    self.resp = type("_R", (), {"status": 404})()
+
+            class _WrappedFiles:
+                def list(self, *args: Any, **kwargs: Any) -> Any:
+                    server.list_calls += 1
+                    return base_svc.files().list(*args, **kwargs)
+
+                def create(self, *args: Any, **kwargs: Any) -> Any:
+                    return base_svc.files().create(*args, **kwargs)
+
+                def update(self, fileId: str, *args: Any, **kwargs: Any) -> Any:
+                    it = server.items.get(fileId)
+                    if it is None or (it["trashed"] and not (kwargs.get("body") or {}).get("trashed")):
+                        raise _Http404(fileId)
+                    return base_svc.files().update(fileId=fileId, *args, **kwargs)
+
+                def get_media(self, fileId: str, *args: Any, **kwargs: Any) -> Any:
+                    server.download_calls += 1
+                    it = server.items.get(fileId)
+                    if it is None or it["trashed"]:
+                        raise _Http404(fileId)
+                    return base_svc.files().get_media(fileId=fileId, *args, **kwargs)
+
+            class _WrappedService:
+                def files(self) -> _WrappedFiles:
+                    return _WrappedFiles()
+
+            return _WrappedService()
+
+    server = _Counting404DriveServer()
+    client_a = GDriveStorageBackend(
+        root_folder_id="root_opt",
+        transport="sdk",
+        drive_service_factory=server.make_service,
+        cache_ttl_seconds=300.0,
+    )
+    client_b = GDriveStorageBackend(
+        root_folder_id="root_opt",
+        transport="sdk",
+        drive_service_factory=server.make_service,
+        cache_ttl_seconds=300.0,
+    )
+
+    client_a.write_json("config/watchlist.json", [{"id": "wl_1", "v": 1}])
+    client_a.write_json("config/dimensions.json", [{"id": "dim_1"}])
+    client_a.write_json("feed/state.json", {"ok": True})
+    # Warm caches on client_a
+    assert client_a.read_json("config/watchlist.json") == [{"id": "wl_1", "v": 1}]
+    assert client_a.read_json("config/dimensions.json") == [{"id": "dim_1"}]
+
+    # Client B updates watchlist.json in-place
+    client_b.write_json("config/watchlist.json", [{"id": "wl_1", "v": 2}])
+
+    # Client A acquires write_lock with surgical invalidate_paths=["config/watchlist.json"]:
+    #  - MUST see v2 for watchlist.json
+    #  - MUST NOT re-download unrelated config/dimensions.json
+    #  - MUST keep folder/file IDs warm (zero non-lock folder re-walk lists!)
+    lists_before = server.list_calls
+    dls_before = server.download_calls
+    with client_a.write_lock(
+        owner="api.extend_watchlist",
+        ttl_seconds=60,
+        wait_timeout_seconds=2.0,
+        invalidate_paths=["config/watchlist.json"],
+    ):
+        assert client_a.read_json("config/watchlist.json") == [{"id": "wl_1", "v": 2}]
+        assert client_a.read_json("config/dimensions.json") == [{"id": "dim_1"}]
+        client_a.write_json("config/watchlist.json", [{"id": "wl_1", "v": 3}])
+
+    # Only 2 uncached lock-file lists + 1 download (watchlist.json); dimensions.json stayed warm!
+    assert server.list_calls - lists_before == 2
+    assert server.download_calls - dls_before == 1
+
+    # 404 stale-ID self-heal: Client B deletes and recreates config/watchlist.json with a brand-new file_id
+    old_fid = client_a._file_ids["config/watchlist.json"]
+    assert client_b.delete("config/watchlist.json") is True
+    client_b.write_json("config/watchlist.json", [{"id": "wl_1", "v": 99}])
+    new_fid = client_b._file_ids["config/watchlist.json"]
+    assert new_fid != old_fid
+
+    # Client A still holds old_fid in _file_ids; force content miss -> read_bytes hits 404, self-heals, reads v99!
+    client_a.invalidate_cache(clear_ids=False, paths=["config/watchlist.json"])
+    assert client_a.read_json("config/watchlist.json") == [{"id": "wl_1", "v": 99}]
+    assert client_a._file_ids["config/watchlist.json"] == new_fid
+
+    # Same 404 self-heal on write_bytes when cached ID was trashed by another client
+    assert client_b.delete("config/watchlist.json") is True
+    client_b.write_json("config/watchlist.json", [{"id": "wl_1", "v": 100}])
+    client_a.write_json("config/watchlist.json", [{"id": "wl_1", "v": 101}])
+    client_b.invalidate_cache(clear_ids=False, paths=["config/watchlist.json"])
+    assert client_b.read_json("config/watchlist.json") == [{"id": "wl_1", "v": 101}]
 
 
+def test_dashboard_skips_embeddings_download_and_unfollow_defers_monthly_cleanup(
+    isolated_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify GET /api/dashboard never reads embeddings_30d.npy and unfollow cleans active sync + monthly bg."""
+    app = create_app(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    archive: ArchiveEngine = app.state.archive
+    client = TestClient(app)
 
+    today_str = date.today().isoformat()
+    ym = today_str[:7]
+    ev_id = archive.ingest_event(
+        {
+            "title": "Orange 5G Core Cloud Migration Milestone",
+            "published_at": f"{today_str}T08:00:00Z",
+            "published_date": today_str,
+            "primary_bu": "FRANCE",
+            "dimensions": ["TECH_NETWORK"],
+            "importance": 4,
+            "summary_points": ["Orange France completes cloud-native 5G SA core rollout."],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/5g-core-migration-test",
+        },
+        _unit_vec(21),
+    )["event_id"]
+    archive.rebuild_active_feed()
 
+    wl_res = client.post(
+        "/api/watchlist",
+        json={
+            "title": "Orange 5G Core",
+            "primary_bu": "FRANCE",
+            "keywords": ["5G Core"],
+            "linked_event_ids": [ev_id],
+            "auto_cluster": False,
+        },
+    )
+    assert wl_res.status_code == 200
+    wl_id = wl_res.json()["item"]["id"]
 
+    # Spy on storage.read_npy and storage.read_bytes during GET /api/dashboard
+    read_paths: list[str] = []
+    orig_read_bytes = archive.storage.read_bytes
+    orig_read_npy = archive.storage.read_npy
 
+    def _spy_read_bytes(rel_path: str) -> bytes | None:
+        read_paths.append(rel_path)
+        return orig_read_bytes(rel_path)
 
+    def _spy_read_npy(rel_path: str) -> Any:
+        read_paths.append(f"npy:{rel_path}")
+        return orig_read_npy(rel_path)
 
+    monkeypatch.setattr(archive.storage, "read_bytes", _spy_read_bytes)
+    monkeypatch.setattr(archive.storage, "read_npy", _spy_read_npy)
 
+    dash = client.get("/api/dashboard?fresh=1")
+    assert dash.status_code == 200
+    body = dash.json()
+    assert body["active_30d"]["total"] == 1
+    assert any(w["id"] == wl_id for w in body["watchlist_groups"]["front_screen"])
+    assert not any("embeddings_30d.npy" in p for p in read_paths), f"Dashboard must not download embeddings: {read_paths}"
 
+    # Restore spies before testing unfollow
+    monkeypatch.setattr(archive.storage, "read_bytes", orig_read_bytes)
+    monkeypatch.setattr(archive.storage, "read_npy", orig_read_npy)
 
+    unf = client.post(f"/api/watchlist/{wl_id}/unfollow")
+    assert unf.status_code == 200
+    udata = unf.json()
+    assert udata["item"]["status"] == "ARCHIVED"
+    assert udata["item"]["archive_reason"] == "UNFOLLOWED"
+    assert udata["touched_active_count"] == 1
+    assert udata["deferred_archive_months"] == [ym]
+    assert isinstance(udata["watchlist"], list)
 
+    # Active feed updated synchronously
+    feed_after, _ = archive.load_active_feed(include_embeddings=False)
+    ev_active = next(e for e in feed_after["events"] if e["event_id"] == ev_id)
+    assert wl_id not in (ev_active.get("watchlist_ids") or [])
+    assert ev_active.get("watchlist_id") is None
 
-
+    # BackgroundTasks also cleaned the monthly archive JSONL cleanly
+    month_recs = archive.read_month_events(ym)
+    ev_month = next(e for e in month_recs if e["event_id"] == ev_id)
+    assert wl_id not in (ev_month.get("watchlist_ids") or [])
+    assert ev_month.get("watchlist_id") is None

@@ -3909,8 +3909,8 @@
             </div>
           </div>
           <div class="wl-actions" onclick="event.stopPropagation()">
-            <button class="btn btn-xs btn-emerald" onclick="event.stopPropagation(); extendWatchlist(${jsArg(item.id)})" title="顺延观察期 +7 天，并保护关联情报免于 7 天自动归档">保持关注</button>
-            <button class="btn btn-xs btn-outline" onclick="event.stopPropagation(); unfollowWatchlist(${jsArg(item.id)}, ${jsArg(item.title)})" title="取消关注并将该热点卡片从热点区移除">取消关注</button>
+            <button class="btn btn-xs btn-emerald" onclick="event.stopPropagation(); extendWatchlist(${jsArg(item.id)}, this)" title="顺延观察期 +7 天，并保护关联情报免于 7 天自动归档">保持关注</button>
+            <button class="btn btn-xs btn-outline" onclick="event.stopPropagation(); unfollowWatchlist(${jsArg(item.id)}, ${jsArg(item.title)}, this)" title="取消关注并将该热点卡片从热点区移除">取消关注</button>
           </div>
         </div>
       `;
@@ -3932,35 +3932,164 @@
       document.getElementById("btn-scroll-front").style.display = this.scrollLeft > 80 ? "inline-flex" : "none";
     });
 
-    async function extendWatchlist(id) {
+    function applyLocalWatchlistState(rawWatchlist, opts = {}) {
+      if (!APP.dashboard || !Array.isArray(rawWatchlist)) return;
+      const { unfollowedId = null, recalledId = null } = opts;
+      const activeEvents = (APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+
+      if (unfollowedId) {
+        for (const ev of activeEvents) {
+          const oldIds = Array.isArray(ev.watchlist_ids) ? ev.watchlist_ids : [];
+          const newIds = oldIds.filter(w => w !== unfollowedId);
+          const oldPrimary = ev.watchlist_id || null;
+          const newPrimary = (oldPrimary && oldPrimary !== unfollowedId) ? oldPrimary : (newIds[0] || null);
+          if (newIds.length !== oldIds.length || newPrimary !== oldPrimary) {
+            ev.watchlist_ids = newIds;
+            ev.watchlist_id = newPrimary;
+          }
+        }
+      }
+
+      const activeById = new Map();
+      for (const ev of activeEvents) {
+        if (ev && ev.event_id) activeById.set(ev.event_id, ev);
+      }
+
+      const enriched = rawWatchlist.map(raw => {
+        const item = { ...raw };
+        const wid = item.id;
+        const mergedIds = Array.isArray(item.linked_event_ids) ? [...item.linked_event_ids] : [];
+        const mergedSet = new Set(mergedIds);
+        for (const ev of activeEvents) {
+          const eid = ev && ev.event_id;
+          if (eid && (ev.watchlist_id === wid || (Array.isArray(ev.watchlist_ids) && ev.watchlist_ids.includes(wid)))) {
+            if (!mergedSet.has(eid)) {
+              mergedSet.add(eid);
+              mergedIds.push(eid);
+            }
+          }
+        }
+        item.linked_event_ids = mergedIds;
+        const activeLinked = mergedIds.map(eid => activeById.get(eid)).filter(Boolean);
+        const linkedSrcNames = new Set();
+        for (const ev of activeLinked) {
+          const srcs = (Array.isArray(ev.sources) && ev.sources.length)
+            ? ev.sources
+            : [{ source_name: ev.source_name || "" }];
+          for (const src of srcs) {
+            const sn = String((src && src.source_name) || ev.source_name || "").trim();
+            if (sn) linkedSrcNames.add(sn);
+          }
+        }
+        item.active_linked_count = activeLinked.length;
+        item.linked_sources_count = linkedSrcNames.size;
+        return item;
+      });
+
+      APP.dashboard.watchlist = enriched;
+      APP.dashboard.watchlist_groups = {
+        front_screen: enriched.filter(w => w.status === "ACTIVE" || w.status === "WATCHING"),
+        expired_sink: enriched.filter(w => w.status === "EXPIRED_PENDING_ARCHIVE"),
+        archived: enriched.filter(w => w.status === "ARCHIVED"),
+      };
+
+      renderHeaderAndKpis();
+      renderWatchlistPanel(recalledId);
+      renderLiveFeed();
+      renderArchivedWatchlist();
+      syncStickySidebarTop();
+    }
+
+    async function extendWatchlist(id, btnEl = null) {
+      const pending = (APP.pendingWatchlistIds ||= new Set());
+      if (pending.has(id)) return;
+      pending.add(id);
+      const origText = btnEl ? btnEl.textContent : "";
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = "⏳ 处理中...";
+      }
       try {
         const res = await apiFetch(`/api/watchlist/${encodeURIComponent(id)}/extend`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ days: 7 }),
         });
-        showToast(`已保持关注「${res.item.title}」（观察期顺延至 ${res.item.observation_due_date}，关联情报已受自动归档保护）`, "success");
-        await loadDashboard();
+        if (Array.isArray(res.watchlist)) {
+          applyLocalWatchlistState(res.watchlist, { recalledId: id });
+        } else {
+          await loadDashboard();
+        }
         scrollWatchlistTo("front");
-        renderWatchlistPanel(id);
+        showToast(`已保持关注「${res.item.title}」（观察期顺延至 ${res.item.observation_due_date}，关联情报已受自动归档保护）`, "success");
       } catch (err) {
         showToast(`保持关注失败: ${err.message}`, "error");
+        if (btnEl && btnEl.isConnected) {
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
+        }
+      } finally {
+        pending.delete(id);
       }
     }
 
-    async function unfollowWatchlist(id, title) {
+    async function unfollowWatchlist(id, title, btnEl = null) {
+      const pending = (APP.pendingWatchlistIds ||= new Set());
+      if (pending.has(id)) return;
+      pending.add(id);
+      if (btnEl) btnEl.disabled = true;
+
+      // Snapshot current local state for instant optimistic removal + clean rollback on error
+      const prevWatchlist = APP.dashboard && Array.isArray(APP.dashboard.watchlist)
+        ? APP.dashboard.watchlist.map(w => ({ ...w, linked_event_ids: [...(w.linked_event_ids || [])] }))
+        : null;
+      const prevEvents = APP.dashboard && APP.dashboard.active_30d && Array.isArray(APP.dashboard.active_30d.events)
+        ? APP.dashboard.active_30d.events.map(ev => ({
+            ...ev,
+            watchlist_ids: Array.isArray(ev.watchlist_ids) ? [...ev.watchlist_ids] : ev.watchlist_ids,
+          }))
+        : null;
+      const prevSelectedWlId = APP.selectedWatchlistId;
+      const prevBannerDisplay = document.getElementById("active-wl-filter-banner").style.display;
+
+      if (APP.selectedWatchlistId === id) {
+        APP.selectedWatchlistId = null;
+        document.getElementById("active-wl-filter-banner").style.display = "none";
+      }
+
+      if (prevWatchlist) {
+        const nowIso = new Date().toISOString();
+        const optimisticList = prevWatchlist.map(w =>
+          w.id === id
+            ? { ...w, status: "ARCHIVED", archive_reason: "UNFOLLOWED", archived_at: nowIso }
+            : w
+        );
+        applyLocalWatchlistState(optimisticList, { unfollowedId: id });
+      }
+
       try {
-        await apiFetch(`/api/watchlist/${encodeURIComponent(id)}/unfollow`, {
+        const res = await apiFetch(`/api/watchlist/${encodeURIComponent(id)}/unfollow`, {
           method: "POST",
         });
-        if (APP.selectedWatchlistId === id) {
-          APP.selectedWatchlistId = null;
-          document.getElementById("active-wl-filter-banner").style.display = "none";
+        if (Array.isArray(res.watchlist)) {
+          applyLocalWatchlistState(res.watchlist, { unfollowedId: id });
         }
         showToast(`已取消关注热点「${title}」并移出热点区`, "success");
-        await loadDashboard();
       } catch (err) {
+        // Rollback optimistic UI state cleanly on backend failure
+        if (APP.dashboard) {
+          if (prevEvents && APP.dashboard.active_30d) {
+            APP.dashboard.active_30d.events = prevEvents;
+          }
+          APP.selectedWatchlistId = prevSelectedWlId;
+          document.getElementById("active-wl-filter-banner").style.display = prevBannerDisplay;
+          if (prevWatchlist) {
+            applyLocalWatchlistState(prevWatchlist);
+          }
+        }
         showToast(`取消关注失败: ${err.message}`, "error");
+      } finally {
+        pending.delete(id);
       }
     }
 
@@ -4103,13 +4232,31 @@
       }
     }
 
-    async function reactivateWatchlist(id) {
+    async function reactivateWatchlist(id, btnEl = null) {
+      const pending = (APP.pendingWatchlistIds ||= new Set());
+      if (pending.has(id)) return;
+      pending.add(id);
+      const origText = btnEl ? btnEl.textContent : "";
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = "⏳ 激活中...";
+      }
       try {
         const res = await apiFetch(`/api/watchlist/${encodeURIComponent(id)}/reactivate`, { method: "POST" });
+        if (Array.isArray(res.watchlist)) {
+          applyLocalWatchlistState(res.watchlist, { recalledId: id });
+        } else {
+          await loadDashboard();
+        }
         showToast(`已重新激活热点「${res.item.title}」并恢复至首屏监控`, "success");
-        await loadDashboard();
       } catch (err) {
         showToast(`重新激活失败: ${err.message}`, "error");
+        if (btnEl && btnEl.isConnected) {
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
+        }
+      } finally {
+        pending.delete(id);
       }
     }
 
@@ -6526,7 +6673,7 @@
             <strong style="margin-left:6px">${esc(w.title)}</strong>
             <span style="font-size:11px;color:var(--text-muted);margin-left:8px">移出于 ${esc(formatTime(w.archived_at))}</span>
           </div>
-          <button class="btn btn-xs btn-emerald" onclick="reactivateWatchlist(${jsArg(w.id)})">♻️ 重新激活 (+7天)</button>
+          <button class="btn btn-xs btn-emerald" onclick="reactivateWatchlist(${jsArg(w.id)}, this)">♻️ 重新激活 (+7天)</button>
         </div>
       `).join("");
     }

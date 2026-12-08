@@ -1340,7 +1340,7 @@ class ArchiveEngine:
     # Query / Lookup Helpers
     # -----------------------------------------------------------------------
 
-    def load_active_feed(self) -> tuple[dict[str, Any], np.ndarray]:
+    def load_active_feed(self, *, include_embeddings: bool = True) -> tuple[dict[str, Any], np.ndarray]:
         feed = self.storage.read_json(
             "feed/active_30d.json",
             default={
@@ -1354,6 +1354,8 @@ class ArchiveEngine:
                 "events": [],
             },
         )
+        if not include_embeddings:
+            return feed, np.zeros((0, 0), dtype=np.float32)
         embs = self.storage.read_npy("feed/embeddings_30d.npy")
         if embs is None:
             embs = np.zeros((0, 0), dtype=np.float32)
@@ -1417,11 +1419,11 @@ class ArchiveEngine:
 
         return list(dict.fromkeys(linked_found))
 
-    def unlink_watchlist_from_events(self, watchlist_ids: list[str]) -> int:
-        """Remove removed/unfollowed watchlist IDs from active events and monthly archives."""
+    def unlink_watchlist_from_active_feed(self, watchlist_ids: list[str]) -> tuple[int, list[str]]:
+        """Remove unfollowed watchlist IDs from hot active_30d.json only; returns (touched_count, affected_months)."""
         remove_set = {str(w).strip() for w in (watchlist_ids or []) if str(w).strip()}
         if not remove_set:
-            return 0
+            return 0, []
 
         touched_events = 0
         affected_months: set[str] = set()
@@ -1445,7 +1447,16 @@ class ArchiveEngine:
             if feed_changed:
                 self.storage.write_json("feed/active_30d.json", feed)
 
-        for ym in sorted(affected_months):
+        return touched_events, sorted(affected_months)
+
+    def unlink_watchlist_from_monthly_archives(self, watchlist_ids: list[str], months: list[str]) -> int:
+        """Remove unfollowed watchlist IDs from specified archive/<YYYY>/<YYYY-MM>/events.jsonl files."""
+        remove_set = {str(w).strip() for w in (watchlist_ids or []) if str(w).strip()}
+        if not remove_set or not months:
+            return 0
+
+        touched_records = 0
+        for ym in sorted(set(m for m in months if m and len(m) == 7)):
             records = self.read_month_events(ym)
             if not records:
                 continue
@@ -1459,9 +1470,17 @@ class ArchiveEngine:
                     rec["watchlist_ids"] = new_ids
                     rec["watchlist_id"] = new_primary
                     month_changed = True
+                    touched_records += 1
             if month_changed:
                 self.write_month_events(ym, records)
 
+        return touched_records
+
+    def unlink_watchlist_from_events(self, watchlist_ids: list[str]) -> int:
+        """Remove removed/unfollowed watchlist IDs from active events and monthly archives."""
+        touched_events, affected_months = self.unlink_watchlist_from_active_feed(watchlist_ids)
+        if affected_months:
+            self.unlink_watchlist_from_monthly_archives(watchlist_ids, affected_months)
         return touched_events
 
     def archive_events(
@@ -1548,7 +1567,7 @@ class ArchiveEngine:
         )
 
         if active_events is None:
-            feed, _ = self.load_active_feed()
+            feed, _ = self.load_active_feed(include_embeddings=False)
             events = feed.get("events") or []
         else:
             events = active_events
@@ -1671,7 +1690,7 @@ class ArchiveEngine:
         if archived_wl_ids and not archived_event_ids:
             self.rebuild_active_feed(reference_date=ref)
 
-        feed_after, _ = self.load_active_feed()
+        feed_after, _ = self.load_active_feed(include_embeddings=False)
         state = self.load_state()
         state["last_auto_archive_at"] = now_iso
         state["last_auto_archived_events_count"] = len(archived_event_ids)
@@ -1697,7 +1716,7 @@ class ArchiveEngine:
         return self.storage.list_archive_months()
 
     def find_event_by_id(self, event_id: str) -> dict[str, Any] | None:
-        feed, _ = self.load_active_feed()
+        feed, _ = self.load_active_feed(include_embeddings=False)
         for ev in feed.get("events", []):
             if ev.get("event_id") == event_id:
                 return ev
