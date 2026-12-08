@@ -808,8 +808,11 @@ def create_app(
             },
             "auto_archive_status": {
                 "threshold_days": auto_arc_plan["threshold_days"],
+                "high_importance_threshold": auto_arc_plan["high_importance_threshold"],
+                "high_importance_retention_days": auto_arc_plan["high_importance_retention_days"],
                 "eligible_count": auto_arc_plan["eligible_count"],
                 "protected_count": auto_arc_plan["protected_count"],
+                "high_importance_protected_count": auto_arc_plan["high_importance_protected_count"],
                 "protected_watchlist_ids": auto_arc_plan["protected_watchlist_ids"],
                 "last_auto_archive_at": state.get("last_auto_archive_at"),
                 "last_auto_archived_events_count": int(state.get("last_auto_archived_events_count", 0)),
