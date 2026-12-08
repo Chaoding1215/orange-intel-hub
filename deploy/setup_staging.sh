@@ -179,6 +179,14 @@ fi
 
 STAGING_URL="$(gcloud run services describe "${SERVICE_NAME}" --region="${REGION}" --format='value(status.url)')"
 
+echo "==> [5b/6] Deploying isolated Staging Cloud Run Job '${STAGING_DAILY_JOB_NAME:-orange-intel-daily-job-staging}'..."
+PROJECT_ID="${PROJECT_ID}" REGION="${REGION}" REPO_NAME="${REPO_NAME}" IMAGE_NAME="${IMAGE_NAME}" \
+  STAGING_STORAGE_BACKEND="${STAGING_STORAGE_BACKEND}" \
+  STAGING_GDRIVE_ROOT_FOLDER_NAME="${STAGING_GDRIVE_ROOT_FOLDER_NAME}" \
+  STAGING_GDRIVE_ROOT_FOLDER_ID="${STAGING_GDRIVE_ROOT_FOLDER_ID}" \
+  GEMINI_MODEL_FAST="${GEMINI_MODEL_FAST}" GEMINI_MODEL_DEEP="${GEMINI_MODEL_DEEP}" \
+  bash "${SCRIPT_DIR}/setup_staging_job.sh"
+
 echo "==> [6/6] Probing Staging /health endpoint (${STAGING_URL}/health)..."
 curl -fsS "${STAGING_URL}/health" || true
 echo ""

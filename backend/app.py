@@ -884,6 +884,7 @@ def create_app(
                 fast_mode=req.fast_mode,
                 skip_rss=req.skip_rss,
                 skip_search=req.skip_search,
+                max_runtime_seconds=210.0,
             )
             return result
         except StorageWriteLockError:
