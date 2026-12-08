@@ -2246,15 +2246,40 @@ class IntelCollector:
                 active_payload, _ = self.archive.load_active_feed()
 
             elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
+            now_iso = utc_now_iso()
             serpapi_usage = (
                 self.llm.get_serpapi_usage()
                 if hasattr(self.llm, "get_serpapi_usage")
                 else state.get("serpapi_usage")
             )
+            run_touched_ids = list(
+                dict.fromkeys(
+                    str(ev["event_id"])
+                    for ev in (inserted_events + merged_events)
+                    if ev.get("event_id")
+                )
+            )
+            prev_daily_date = str(state.get("last_daily_run_at") or "")[:10]
+            prev_daily_ids = [str(eid) for eid in (state.get("last_daily_refreshed_event_ids") or []) if eid]
+            if target_bu == "ALL":
+                daily_refreshed_ids = (
+                    run_touched_ids
+                    if (run_touched_ids or prev_daily_date != now_iso[:10])
+                    else prev_daily_ids
+                )
+            else:
+                daily_refreshed_ids = (
+                    list(dict.fromkeys(run_touched_ids + prev_daily_ids))
+                    if prev_daily_date == now_iso[:10]
+                    else run_touched_ids
+                )
             new_state = {
-                "last_run_at": utc_now_iso(),
+                "last_run_at": now_iso,
                 "last_mode": "daily",
                 "last_bu_filter": target_bu,
+                "last_daily_run_at": now_iso,
+                "last_daily_refreshed_event_ids": daily_refreshed_ids[:50],
+                "last_refreshed_event_ids": run_touched_ids[:50],
                 "last_search_provider": getattr(self.llm, "search_provider_name", "unknown"),
                 "last_window_hours": window_hours,
                 "last_new_events_count": len(inserted_events),
@@ -2263,7 +2288,7 @@ class IntelCollector:
                 "last_bu_breakdown": bu_breakdown,
                 "last_watchlist_hits": watchlist_hits,
                 "last_expired_watchlist_ids": expired_ids,
-                "last_auto_archive_at": utc_now_iso(),
+                "last_auto_archive_at": now_iso,
                 "last_auto_archived_events_count": auto_arc.get("archived_events_count", 0),
                 "last_auto_archived_watchlists_count": auto_arc.get("archived_watchlists_count", 0),
                 "total_active_30d": active_payload["total"],
@@ -2291,6 +2316,7 @@ class IntelCollector:
                 "elapsed_seconds": elapsed_seconds,
                 "budget_exhausted": budget_exhausted,
                 "serpapi_usage": serpapi_usage,
+                "daily_refreshed_event_ids": daily_refreshed_ids[:50],
                 "errors": errors,
                 "state": new_state,
             }
@@ -3373,6 +3399,13 @@ class IntelCollector:
                 if hasattr(self.llm, "get_serpapi_usage")
                 else state.get("serpapi_usage")
             )
+            scoped_touched_ids = list(
+                dict.fromkeys(
+                    str(ev["event_id"])
+                    for ev in (inserted_events + merged_events)
+                    if ev.get("event_id")
+                )
+            )
             new_state = dict(state)
             new_state.update(
                 {
@@ -3386,6 +3419,11 @@ class IntelCollector:
                     "last_include_default_queries": bool(include_default_queries),
                     "last_executed_queries": executed_queries,
                     "last_added_sources": added_sources[:30],
+                    "last_refreshed_event_ids": (
+                        scoped_touched_ids[:50]
+                        if scoped_touched_ids
+                        else (state.get("last_refreshed_event_ids") or [])
+                    ),
                     "last_search_provider": getattr(self.llm, "search_provider_name", "unknown"),
                     "last_window_hours": window_hours,
                     "last_new_events_count": len(inserted_events),

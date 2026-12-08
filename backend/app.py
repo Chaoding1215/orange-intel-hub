@@ -744,15 +744,43 @@ def create_app(
             auto_archive_days=cfg.auto_archive_days,
         )
 
-        search_provider = (
-            "tavily+brave"
-            if (cfg.tavily_api_key and cfg.brave_search_api_key)
-            else (
-                "tavily"
-                if cfg.tavily_api_key
-                else ("brave" if cfg.brave_search_api_key else "gemini_grounding")
-            )
-        )
+        search_provider = getattr(llm, "search_provider_name", "gemini_grounding")
+
+        # Resolve daily-job refreshed event IDs (for first-screen 6-card focus) & updated event IDs (for filter pinning)
+        has_explicit_daily = "last_daily_refreshed_event_ids" in state
+        if has_explicit_daily:
+            daily_refreshed_ids = [
+                str(eid)
+                for eid in (state.get("last_daily_refreshed_event_ids") or [])
+                if str(eid) in active_by_id
+            ]
+        else:
+            # Graceful fallback before the next daily Job writes explicit IDs: use events from latest collection/update day
+            dated_pairs: list[tuple[str, str]] = []
+            for ev in active_events_list:
+                eid = str(ev.get("event_id") or "")
+                ts = str(ev.get("last_updated_at") or ev.get("collected_at") or "")
+                if eid and len(ts) >= 10:
+                    dated_pairs.append((ts, eid))
+            if dated_pairs:
+                latest_day = max(ts[:10] for ts, _ in dated_pairs)
+                dated_pairs.sort(key=lambda x: x[0], reverse=True)
+                daily_refreshed_ids = [eid for ts, eid in dated_pairs if ts[:10] == latest_day]
+            else:
+                daily_refreshed_ids = []
+
+        recent_refreshed_ids = [
+            str(eid)
+            for eid in (state.get("last_refreshed_event_ids") or [])
+            if str(eid) in active_by_id
+        ]
+        # Also include events merged/added in last_added_sources if present
+        for item in (state.get("last_added_sources") or []):
+            eid = str((item or {}).get("event_id") or "")
+            if eid and eid in active_by_id and eid not in recent_refreshed_ids:
+                recent_refreshed_ids.append(eid)
+
+        updated_event_ids = list(dict.fromkeys(recent_refreshed_ids + daily_refreshed_ids))
 
         return {
             "active_30d": active_feed,
@@ -765,6 +793,12 @@ def create_app(
                 "archived": archived_watchlist,
             },
             "state": state,
+            "daily_refresh_meta": {
+                "last_daily_run_at": state.get("last_daily_run_at") or state.get("last_run_at"),
+                "daily_refreshed_event_ids": daily_refreshed_ids,
+                "updated_event_ids": updated_event_ids,
+                "page_size": 6,
+            },
             "clusters_summary": clusters_summary,
             "sources_summary": {
                 "total_sources": sources_registry.get("total_sources", 0),

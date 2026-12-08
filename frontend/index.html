@@ -1101,6 +1101,90 @@
     .badge-official { background: #EFF6FF; color: #1D4ED8; }
     .badge-dim { background: #F1F5F9; color: #334155; font-weight: 600; }
     .badge-custom-dim { background: #FDF2F8; color: #BE185D; border: 1px solid #FBCFE8; }
+    .badge-daily-new { background: linear-gradient(135deg, #FFF7ED, #FFEDD5); color: #C2410C; border: 1px solid #FB923C; }
+    .badge-updated-pin { background: #ECFDF5; color: #047857; border: 1px solid #6EE7B7; }
+    .badge-random-fill { background: #F5F3FF; color: #6D28D9; border: 1px solid #DDD6FE; }
+
+    .live-feed-page-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 8px 12px;
+      margin-bottom: 10px;
+      border-radius: var(--radius-sm);
+      background: #FFF7ED;
+      border: 1px solid #FED7AA;
+      font-size: 12px;
+      color: #9A3412;
+    }
+    .live-feed-page-banner.filtered-mode {
+      background: #ECFDF5;
+      border-color: #A7F3D0;
+      color: #065F46;
+    }
+
+    .live-pagination-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 16px;
+      padding: 12px 14px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-sm);
+    }
+    .pagination-meta {
+      font-size: 12px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .pagination-controls {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .pagination-btn {
+      min-width: 32px;
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #FFFFFF;
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .pagination-btn:hover:not(:disabled):not(.active) {
+      border-color: var(--orange);
+      color: var(--orange-dark);
+      background: #FFF7ED;
+    }
+    .pagination-btn.active {
+      background: var(--orange);
+      border-color: var(--orange);
+      color: #FFFFFF;
+    }
+    .pagination-btn:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+    .pagination-ellipsis {
+      padding: 0 4px;
+      color: var(--text-muted);
+      font-size: 12px;
+      user-select: none;
+    }
 
     /* ======================== LIVE VIEW LAYOUT ======================== */
     .bu-tabs-bar {
@@ -2529,7 +2613,9 @@
               </select>
             </div>
           </div>
+          <div class="live-feed-page-banner" id="live-page-banner" style="display:none"></div>
           <div class="feed-list" id="live-feed-list"></div>
+          <nav class="live-pagination-bar" id="live-pagination-bar" aria-label="活跃区卡片分页" style="display:none"></nav>
         </div>
       </div>
     </section>
@@ -3165,6 +3251,10 @@
       cardMode: INITIAL_PREFS.cardMode || "full", // full | compact | by_day
       expandedCompactIds: new Set(),
       liveSelectedIds: new Set(),
+      livePage: 1,
+      livePageSize: 6,
+      liveFilterSignature: "",
+      liveRandomOrder: [],
       lastFilteredEvents: [],
       starredIds: new Set(Array.isArray(INITIAL_PREFS.starredIds) ? INITIAL_PREFS.starredIds : []),
       readIds: new Set(Array.isArray(INITIAL_PREFS.readIds) ? INITIAL_PREFS.readIds : []),
@@ -3574,6 +3664,11 @@
     async function loadDashboard() {
       try {
         APP.dashboard = await apiFetch("/api/dashboard");
+        const meta = (APP.dashboard && APP.dashboard.daily_refresh_meta) || {};
+        if (meta.page_size && Number(meta.page_size) > 0) {
+          APP.livePageSize = Number(meta.page_size);
+        }
+        buildLiveRandomOrder((APP.dashboard && APP.dashboard.active_30d && APP.dashboard.active_30d.events) || []);
         renderHeaderAndKpis();
         renderMarquee();
         renderWatchlistPanel();
@@ -4811,7 +4906,84 @@
         `<button type="button" class="btn btn-xs btn-outline" style="margin-left:auto" onclick="resetLiveFilters()">清空全部</button>`;
     }
 
-    function renderSingleEventCardHtml(ev, dimMap, kw, isCompact) {
+    function buildLiveRandomOrder(events) {
+      const ids = (events || []).map(e => e.event_id).filter(Boolean);
+      for (let i = ids.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = ids[i];
+        ids[i] = ids[j];
+        ids[j] = tmp;
+      }
+      APP.liveRandomOrder = ids;
+    }
+
+    function reshuffleRandomBackfill() {
+      const events = (APP.dashboard && APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+      buildLiveRandomOrder(events);
+      APP.livePage = 1;
+      renderLiveFeed(true);
+    }
+
+    function goToLivePage(page) {
+      APP.livePage = Math.max(1, Number(page) || 1);
+      renderLiveFeed(true);
+      const anchor = document.querySelector("#view-live .feed-toolbar");
+      if (anchor && typeof anchor.scrollIntoView === "function") {
+        anchor.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+
+    function renderLivePaginationBar({ page, totalPages, totalItems, pageSize, hasFilter, dailyCountOnPage, randomCountOnPage, totalUpdatedMatched }) {
+      const bar = document.getElementById("live-pagination-bar");
+      if (!bar) return;
+      if (!totalItems || totalPages <= 1) {
+        bar.style.display = "none";
+        bar.innerHTML = "";
+        return;
+      }
+
+      const startNum = (page - 1) * pageSize + 1;
+      const endNum = Math.min(totalItems, page * pageSize);
+
+      // Build compact page list with ellipsis (always include 1, totalPages, and page-1..page+1)
+      const pagesToShow = new Set([1, totalPages, page - 1, page, page + 1].filter(p => p >= 1 && p <= totalPages));
+      const sortedPages = [...pagesToShow].sort((a, b) => a - b);
+      let pageBtns = "";
+      let prevP = 0;
+      for (const p of sortedPages) {
+        if (prevP && p - prevP > 1) {
+          pageBtns += `<span class="pagination-ellipsis">…</span>`;
+        }
+        pageBtns += `<button type="button" class="pagination-btn ${p === page ? "active" : ""}" onclick="goToLivePage(${p})">${p}</button>`;
+        prevP = p;
+      }
+
+      let compositionNote = "";
+      if (!hasFilter && page === 1) {
+        compositionNote = randomCountOnPage > 0
+          ? `<span>✨ 定时刷新 ${dailyCountOnPage} 张 + 🎲 随机补充 ${randomCountOnPage} 张</span>`
+          : `<span>✨ 首屏全部为每日定时刷新 (${dailyCountOnPage} 张)</span>`;
+      } else if (hasFilter && totalUpdatedMatched > 0) {
+        compositionNote = `<span>🆕 匹配结果中 ${totalUpdatedMatched} 条最新更新已置顶</span>`;
+      }
+
+      bar.style.display = "flex";
+      bar.innerHTML = `
+        <div class="pagination-meta">
+          <span>显示第 <strong>${startNum}–${endNum}</strong> 条 / 共 <strong>${totalItems}</strong> 条（第 <strong>${page}</strong> / ${totalPages} 页，每页 ${pageSize} 张）</span>
+          ${compositionNote}
+        </div>
+        <div class="pagination-controls">
+          <button type="button" class="pagination-btn" onclick="goToLivePage(1)" ${page <= 1 ? "disabled" : ""} title="第一页">«</button>
+          <button type="button" class="pagination-btn" onclick="goToLivePage(${page - 1})" ${page <= 1 ? "disabled" : ""}>‹ 上一页</button>
+          ${pageBtns}
+          <button type="button" class="pagination-btn" onclick="goToLivePage(${page + 1})" ${page >= totalPages ? "disabled" : ""}>下一页 ›</button>
+          <button type="button" class="pagination-btn" onclick="goToLivePage(${totalPages})" ${page >= totalPages ? "disabled" : ""} title="最后一页">»</button>
+        </div>
+      `;
+    }
+
+    function renderSingleEventCardHtml(ev, dimMap, kw, isCompact, cardMeta = {}) {
       const isHigh = Number(ev.importance || 0) >= 4;
       const isPriv = ev.source_channel === "PRIVATE_LOCAL";
       const srcCount = (ev.sources || []).length;
@@ -4819,6 +4991,9 @@
       const isRead = APP.readIds.has(ev.event_id);
       const isChecked = APP.liveSelectedIds.has(ev.event_id);
       const isExpanded = !isCompact || APP.expandedCompactIds.has(ev.event_id);
+      const isDailyRefreshed = Boolean(cardMeta.isDailyRefreshed);
+      const isUpdatedPinned = Boolean(cardMeta.isUpdatedPinned);
+      const isRandomBackfill = Boolean(cardMeta.isRandomBackfill);
 
       const dimBadges = (ev.dimensions || []).map(code => {
         const dm = dimMap[code];
@@ -4879,6 +5054,7 @@
             <div class="event-badges">
               <input type="checkbox" class="event-select-cb" ${isChecked ? "checked" : ""}
                 onchange="toggleLiveSelect(${jsArg(ev.event_id)}, this.checked)" title="勾选以导出简报" />
+              ${isUpdatedPinned ? `<span class="badge badge-updated-pin" title="本轮更新卡片已自动置顶于筛选结果首位">🆕 最新更新置顶</span>` : (isDailyRefreshed ? `<span class="badge badge-daily-new" title="最近一次每日定时 Job 新增或更新">✨ 定时刷新</span>` : (isRandomBackfill ? `<span class="badge badge-random-fill" title="今日定时刷新不足 6 张时的活跃区随机补充">🎲 随机补充</span>` : ""))}
               <span class="badge badge-bu-${esc(ev.primary_bu)} badge-clickable" onclick="selectBuTab('${esc(ev.primary_bu)}')" title="点击切至 ${esc(ev.primary_bu)} 板块">${esc(ev.primary_bu)} · ${esc(BU_LABELS[ev.primary_bu] || ev.primary_bu)}</span>
               <span class="badge ${ev.heat_status === "ACTIVE" ? "badge-active" : "badge-cooling"}">${ev.heat_status === "ACTIVE" ? "🔥 活跃" : "❄️ 冷却"} (${ev.age_days ?? 0}d)</span>
               ${isPriv ? `<span class="badge badge-private">🔒 PRIVATE_LOCAL</span>` : `<span class="badge badge-official">${esc(CHANNEL_LABELS[ev.source_channel] || ev.source_channel)}</span>`}
@@ -4945,9 +5121,13 @@
       `;
     }
 
-    function renderLiveFeed() {
+    function renderLiveFeed(keepPage = false) {
       const events = (APP.dashboard && APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
       const dimMap = Object.fromEntries((APP.dashboard.dimensions || []).map(d => [d.code, d]));
+      const refreshMeta = (APP.dashboard && APP.dashboard.daily_refresh_meta) || {};
+      const dailySet = new Set(Array.isArray(refreshMeta.daily_refreshed_event_ids) ? refreshMeta.daily_refreshed_event_ids : []);
+      const updatedSet = new Set(Array.isArray(refreshMeta.updated_event_ids) ? refreshMeta.updated_event_ids : [...dailySet]);
+      const pageSize = Math.max(1, Number(APP.livePageSize || refreshMeta.page_size || 6));
 
       const kwRaw = (document.getElementById("live-keyword").value || "").trim();
       const kw = kwRaw.toLowerCase();
@@ -4958,11 +5138,60 @@
       const readState = (document.getElementById("live-read-state") || {}).value || "ALL";
       const sortMode = document.getElementById("live-sort").value;
 
+      const hasFilter = Boolean(
+        APP.selectedBU !== "ALL"
+        || APP.selectedSubUnit
+        || kwRaw
+        || heat !== "ALL"
+        || minImp > 1
+        || minDensity > 0
+        || chan !== "ALL"
+        || readState !== "ALL"
+        || APP.onlyMultiSource
+        || APP.onlyPdf
+        || APP.selectedDate
+        || APP.selectedSourceKey
+        || APP.selectedWatchlistId
+        || APP.selectedDims.size > 0
+      );
+
+      const filterSig = JSON.stringify({
+        bu: APP.selectedBU,
+        sub: APP.selectedSubUnit || "",
+        kw: kwRaw,
+        heat,
+        minImp,
+        minDensity,
+        chan,
+        readState,
+        multi: APP.onlyMultiSource,
+        pdf: APP.onlyPdf,
+        dt: APP.selectedDate || "",
+        src: APP.selectedSourceKey || "",
+        wl: APP.selectedWatchlistId || "",
+        dims: [...APP.selectedDims].sort(),
+        sortMode,
+      });
+      if (!keepPage && filterSig !== APP.liveFilterSignature) {
+        APP.livePage = 1;
+        APP.liveFilterSignature = filterSig;
+      }
+
       const activeSubObj = APP.selectedSubUnit
         ? findSubUnitConfig(APP.selectedSubUnit, APP.selectedBU !== "ALL" ? APP.selectedBU : null)
         : null;
 
-      let filtered = events.filter(ev => {
+      const sortEvents = (arr) => [...arr].sort((a, b) => {
+        if (sortMode === "imp_desc") {
+          return (Number(b.importance || 0) - Number(a.importance || 0)) || (Number(b.info_density_score || 0) - Number(a.info_density_score || 0));
+        }
+        if (sortMode === "density_desc") {
+          return (Number(b.info_density_score || 0) - Number(a.info_density_score || 0)) || String(b.published_at || "").localeCompare(String(a.published_at || ""));
+        }
+        return String(b.published_at || "").localeCompare(String(a.published_at || ""));
+      });
+
+      const filtered = events.filter(ev => {
         if (APP.selectedBU !== "ALL" && ev.primary_bu !== APP.selectedBU && !(ev.related_bus || []).includes(APP.selectedBU)) return false;
         if (activeSubObj && !eventMatchesSubUnit(ev, activeSubObj)) return false;
         if (heat !== "ALL" && ev.heat_status !== heat) return false;
@@ -4994,36 +5223,100 @@
         return true;
       });
 
-      filtered.sort((a, b) => {
-        if (sortMode === "imp_desc") {
-          return (Number(b.importance || 0) - Number(a.importance || 0)) || (Number(b.info_density_score || 0) - Number(a.info_density_score || 0));
-        }
-        if (sortMode === "density_desc") {
-          return (Number(b.info_density_score || 0) - Number(a.info_density_score || 0)) || String(b.published_at || "").localeCompare(String(a.published_at || ""));
-        }
-        return String(b.published_at || "").localeCompare(String(a.published_at || ""));
-      });
+      let ordered = [];
+      let randomBackfillIds = new Set();
+      let totalUpdatedMatched = 0;
 
-      APP.lastFilteredEvents = filtered;
+      if (!hasFilter) {
+        // Default unfiltered view: Page 1 shows up to 6 daily-job refreshed cards; if < 6, randomly backfill from remaining active cards
+        const dailyCards = sortEvents(filtered.filter(ev => dailySet.has(ev.event_id)));
+        const otherCards = filtered.filter(ev => !dailySet.has(ev.event_id));
+        if (dailyCards.length >= pageSize) {
+          ordered = [...dailyCards, ...sortEvents(otherCards)];
+        } else {
+          const need = Math.min(pageSize - dailyCards.length, otherCards.length);
+          if (!APP.liveRandomOrder.length && events.length) {
+            buildLiveRandomOrder(events);
+          }
+          const rankMap = new Map(APP.liveRandomOrder.map((id, idx) => [id, idx]));
+          const shuffledOthers = [...otherCards].sort((a, b) => {
+            const ra = rankMap.has(a.event_id) ? rankMap.get(a.event_id) : 999999;
+            const rb = rankMap.has(b.event_id) ? rankMap.get(b.event_id) : 999999;
+            return ra - rb;
+          });
+          const randomFill = shuffledOthers.slice(0, need);
+          randomBackfillIds = new Set(randomFill.map(e => e.event_id));
+          const remainingOthers = sortEvents(otherCards.filter(e => !randomBackfillIds.has(e.event_id)));
+          ordered = [...dailyCards, ...randomFill, ...remainingOthers];
+        }
+      } else {
+        // Filtered view: pin newly updated cards to the top of the filtered set, preserving selected sort inside each group
+        const updatedCards = sortEvents(filtered.filter(ev => updatedSet.has(ev.event_id)));
+        const regularCards = sortEvents(filtered.filter(ev => !updatedSet.has(ev.event_id)));
+        totalUpdatedMatched = updatedCards.length;
+        ordered = [...updatedCards, ...regularCards];
+      }
+
+      APP.lastFilteredEvents = ordered;
       renderActiveFilterBar(dimMap);
 
-      const unreadCount = filtered.filter(e => !APP.readIds.has(e.event_id)).length;
-      const starredCount = filtered.filter(e => APP.starredIds.has(e.event_id)).length;
-      document.getElementById("live-result-count").textContent = filtered.length;
+      const unreadCount = ordered.filter(e => !APP.readIds.has(e.event_id)).length;
+      const starredCount = ordered.filter(e => APP.starredIds.has(e.event_id)).length;
+      document.getElementById("live-result-count").textContent = ordered.length;
       const unreadHint = document.getElementById("live-unread-hint");
       if (unreadHint) unreadHint.textContent = `(未读 ${unreadCount} · 收藏 ${starredCount})`;
       updateLiveSelectionBar();
 
       const listEl = document.getElementById("live-feed-list");
+      const bannerEl = document.getElementById("live-page-banner");
+      const pagBar = document.getElementById("live-pagination-bar");
 
-      if (!filtered.length) {
+      if (!ordered.length) {
+        if (bannerEl) { bannerEl.style.display = "none"; bannerEl.innerHTML = ""; }
+        if (pagBar) { pagBar.style.display = "none"; pagBar.innerHTML = ""; }
         listEl.innerHTML = `<div class="empty-state">当前筛选条件下暂无匹配情报。可点击「清空全部」重置筛选，或点击右上角刷新采集最新动态。</div>`;
         return;
       }
 
+      const totalPages = Math.max(1, Math.ceil(ordered.length / pageSize));
+      APP.livePage = Math.max(1, Math.min(APP.livePage, totalPages));
+      const startIdx = (APP.livePage - 1) * pageSize;
+      const pageEvents = ordered.slice(startIdx, startIdx + pageSize);
+
+      const dailyCountOnPage = pageEvents.filter(e => dailySet.has(e.event_id)).length;
+      const randomCountOnPage = pageEvents.filter(e => randomBackfillIds.has(e.event_id)).length;
+
+      if (bannerEl) {
+        if (!hasFilter && APP.livePage === 1) {
+          bannerEl.className = "live-feed-page-banner";
+          bannerEl.style.display = "flex";
+          const dailyTotal = ordered.filter(e => dailySet.has(e.event_id)).length;
+          const desc = randomCountOnPage > 0
+            ? `✨ 首屏焦点（6张/页）：最近定时 Job 刷新 <strong>${dailyCountOnPage}</strong> 张，不足 6 张已从活跃区随机补充 <strong>${randomCountOnPage}</strong> 张`
+            : `✨ 首屏焦点（6张/页）：当前展示最近定时 Job 刷新的前 <strong>${dailyCountOnPage}</strong> 张（本轮定时共刷新 ${dailyTotal} 张，翻页查看全部 ${ordered.length} 张活跃情报）`;
+          bannerEl.innerHTML = `
+            <span>${desc}</span>
+            ${randomCountOnPage > 0 ? `<button type="button" class="btn btn-xs btn-outline" onclick="reshuffleRandomBackfill()" title="重新从其余活跃卡片中随机抽选补充">🎲 换一批补充</button>` : ""}
+          `;
+        } else if (hasFilter && totalUpdatedMatched > 0) {
+          bannerEl.className = "live-feed-page-banner filtered-mode";
+          bannerEl.style.display = "flex";
+          bannerEl.innerHTML = `<span>🆕 已将本轮有更新的 <strong>${totalUpdatedMatched}</strong> 张卡片自动置顶于筛选结果首位（共 ${ordered.length} 张，每页 ${pageSize} 张）</span>`;
+        } else {
+          bannerEl.style.display = "none";
+          bannerEl.innerHTML = "";
+        }
+      }
+
+      const renderCard = (ev, compactFlag) => renderSingleEventCardHtml(ev, dimMap, kwRaw, compactFlag, {
+        isDailyRefreshed: dailySet.has(ev.event_id),
+        isUpdatedPinned: hasFilter && updatedSet.has(ev.event_id),
+        isRandomBackfill: !hasFilter && APP.livePage === 1 && randomBackfillIds.has(ev.event_id),
+      });
+
       if (APP.cardMode === "by_day") {
         const grouped = new Map();
-        filtered.forEach(ev => {
+        pageEvents.forEach(ev => {
           const d = (ev.published_date || "未知日期").slice(0, 10);
           if (!grouped.has(d)) grouped.set(d, []);
           grouped.get(d).push(ev);
@@ -5037,13 +5330,24 @@
               <span style="font-size:11.5px;color:var(--text-secondary)">${list.length} 条动态${dayHigh ? ` · <span style="color:var(--orange-dark)">★4–5 高优 ${dayHigh} 条</span>` : ""}</span>
             </div>
           `;
-          html += list.map(ev => renderSingleEventCardHtml(ev, dimMap, kwRaw, true)).join("");
+          html += list.map(ev => renderCard(ev, true)).join("");
         }
         listEl.innerHTML = html;
       } else {
         const isCompact = APP.cardMode === "compact";
-        listEl.innerHTML = filtered.map(ev => renderSingleEventCardHtml(ev, dimMap, kwRaw, isCompact)).join("");
+        listEl.innerHTML = pageEvents.map(ev => renderCard(ev, isCompact)).join("");
       }
+
+      renderLivePaginationBar({
+        page: APP.livePage,
+        totalPages,
+        totalItems: ordered.length,
+        pageSize,
+        hasFilter,
+        dailyCountOnPage,
+        randomCountOnPage,
+        totalUpdatedMatched,
+      });
     }
 
     // =========================================================================
