@@ -1256,6 +1256,8 @@ class IntelCollector:
         max_sources_per_card: int = 4,
         force: bool = False,
         consolidate: bool = True,
+        max_resynthesize_per_run: int = 6,
+        target_event_ids: set[str] | None = None,
     ) -> dict[str, Any]:
         """Consolidate same-event duplicate cards, build M:N Card<->Source cross-citations, and run multi-source synthesis."""
         import numpy as np
@@ -1347,14 +1349,17 @@ class IntelCollector:
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
         resynthesized_count = 0
-        max_resynthesize_per_run = 6
+        syn_cap = max(0, int(max_resynthesize_per_run))
+        allowed_ids = {str(eid) for eid in target_event_ids if eid} if target_event_ids is not None else None
         pending_tasks: list[tuple[str, int, dict[str, Any], str]] = []
         for ym, recs in month_records.items():
-            if len(pending_tasks) >= max_resynthesize_per_run:
+            if len(pending_tasks) >= syn_cap:
                 break
             for idx, ev in enumerate(recs):
-                if len(pending_tasks) >= max_resynthesize_per_run:
+                if len(pending_tasks) >= syn_cap:
                     break
+                if allowed_ids is not None and str(ev.get("event_id") or "") not in allowed_ids:
+                    continue
                 sources = ev.get("sources") or []
                 if len(sources) < 2:
                     continue
@@ -3319,7 +3324,16 @@ class IntelCollector:
                     else:
                         budget_exhausted = True
                     if _remaining_budget() > tail_enrich_reserve:
-                        self.cross_link_and_resynthesize(months=enrich_months)
+                        touched_ids = {
+                            str(e.get("event_id"))
+                            for e in (inserted_events + merged_events)
+                            if e.get("event_id")
+                        }
+                        self.cross_link_and_resynthesize(
+                            months=enrich_months,
+                            max_resynthesize_per_run=2,
+                            target_event_ids=touched_ids,
+                        )
                     else:
                         budget_exhausted = True
                 active_payload = self.archive.rebuild_active_feed(reference_date=ref_date)
