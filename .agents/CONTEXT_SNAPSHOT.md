@@ -1,44 +1,32 @@
 # Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)
 
-> **Last Overwritten**: `2026-12-08 15:09 UTC` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
+> **Last Overwritten**: `2026-12-08 16:02 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
 
 ## 1. 当前焦点与待办 (Active Focus)
-- **当前阶段**: Staging 看板全链路交互提速与长任务非阻塞异步化（PR #17 / #18 / #19）待 Staging 实测验收
-- **下一步**: 在 Staging 看板实测验证 PR #17-#19 交互体验（热点新建/保持/取消关注、单卡/批量归档、审计抽屉秒开、非阻塞定向刷新/深度钻取进度条）
-- **下一步**: 用户明确确认后再将 staging 合入 main 发布生产版本（禁止未经确认直推 main）
-
-### Staging 领先 Main 的核心待发布变更
-- PR #17: 热点区取消关注/保持关注/重新激活提速（乐观更新+局部重绘、Drive写锁保留ID与按路径精准失效+404自愈、/api/dashboard跳过760KB向量下载并并发读、取消关注月度归档异步化）
-- PR #18: 设为持续关注与新建热点提速（锁外只读聚类、精准路径失效、历史月度绑定异步化、弹窗主锚点预勾选与局部重绘）
-- PR #19: 看板全链路交互提速与长任务非阻塞异步化（单卡/批量手动归档热层快删+后台落盘、审计抽屉两段式秒开+并发读、新增维度局部刷新、多月归档/聚类并发读、左下角非阻塞 Async Job Progress Dock 承接定向刷新/二次聚类/信源深度钻取）
+- **当前阶段**: PR #21 已将 staging（PR #17–#20：看板全链路交互提速、非阻塞异步任务进度条与环境/快照体系）正式合入 main 发布；当前 main 与 staging 已同步，待开展下一阶段需求
+- **下一步**: 确认生产环境 Cloud Run 最新部署（PR #21 / adfb6ab）运行正常
+- **下一步**: 保持开发分支在 feat/cloud-run-job，等待下一阶段功能开发或优化任务
 
 ## 2. 分支与发布拓扑 (Live Git & Runtime State)
-- **本地当前分支**: `feat/cloud-run-job`（工作区: `5 uncommitted file(s)`）
-- **`feat/cloud-run-job`**: `64203e6 perf(ux): fast manual archive, two-stage instant audit drawer, local dimension save & non-blocking async jobs (P0+P1+P2)`
-- **`origin/staging`**: `55688e3 Merge pull request #19 from Chaoding1215/feat/cloud-run-job`
-- **`origin/main`**: `73a0bde Merge pull request #16 from Chaoding1215/staging`
+- **本地当前分支**: `feat/cloud-run-job`（工作区: `2 uncommitted file(s)`）
+- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）
+- **`feat/cloud-run-job`**: `b5a7a35 chore(env,context): add repo-scoped idempotent env-setup & overwrite-only context snapshot system`
+- **`origin/staging`**: `ac9865b Merge pull request #20 from Chaoding1215/feat/cloud-run-job`
+- **`origin/main`**: `adfb6ab Merge pull request #21 from Chaoding1215/staging`
 - **测试与语法**: Backend `32 collected (tests/test_backend_core.py)` | Frontend JS `OK (node --check, 1 script block)`
-- **Production Cloud Run**: `orange-intel-hub-00006-rjt (PR #16)` | Models: `fast=gemini-4-hydrogen / deep=gemini-4-neon`
+- **Production Cloud Run**: `PR #21 merged to main (adfb6ab, 2026-12-08 15:30 UTC; prev: orange-intel-hub-00006-rjt)` | Models: `fast=gemini-4-hydrogen / deep=gemini-4-neon`
 - **Search Stack**: `tavily+brave+serpapi (serpapi_enabled=true, monthly_budget=240)`
 - **Production Drive Health**: 50 active cards, 102 unique active URLs, (50, 3072) aligned embeddings, 0 lingering locks (last synced 2026-12-08)
 
-### `origin/staging` 领先 `origin/main` 的提交
-- `55688e3 Merge pull request #19 from Chaoding1215/feat/cloud-run-job`
-- `64203e6 perf(ux): fast manual archive, two-stage instant audit drawer, local dimension save & non-blocking async jobs (P0+P1+P2)`
-- `4aa3211 Merge pull request #18 from Chaoding1215/feat/cloud-run-job`
-- `200e9c2 perf(watchlist-create): lock-free auto_cluster, surgical cache invalidation, async monthly linking & local frontend redraw`
-- `dd02df1 Merge pull request #17 from Chaoding1215/feat/cloud-run-job`
-- `262ae1f perf(watchlist): optimistic UI, surgical Drive cache invalidation, async monthly unlink & parallel dashboard reads`
-
 ## 3. 最近 PR 记录 (Recent PRs)
+- #21 [`MERGED` → `main`] release: promote verified staging to main (UX latency P0-P2, async jobs & env/context snapshot)
+- #20 [`MERGED` → `staging`] chore(env,context): 仓库级幂等环境重建脚本与覆写式上下文快照
 - #19 [`MERGED` → `staging`] perf(ux): 看板全链路交互提速与长任务非阻塞异步化 (P0+P1+P2)
 - #18 [`MERGED` → `staging`] perf: 设为持续关注与新建热点卡片响应提速
 - #17 [`MERGED` → `staging`] perf: 热点区取消关注及轻交互响应提速 (P0+P1)
 - #16 [`MERGED` → `main`] release: promote verified staging build to main (search quality, dedup, drilldown, SerpApi, pagination & tiered archive)
 - #15 [`MERGED` → `staging`] chore(prod): auto-bind SERPAPI_API_KEY in cloudbuild.yaml & sync .env.example
 - #14 [`MERGED` → `staging`] feat(archive): tiered 7d/30d auto-archive retention (Option B)
-- #13 [`MERGED` → `staging`] feat(ui,api): active feed pagination (6/page), daily-refreshed first screen & updated-first filter pinning
-- #12 [`MERGED` → `staging`] perf(refresh): scope manual refresh deep re-synthesis to touched events (max 2)
 
 ## 4. 环境隔离与不可违背红线 (Hard Guardrails)
 - **分支工作流（强制）**：开发保持在 `feat/cloud-run-job`；改动通过 PR 合入 `staging` 验证；**未经用户明确确认严禁合入/直推 `main`**；不得删除 `feat/cloud-run-job` 或 `staging`。
@@ -54,6 +42,6 @@
 bash scripts/setup_dev_env.sh
 # 2) 运行全量后端单测
 python3 -m pytest -q tests/test_backend_core.py
-# 3) 阶段收尾时原子覆写本上下文快照
+# 3) 阶段收尾/PR合并后原子覆写本上下文快照（自动 fetch main/staging/feat）
 python3 scripts/update_context_snapshot.py
 ```
