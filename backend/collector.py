@@ -2243,7 +2243,7 @@ class IntelCollector:
             if auto_arc.get("archived_watchlists_count", 0) > 0:
                 save_watchlist(self.settings, latest_wl)
             if auto_arc.get("archived_events_count", 0) > 0 or auto_arc.get("archived_watchlists_count", 0) > 0:
-                active_payload, _ = self.archive.load_active_feed()
+                active_payload, _ = self.archive.load_active_feed(include_embeddings=False)
 
             elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
             now_iso = utc_now_iso()
@@ -2509,7 +2509,7 @@ class IntelCollector:
         if event_ids and not cleaned_custom_kws and not focus_only_mode:
             ev_list = active_events
             if ev_list is None:
-                feed, _ = self.archive.load_active_feed()
+                feed, _ = self.archive.load_active_feed(include_embeddings=False)
                 ev_list = feed.get("events") or []
             ev_by_id = {e.get("event_id"): e for e in ev_list if e.get("event_id")}
             for eid in event_ids[:4]:
@@ -3391,7 +3391,7 @@ class IntelCollector:
                             if hist_ev:
                                 item["event_title"] = hist_ev.get("title") or item["event_title"]
             else:
-                active_payload, _ = self.archive.load_active_feed()
+                active_payload, _ = self.archive.load_active_feed(include_embeddings=False)
 
             elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
             serpapi_usage = (

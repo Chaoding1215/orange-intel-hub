@@ -7,6 +7,7 @@ import json
 import logging
 import sys
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -152,8 +153,14 @@ class RetrievalClusterEngine:
                 f"LIMIT {int(limit)};"
             )
             all_records: list[dict[str, Any]] = []
-            for ym in self.archive.list_archive_months():
-                all_records.extend(self.archive.read_month_events(ym))
+            archive_months = self.archive.list_archive_months()
+            if len(archive_months) > 1:
+                with ThreadPoolExecutor(max_workers=min(4, len(archive_months))) as pool:
+                    for recs in pool.map(self.archive.read_month_events, archive_months):
+                        all_records.extend(recs)
+            else:
+                for ym in archive_months:
+                    all_records.extend(self.archive.read_month_events(ym))
             if not all_records:
                 return {"total": 0, "executed_sql": display_sql, "semantic_reranked": False, "events": []}
 
@@ -187,8 +194,13 @@ class RetrievalClusterEngine:
                 q_vec = self.llm.embed_text(semantic_query.strip())
                 months_needed = sorted({ev.get("archive_month", "") for ev in events if ev.get("archive_month")})
                 emb_lookup: dict[str, np.ndarray] = {}
-                for ym in months_needed:
-                    emb_lookup.update(self.archive.read_month_embeddings(ym))
+                if len(months_needed) > 1 and self.archive.storage.backend_name == "gdrive":
+                    with ThreadPoolExecutor(max_workers=min(4, len(months_needed))) as pool:
+                        for m_embs in pool.map(self.archive.read_month_embeddings, months_needed):
+                            emb_lookup.update(m_embs)
+                else:
+                    for ym in months_needed:
+                        emb_lookup.update(self.archive.read_month_embeddings(ym))
 
                 aligned_events: list[dict[str, Any]] = []
                 aligned_vecs: list[np.ndarray] = []
@@ -467,14 +479,30 @@ class RetrievalClusterEngine:
         events_by_id: dict[str, dict[str, Any]] = {}
         embs_by_id: dict[str, np.ndarray] = {}
 
-        for ym in available_months:
-            m_events = self.archive.read_month_events(ym)
-            m_embs = self.archive.read_month_embeddings(ym)
-            for ev in m_events:
-                eid = ev["event_id"]
-                if eid in m_embs and eid not in events_by_id:
-                    events_by_id[eid] = ev
-                    embs_by_id[eid] = m_embs[eid]
+        if len(available_months) > 0 and self.archive.storage.backend_name == "gdrive":
+            def _load_month_pair(ym_str: str) -> tuple[list[dict[str, Any]], dict[str, np.ndarray]]:
+                with ThreadPoolExecutor(max_workers=2) as sub_pool:
+                    f_ev = sub_pool.submit(self.archive.read_month_events, ym_str)
+                    f_em = sub_pool.submit(self.archive.read_month_embeddings, ym_str)
+                    return f_ev.result(), f_em.result()
+
+            with ThreadPoolExecutor(max_workers=min(4, len(available_months))) as pool:
+                month_results = list(pool.map(_load_month_pair, available_months))
+            for m_events, m_embs in month_results:
+                for ev in m_events:
+                    eid = ev["event_id"]
+                    if eid in m_embs and eid not in events_by_id:
+                        events_by_id[eid] = ev
+                        embs_by_id[eid] = m_embs[eid]
+        else:
+            for ym in available_months:
+                m_events = self.archive.read_month_events(ym)
+                m_embs = self.archive.read_month_embeddings(ym)
+                for ev in m_events:
+                    eid = ev["event_id"]
+                    if eid in m_embs and eid not in events_by_id:
+                        events_by_id[eid] = ev
+                        embs_by_id[eid] = m_embs[eid]
 
         # Keep consistent vector dimension (dominant dim)
         dim_counter = Counter(v.shape[0] for v in embs_by_id.values() if v.size > 0)
@@ -559,8 +587,6 @@ class RetrievalClusterEngine:
                     "original_url": ev.get("original_url", ""),
                 }
             )
-
-        from concurrent.futures import ThreadPoolExecutor
 
         clusters_out: list[dict[str, Any]] = []
         sorted_cluster_ids = sorted(grouped.keys(), key=lambda c: (c == -1, -len(grouped[c]), c))

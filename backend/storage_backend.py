@@ -107,7 +107,7 @@ class StorageBackend(ABC):
     def describe(self) -> dict[str, Any]:
         return {"backend": self.backend_name}
 
-    def invalidate_cache(self, *, clear_ids: bool = False) -> None:
+    def invalidate_cache(self, *, clear_ids: bool = False, paths: list[str] | None = None) -> None:
         """Clear any in-memory caches before a read-modify-write cycle (no-op for uncached backends)."""
         return None
 
@@ -118,9 +118,11 @@ class StorageBackend(ABC):
         owner: str = "app",
         ttl_seconds: int = 180,
         wait_timeout_seconds: float = 30.0,
+        invalidate_paths: list[str] | None = None,
+        clear_ids: bool = False,
     ) -> Iterator[dict[str, Any]]:
         """Process-local write lock + pre-write cache invalidation (overridden by GDrive for cross-client lock)."""
-        self.invalidate_cache(clear_ids=True)
+        self.invalidate_cache(clear_ids=clear_ids, paths=invalidate_paths)
         yield {"lock_id": "local", "owner": owner, "distributed": False}
 
     # --- High-level typed helpers (with pre-write integrity verification in RAM) ---
@@ -864,8 +866,20 @@ class GDriveStorageBackend(StorageBackend):
             self._list_folder_by_id(parent_dir, parent_id)
             return self._file_ids.get(norm)
 
-    def invalidate_cache(self, *, clear_ids: bool = False) -> None:
+    def invalidate_cache(self, *, clear_ids: bool = False, paths: list[str] | None = None) -> None:
         with self._lock:
+            if paths:
+                for p in paths:
+                    norm = normalize_rel_data_path(p)
+                    if not norm:
+                        continue
+                    self._content_cache.pop(norm, None)
+                    if clear_ids:
+                        self._file_ids.pop(norm, None)
+                        parent_dir = "/".join(norm.split("/")[:-1])
+                        self._dir_cache.pop(parent_dir, None)
+                return
+
             self._dir_cache.clear()
             self._content_cache.clear()
             if clear_ids:
@@ -997,6 +1011,14 @@ class GDriveStorageBackend(StorageBackend):
         except Exception as exc:
             logger.debug("Ignoring non-fatal error releasing Drive lock %s: %s", file_id, exc)
 
+    @staticmethod
+    def _is_not_found_error(exc: Exception) -> bool:
+        status = getattr(getattr(exc, "resp", None), "status", None)
+        if status == 404:
+            return True
+        msg = str(exc).lower()
+        return "404" in msg or "not found" in msg or "notfound" in msg
+
     @contextmanager
     def write_lock(
         self,
@@ -1004,16 +1026,19 @@ class GDriveStorageBackend(StorageBackend):
         owner: str = "app",
         ttl_seconds: int = 180,
         wait_timeout_seconds: float = 30.0,
+        invalidate_paths: list[str] | None = None,
+        clear_ids: bool = False,
     ) -> Iterator[dict[str, Any]]:
-        """Acquire a cross-client distributed Google Drive write lock and purge all local caches before writes.
+        """Acquire a cross-client distributed Google Drive write lock and purge stale caches before writes.
 
         Protocol:
           1. Re-entrant per-thread: nested calls within the same thread reuse the active lock.
           2. Uncached scan of `feed/.orange_write_lock.json` on Drive; auto-reaps expired/crashed locks.
           3. Creates a unique lock file and runs deterministic winner arbitration `(acquired_epoch, file_id)`
              to handle Google Drive's duplicate-filename concurrency safely.
-          4. Immediately executes `invalidate_cache(clear_ids=True)` upon acquisition so all subsequent
-             read-modify-write operations start from fresh Google Drive state.
+          4. Immediately executes `invalidate_cache(clear_ids=clear_ids, paths=invalidate_paths)` upon acquisition
+             so read-modify-write operations start from fresh Drive state while preserving warm folder/file ID maps
+             (with automatic 404 self-healing if another client replaced a file ID).
         """
         depth = int(getattr(self._tls, "write_lock_depth", 0))
         if depth > 0:
@@ -1120,8 +1145,9 @@ class GDriveStorageBackend(StorageBackend):
                 )
             time.sleep(min(1.5, 0.25 + random.uniform(0.05, 0.35)))
 
-        # CRITICAL: Purge all stale RAM caches BEFORE any read-modify-write executes inside this lock!
-        self.invalidate_cache(clear_ids=True)
+        # CRITICAL: Purge stale content caches BEFORE any read-modify-write executes inside this lock.
+        # Keep folder/file ID maps warm by default (404 self-heal handles replaced IDs) to cut Drive list RTTs.
+        self.invalidate_cache(clear_ids=clear_ids, paths=invalidate_paths)
         with self._lock:
             self._write_lock_held_count += 1
         self._tls.write_lock_depth = 1
@@ -1154,30 +1180,45 @@ class GDriveStorageBackend(StorageBackend):
             cached = self._content_cache.get(norm)
             if cached and (now - cached[0]) <= eff_ttl:
                 return cached[1]
+            was_cached_id = norm in self._file_ids
 
         fid = self._resolve_file_id(norm)
         if not fid:
             return None
 
-        if self.active_transport == "sdk_v3":
-            def _download() -> bytes:
-                from googleapiclient.http import MediaIoBaseDownload
+        def _download_fid(target_fid: str) -> bytes:
+            if self.active_transport == "sdk_v3":
+                def _download() -> bytes:
+                    from googleapiclient.http import MediaIoBaseDownload
 
-                request = self._get_sdk_service().files().get_media(fileId=fid, supportsAllDrives=True)
-                buf = io.BytesIO()
-                downloader = MediaIoBaseDownload(buf, request)
-                done = False
-                while not done:
-                    _, done = downloader.next_chunk()
-                return buf.getvalue()
+                    request = self._get_sdk_service().files().get_media(fileId=target_fid, supportsAllDrives=True)
+                    buf = io.BytesIO()
+                    downloader = MediaIoBaseDownload(buf, request)
+                    done = False
+                    while not done:
+                        _, done = downloader.next_chunk()
+                    return buf.getvalue()
 
-            data = self._sdk_call_with_retry(_download, op_name=f"download({norm})")
-        else:
+                return self._sdk_call_with_retry(_download, op_name=f"download({norm})")
+
             # Download via ephemeral OS temp dir (destroyed immediately; ZERO files written in workspace!)
             with tempfile.TemporaryDirectory(prefix="orange_gd_rd_") as tmpdir:
                 out_file = Path(tmpdir) / "payload.bin"
-                self._run_gdrive(["readonly", "download", fid, "--out", str(out_file)], expect_json=False)
-                data = out_file.read_bytes()
+                self._run_gdrive(["readonly", "download", target_fid, "--out", str(out_file)], expect_json=False)
+                return out_file.read_bytes()
+
+        try:
+            data = _download_fid(fid)
+        except Exception as exc:
+            if was_cached_id and self._is_not_found_error(exc):
+                logger.info("Cached Drive file ID %s for '%s' returned 404; re-resolving once", fid, norm)
+                self.invalidate_cache(clear_ids=True, paths=[norm])
+                fid = self._resolve_file_id(norm)
+                if not fid:
+                    return None
+                data = _download_fid(fid)
+            else:
+                raise
 
         with self._lock:
             self._content_cache[norm] = (time.monotonic(), data)
@@ -1191,40 +1232,56 @@ class GDriveStorageBackend(StorageBackend):
         mt = mime_type or _guess_mime_type(norm)
 
         with self._lock:
+            was_cached_id = norm in self._file_ids
             parent_id = self._resolve_folder_id(parent_dir, create=True)
             existing_fid = self._resolve_file_id(norm)
 
             if self.active_transport == "sdk_v3":
-                def _upload() -> str:
-                    from googleapiclient.http import MediaIoBaseUpload
+                def _do_upload(target_fid: str | None, target_parent_id: str) -> str:
+                    def _upload() -> str:
+                        from googleapiclient.http import MediaIoBaseUpload
 
-                    media = MediaIoBaseUpload(
-                        io.BytesIO(data),
-                        mimetype=mt,
-                        resumable=len(data) > 5 * 1024 * 1024,
-                    )
-                    svc = self._get_sdk_service()
-                    if existing_fid:
-                        svc.files().update(
-                            fileId=existing_fid,
-                            media_body=media,
-                            fields="id",
-                            supportsAllDrives=True,
-                        ).execute()
-                        return existing_fid
-                    created = (
-                        svc.files()
-                        .create(
-                            body={"name": filename, "parents": [str(parent_id)]},
-                            media_body=media,
-                            fields="id",
-                            supportsAllDrives=True,
+                        media = MediaIoBaseUpload(
+                            io.BytesIO(data),
+                            mimetype=mt,
+                            resumable=len(data) > 5 * 1024 * 1024,
                         )
-                        .execute()
-                    )
-                    return str(created.get("id") or "")
+                        svc = self._get_sdk_service()
+                        if target_fid:
+                            svc.files().update(
+                                fileId=target_fid,
+                                media_body=media,
+                                fields="id",
+                                supportsAllDrives=True,
+                            ).execute()
+                            return target_fid
+                        created = (
+                            svc.files()
+                            .create(
+                                body={"name": filename, "parents": [str(target_parent_id)]},
+                                media_body=media,
+                                fields="id",
+                                supportsAllDrives=True,
+                            )
+                            .execute()
+                        )
+                        return str(created.get("id") or "")
 
-                fid = self._sdk_call_with_retry(_upload, op_name=f"upload({norm})")
+                    return self._sdk_call_with_retry(_upload, op_name=f"upload({norm})")
+
+                try:
+                    fid = _do_upload(existing_fid, str(parent_id))
+                except Exception as exc:
+                    if was_cached_id and existing_fid and self._is_not_found_error(exc):
+                        logger.info("Cached Drive file ID %s for '%s' returned 404 on write; re-resolving once", existing_fid, norm)
+                        self._file_ids.pop(norm, None)
+                        self._dir_cache.pop(parent_dir, None)
+                        parent_id = self._resolve_folder_id(parent_dir, create=True)
+                        existing_fid = self._resolve_file_id(norm)
+                        fid = _do_upload(existing_fid, str(parent_id))
+                    else:
+                        raise
+
                 if not fid:
                     raise RuntimeError(f"Drive API v3 uploaded '{norm}' but returned empty id")
             else:

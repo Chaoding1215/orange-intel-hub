@@ -2301,6 +2301,90 @@
     .toast.success { border-left-color: #10B981; }
     .toast.error { border-left-color: #EF4444; }
 
+    .async-job-dock {
+      position: fixed;
+      left: 20px;
+      bottom: 20px;
+      z-index: 88;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 380px;
+      width: calc(100vw - 40px);
+      pointer-events: none;
+    }
+    .async-job-card {
+      pointer-events: auto;
+      background: #0F172A;
+      color: #F8FAFC;
+      border: 1px solid rgba(255, 121, 0, 0.35);
+      border-left: 4px solid var(--orange);
+      border-radius: 10px;
+      padding: 11px 13px;
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.28);
+      font-size: 12px;
+    }
+    .async-job-card.completed { border-left-color: #10B981; border-color: rgba(16, 185, 129, 0.4); }
+    .async-job-card.failed { border-left-color: #EF4444; border-color: rgba(239, 68, 68, 0.45); }
+    .async-job-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-weight: 700;
+    }
+    .async-job-stage {
+      margin-top: 4px;
+      font-size: 11.5px;
+      color: #CBD5E1;
+      line-height: 1.4;
+    }
+    .async-job-bar {
+      margin-top: 8px;
+      height: 5px;
+      background: rgba(148, 163, 184, 0.22);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .async-job-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #FF7900, #F59E0B);
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+    .async-job-card.completed .async-job-bar-fill { background: #10B981; }
+    .async-job-card.failed .async-job-bar-fill { background: #EF4444; }
+    .async-job-actions {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: #94A3B8;
+    }
+    .async-job-btn {
+      background: rgba(255, 121, 0, 0.16);
+      color: #FFEDD5;
+      border: 1px solid rgba(255, 121, 0, 0.45);
+      border-radius: 6px;
+      padding: 3px 9px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .async-job-btn:hover { background: rgba(255, 121, 0, 0.28); }
+    .async-job-close {
+      background: transparent;
+      border: none;
+      color: #94A3B8;
+      cursor: pointer;
+      font-size: 14px;
+      line-height: 1;
+      padding: 2px 4px;
+    }
+    .async-job-close:hover { color: #FFFFFF; }
+
     @media (max-width: 1120px) {
       .command-subbar { grid-template-columns: repeat(2, 1fr); }
       .live-grid, .cluster-main-grid, .cluster-bottom-grid, .analytics-strip-body { grid-template-columns: 1fr; }
@@ -3216,6 +3300,7 @@
   </div>
 
   <div class="toast-stack" id="toast-stack"></div>
+  <div class="async-job-dock" id="async-job-dock" aria-live="polite"></div>
 
   <script>
     // =========================================================================
@@ -3909,8 +3994,8 @@
             </div>
           </div>
           <div class="wl-actions" onclick="event.stopPropagation()">
-            <button class="btn btn-xs btn-emerald" onclick="event.stopPropagation(); extendWatchlist(${jsArg(item.id)})" title="顺延观察期 +7 天，并保护关联情报免于 7 天自动归档">保持关注</button>
-            <button class="btn btn-xs btn-outline" onclick="event.stopPropagation(); unfollowWatchlist(${jsArg(item.id)}, ${jsArg(item.title)})" title="取消关注并将该热点卡片从热点区移除">取消关注</button>
+            <button class="btn btn-xs btn-emerald" onclick="event.stopPropagation(); extendWatchlist(${jsArg(item.id)}, this)" title="顺延观察期 +7 天，并保护关联情报免于 7 天自动归档">保持关注</button>
+            <button class="btn btn-xs btn-outline" onclick="event.stopPropagation(); unfollowWatchlist(${jsArg(item.id)}, ${jsArg(item.title)}, this)" title="取消关注并将该热点卡片从热点区移除">取消关注</button>
           </div>
         </div>
       `;
@@ -3932,35 +4017,183 @@
       document.getElementById("btn-scroll-front").style.display = this.scrollLeft > 80 ? "inline-flex" : "none";
     });
 
-    async function extendWatchlist(id) {
+    function applyLocalWatchlistState(rawWatchlist, opts = {}) {
+      if (!APP.dashboard || !Array.isArray(rawWatchlist)) return;
+      const {
+        unfollowedId = null,
+        recalledId = null,
+        linkedWatchlistId = null,
+        linkedEventIds = null,
+      } = opts;
+      const activeEvents = (APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+
+      if (unfollowedId) {
+        for (const ev of activeEvents) {
+          const oldIds = Array.isArray(ev.watchlist_ids) ? ev.watchlist_ids : [];
+          const newIds = oldIds.filter(w => w !== unfollowedId);
+          const oldPrimary = ev.watchlist_id || null;
+          const newPrimary = (oldPrimary && oldPrimary !== unfollowedId) ? oldPrimary : (newIds[0] || null);
+          if (newIds.length !== oldIds.length || newPrimary !== oldPrimary) {
+            ev.watchlist_ids = newIds;
+            ev.watchlist_id = newPrimary;
+          }
+        }
+      }
+
+      if (linkedWatchlistId && Array.isArray(linkedEventIds) && linkedEventIds.length) {
+        const linkSet = new Set(linkedEventIds);
+        for (const ev of activeEvents) {
+          if (!ev || !linkSet.has(ev.event_id)) continue;
+          const oldIds = Array.isArray(ev.watchlist_ids) ? ev.watchlist_ids : [];
+          if (!oldIds.includes(linkedWatchlistId)) {
+            ev.watchlist_ids = [...oldIds, linkedWatchlistId];
+          }
+          if (!ev.watchlist_id) {
+            ev.watchlist_id = linkedWatchlistId;
+          }
+        }
+      }
+
+      const activeById = new Map();
+      for (const ev of activeEvents) {
+        if (ev && ev.event_id) activeById.set(ev.event_id, ev);
+      }
+
+      const enriched = rawWatchlist.map(raw => {
+        const item = { ...raw };
+        const wid = item.id;
+        const mergedIds = Array.isArray(item.linked_event_ids) ? [...item.linked_event_ids] : [];
+        const mergedSet = new Set(mergedIds);
+        for (const ev of activeEvents) {
+          const eid = ev && ev.event_id;
+          if (eid && (ev.watchlist_id === wid || (Array.isArray(ev.watchlist_ids) && ev.watchlist_ids.includes(wid)))) {
+            if (!mergedSet.has(eid)) {
+              mergedSet.add(eid);
+              mergedIds.push(eid);
+            }
+          }
+        }
+        item.linked_event_ids = mergedIds;
+        const activeLinked = mergedIds.map(eid => activeById.get(eid)).filter(Boolean);
+        const linkedSrcNames = new Set();
+        for (const ev of activeLinked) {
+          const srcs = (Array.isArray(ev.sources) && ev.sources.length)
+            ? ev.sources
+            : [{ source_name: ev.source_name || "" }];
+          for (const src of srcs) {
+            const sn = String((src && src.source_name) || ev.source_name || "").trim();
+            if (sn) linkedSrcNames.add(sn);
+          }
+        }
+        item.active_linked_count = activeLinked.length;
+        item.linked_sources_count = linkedSrcNames.size;
+        return item;
+      });
+
+      APP.dashboard.watchlist = enriched;
+      APP.dashboard.watchlist_groups = {
+        front_screen: enriched.filter(w => w.status === "ACTIVE" || w.status === "WATCHING"),
+        expired_sink: enriched.filter(w => w.status === "EXPIRED_PENDING_ARCHIVE"),
+        archived: enriched.filter(w => w.status === "ARCHIVED"),
+      };
+
+      renderHeaderAndKpis();
+      renderWatchlistPanel(recalledId);
+      renderLiveFeed();
+      renderArchivedWatchlist();
+      syncStickySidebarTop();
+    }
+
+    async function extendWatchlist(id, btnEl = null) {
+      const pending = (APP.pendingWatchlistIds ||= new Set());
+      if (pending.has(id)) return;
+      pending.add(id);
+      const origText = btnEl ? btnEl.textContent : "";
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = "⏳ 处理中...";
+      }
       try {
         const res = await apiFetch(`/api/watchlist/${encodeURIComponent(id)}/extend`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ days: 7 }),
         });
-        showToast(`已保持关注「${res.item.title}」（观察期顺延至 ${res.item.observation_due_date}，关联情报已受自动归档保护）`, "success");
-        await loadDashboard();
+        if (Array.isArray(res.watchlist)) {
+          applyLocalWatchlistState(res.watchlist, { recalledId: id });
+        } else {
+          await loadDashboard();
+        }
         scrollWatchlistTo("front");
-        renderWatchlistPanel(id);
+        showToast(`已保持关注「${res.item.title}」（观察期顺延至 ${res.item.observation_due_date}，关联情报已受自动归档保护）`, "success");
       } catch (err) {
         showToast(`保持关注失败: ${err.message}`, "error");
+        if (btnEl && btnEl.isConnected) {
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
+        }
+      } finally {
+        pending.delete(id);
       }
     }
 
-    async function unfollowWatchlist(id, title) {
+    async function unfollowWatchlist(id, title, btnEl = null) {
+      const pending = (APP.pendingWatchlistIds ||= new Set());
+      if (pending.has(id)) return;
+      pending.add(id);
+      if (btnEl) btnEl.disabled = true;
+
+      // Snapshot current local state for instant optimistic removal + clean rollback on error
+      const prevWatchlist = APP.dashboard && Array.isArray(APP.dashboard.watchlist)
+        ? APP.dashboard.watchlist.map(w => ({ ...w, linked_event_ids: [...(w.linked_event_ids || [])] }))
+        : null;
+      const prevEvents = APP.dashboard && APP.dashboard.active_30d && Array.isArray(APP.dashboard.active_30d.events)
+        ? APP.dashboard.active_30d.events.map(ev => ({
+            ...ev,
+            watchlist_ids: Array.isArray(ev.watchlist_ids) ? [...ev.watchlist_ids] : ev.watchlist_ids,
+          }))
+        : null;
+      const prevSelectedWlId = APP.selectedWatchlistId;
+      const prevBannerDisplay = document.getElementById("active-wl-filter-banner").style.display;
+
+      if (APP.selectedWatchlistId === id) {
+        APP.selectedWatchlistId = null;
+        document.getElementById("active-wl-filter-banner").style.display = "none";
+      }
+
+      if (prevWatchlist) {
+        const nowIso = new Date().toISOString();
+        const optimisticList = prevWatchlist.map(w =>
+          w.id === id
+            ? { ...w, status: "ARCHIVED", archive_reason: "UNFOLLOWED", archived_at: nowIso }
+            : w
+        );
+        applyLocalWatchlistState(optimisticList, { unfollowedId: id });
+      }
+
       try {
-        await apiFetch(`/api/watchlist/${encodeURIComponent(id)}/unfollow`, {
+        const res = await apiFetch(`/api/watchlist/${encodeURIComponent(id)}/unfollow`, {
           method: "POST",
         });
-        if (APP.selectedWatchlistId === id) {
-          APP.selectedWatchlistId = null;
-          document.getElementById("active-wl-filter-banner").style.display = "none";
+        if (Array.isArray(res.watchlist)) {
+          applyLocalWatchlistState(res.watchlist, { unfollowedId: id });
         }
         showToast(`已取消关注热点「${title}」并移出热点区`, "success");
-        await loadDashboard();
       } catch (err) {
+        // Rollback optimistic UI state cleanly on backend failure
+        if (APP.dashboard) {
+          if (prevEvents && APP.dashboard.active_30d) {
+            APP.dashboard.active_30d.events = prevEvents;
+          }
+          APP.selectedWatchlistId = prevSelectedWlId;
+          document.getElementById("active-wl-filter-banner").style.display = prevBannerDisplay;
+          if (prevWatchlist) {
+            applyLocalWatchlistState(prevWatchlist);
+          }
+        }
         showToast(`取消关注失败: ${err.message}`, "error");
+      } finally {
+        pending.delete(id);
       }
     }
 
@@ -4012,28 +4245,90 @@
       openModal("modal-confirm-event-archive");
     }
 
+    function applyLocalEventArchiveState(archivedIds, updatedWatchlist = null, removedWlIds = []) {
+      if (!APP.dashboard || !APP.dashboard.active_30d) return;
+      const archSet = new Set((archivedIds || []).map(String));
+      const remWlSet = new Set((removedWlIds || []).map(String));
+      const prevEvents = Array.isArray(APP.dashboard.active_30d.events) ? APP.dashboard.active_30d.events : [];
+      const keptEvents = prevEvents.filter(ev => !archSet.has(String(ev.event_id || "")));
+      if (remWlSet.size > 0) {
+        for (const ev of keptEvents) {
+          const oldIds = Array.isArray(ev.watchlist_ids) ? ev.watchlist_ids : [];
+          const newIds = oldIds.filter(w => !remWlSet.has(String(w)));
+          const oldPrimary = ev.watchlist_id || null;
+          const newPrimary = (oldPrimary && !remWlSet.has(String(oldPrimary))) ? oldPrimary : (newIds[0] || null);
+          if (newIds.length !== oldIds.length || newPrimary !== oldPrimary) {
+            ev.watchlist_ids = newIds;
+            ev.watchlist_id = newPrimary;
+          }
+        }
+      }
+      APP.dashboard.active_30d.events = keptEvents;
+      APP.dashboard.active_30d.event_ids = keptEvents.map(e => e.event_id).filter(Boolean);
+      APP.dashboard.active_30d.total = keptEvents.length;
+      APP.dashboard.active_30d.active_count = keptEvents.filter(e => e.heat_status === "ACTIVE").length;
+      APP.dashboard.active_30d.cooling_count = keptEvents.filter(e => e.heat_status === "COOLING").length;
+
+      if (APP.selectedWatchlistId && remWlSet.has(String(APP.selectedWatchlistId))) {
+        APP.selectedWatchlistId = null;
+        document.getElementById("active-wl-filter-banner").style.display = "none";
+      }
+
+      if (Array.isArray(updatedWatchlist)) {
+        applyLocalWatchlistState(updatedWatchlist);
+      } else if (remWlSet.size > 0 && Array.isArray(APP.dashboard.watchlist)) {
+        const nowIso = new Date().toISOString();
+        const optimisticWls = APP.dashboard.watchlist.map(w =>
+          remWlSet.has(String(w.id))
+            ? { ...w, status: "ARCHIVED", archive_reason: "EVENT_MANUAL_ARCHIVE", archived_at: nowIso }
+            : w
+        );
+        applyLocalWatchlistState(optimisticWls);
+      } else {
+        renderHeaderAndKpis();
+        renderWatchlistPanel();
+        renderLiveFeed();
+        syncStickySidebarTop();
+      }
+      renderBuTabs();
+      renderAnalyticsStrip();
+    }
+
     async function executeManualArchiveEvent() {
       const eventId = APP.pendingArchiveEventId;
       if (!eventId) return;
       const btn = document.getElementById("btn-confirm-event-archive-exec");
       btn.disabled = true;
-      btn.textContent = "⏳ 正在归档并同步云端...";
+      btn.textContent = "⏳ 正在归档...";
+
+      // Snapshot for optimistic instant removal + rollback on failure
+      const linkedWls = findLinkedActiveWatchlistsForEvent(eventId);
+      const linkedWlIds = linkedWls.map(w => w.id);
+      const prevEvents = APP.dashboard && APP.dashboard.active_30d && Array.isArray(APP.dashboard.active_30d.events)
+        ? APP.dashboard.active_30d.events.map(e => ({ ...e, watchlist_ids: Array.isArray(e.watchlist_ids) ? [...e.watchlist_ids] : e.watchlist_ids }))
+        : null;
+      const prevWatchlist = APP.dashboard && Array.isArray(APP.dashboard.watchlist)
+        ? APP.dashboard.watchlist.map(w => ({ ...w, linked_event_ids: [...(w.linked_event_ids || [])] }))
+        : null;
+      const prevSelectedWl = APP.selectedWatchlistId;
+      const prevBannerDisplay = document.getElementById("active-wl-filter-banner").style.display;
+
+      closeModal("modal-confirm-event-archive");
+      APP.pendingArchiveEventId = null;
+      APP.liveSelectedIds.delete(eventId);
+      updateBatchArchiveButton();
+      applyLocalEventArchiveState([eventId], null, linkedWlIds);
+
       try {
         const res = await apiFetch(`/api/events/${encodeURIComponent(eventId)}/archive`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ confirmed: true, remove_linked_watchlists: true }),
         });
-        closeModal("modal-confirm-event-archive");
-        APP.pendingArchiveEventId = null;
-        APP.liveSelectedIds.delete(eventId);
-
-        const removedIds = new Set((res.removed_watchlists || []).map(w => w.id));
-        if (APP.selectedWatchlistId && removedIds.has(APP.selectedWatchlistId)) {
-          APP.selectedWatchlistId = null;
-          document.getElementById("active-wl-filter-banner").style.display = "none";
+        const removedIds = (res.removed_watchlists || []).map(w => w.id);
+        if (Array.isArray(res.watchlist)) {
+          applyLocalEventArchiveState([eventId], res.watchlist, removedIds);
         }
-
         const rmCnt = Number(res.removed_watchlists_count || 0);
         showToast(
           rmCnt > 0
@@ -4041,8 +4336,14 @@
             : "已手动归档该情报（移出活跃区，保留在历史归档库）",
           "success"
         );
-        await loadDashboard();
       } catch (err) {
+        if (APP.dashboard && prevEvents) {
+          APP.dashboard.active_30d.events = prevEvents;
+          APP.dashboard.active_30d.total = prevEvents.length;
+          APP.selectedWatchlistId = prevSelectedWl;
+          document.getElementById("active-wl-filter-banner").style.display = prevBannerDisplay;
+          applyLocalEventArchiveState([], prevWatchlist, []);
+        }
         showToast(`手动归档失败: ${err.message}`, "error");
       } finally {
         btn.disabled = false;
@@ -4075,17 +4376,29 @@
         btn.disabled = true;
         btn.textContent = `⏳ 正在批量归档 (${ids.length})...`;
       }
+
+      const prevEvents = APP.dashboard && APP.dashboard.active_30d && Array.isArray(APP.dashboard.active_30d.events)
+        ? APP.dashboard.active_30d.events.map(e => ({ ...e, watchlist_ids: Array.isArray(e.watchlist_ids) ? [...e.watchlist_ids] : e.watchlist_ids }))
+        : null;
+      const prevWatchlist = APP.dashboard && Array.isArray(APP.dashboard.watchlist)
+        ? APP.dashboard.watchlist.map(w => ({ ...w, linked_event_ids: [...(w.linked_event_ids || [])] }))
+        : null;
+      const prevSelectedWl = APP.selectedWatchlistId;
+      const prevBannerDisplay = document.getElementById("active-wl-filter-banner").style.display;
+      const affectedWlIds = [...new Set(ids.flatMap(eid => findLinkedActiveWatchlistsForEvent(eid).map(w => w.id)))];
+
+      APP.liveSelectedIds.clear();
+      applyLocalEventArchiveState(ids, null, affectedWlIds);
+
       try {
         const res = await apiFetch("/api/events/batch-archive", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ event_ids: ids }),
         });
-        APP.liveSelectedIds.clear();
-        const removedIds = new Set((res.removed_watchlists || []).map(w => w.id));
-        if (APP.selectedWatchlistId && removedIds.has(APP.selectedWatchlistId)) {
-          APP.selectedWatchlistId = null;
-          document.getElementById("active-wl-filter-banner").style.display = "none";
+        const removedIds = (res.removed_watchlists || []).map(w => w.id);
+        if (Array.isArray(res.watchlist)) {
+          applyLocalEventArchiveState(res.archived_event_ids || ids, res.watchlist, removedIds);
         }
         const rmCnt = Number(res.removed_watchlists_count || 0);
         showToast(
@@ -4094,8 +4407,14 @@
             : `批量手动归档完成：已归档 ${res.archived_count} 条活跃情报`,
           "success"
         );
-        await loadDashboard();
       } catch (err) {
+        if (APP.dashboard && prevEvents) {
+          APP.dashboard.active_30d.events = prevEvents;
+          APP.dashboard.active_30d.total = prevEvents.length;
+          APP.selectedWatchlistId = prevSelectedWl;
+          document.getElementById("active-wl-filter-banner").style.display = prevBannerDisplay;
+          applyLocalEventArchiveState([], prevWatchlist, []);
+        }
         showToast(`批量手动归档失败: ${err.message}`, "error");
       } finally {
         if (btn) btn.dataset.busy = "0";
@@ -4103,13 +4422,31 @@
       }
     }
 
-    async function reactivateWatchlist(id) {
+    async function reactivateWatchlist(id, btnEl = null) {
+      const pending = (APP.pendingWatchlistIds ||= new Set());
+      if (pending.has(id)) return;
+      pending.add(id);
+      const origText = btnEl ? btnEl.textContent : "";
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = "⏳ 激活中...";
+      }
       try {
         const res = await apiFetch(`/api/watchlist/${encodeURIComponent(id)}/reactivate`, { method: "POST" });
+        if (Array.isArray(res.watchlist)) {
+          applyLocalWatchlistState(res.watchlist, { recalledId: id });
+        } else {
+          await loadDashboard();
+        }
         showToast(`已重新激活热点「${res.item.title}」并恢复至首屏监控`, "success");
-        await loadDashboard();
       } catch (err) {
         showToast(`重新激活失败: ${err.message}`, "error");
+        if (btnEl && btnEl.isConnected) {
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
+        }
+      } finally {
+        pending.delete(id);
       }
     }
 
@@ -4117,13 +4454,15 @@
       APP.wlPreviewData = null;
       APP.wlPreviewSelectedIds = new Set();
       const linkedId = prefill && prefill.event_id ? prefill.event_id : "";
+      if (linkedId) {
+        APP.wlPreviewSelectedIds.add(linkedId);
+      }
       document.getElementById("wl-linked-event-id").value = linkedId;
       document.getElementById("wl-input-title").value = prefill && prefill.title ? prefill.title : "";
       document.getElementById("wl-input-bu").value = prefill && prefill.primary_bu ? prefill.primary_bu : "GROUP";
       document.getElementById("wl-input-keywords").value = prefill && prefill.keywords ? prefill.keywords.join(", ") : "";
       document.getElementById("wl-cluster-summary").textContent = "🧬 轻量 1-to-N 聚类关联预览";
-      document.getElementById("wl-cluster-selected-count").textContent = "已勾选 0 条";
-      document.getElementById("wl-modal-foot-hint").textContent = "";
+      updateWlPreviewCounts();
       document.getElementById("wl-cluster-list").innerHTML = `<div style="font-size:12px;color:var(--text-muted);padding:10px;text-align:center">点击上方「🧬 轻量聚类扫描活跃情报」自动发现并关联所有相关活跃情报。</div>`;
       openModal("modal-watchlist");
 
@@ -4280,10 +4619,17 @@
         });
         closeModal("modal-watchlist");
         const linkedCnt = Number(res.linked_count ?? (res.item.linked_event_ids || []).length);
-        showToast(`已创建热点「${res.item.title}」并完成 1-to-N 关联（共 ${linkedCnt} 条活跃情报）`, "success");
-        await loadDashboard();
+        if (Array.isArray(res.watchlist)) {
+          applyLocalWatchlistState(res.watchlist, {
+            recalledId: res.item.id,
+            linkedWatchlistId: res.item.id,
+            linkedEventIds: res.item.linked_event_ids || linked_event_ids,
+          });
+        } else {
+          await loadDashboard();
+        }
         scrollWatchlistTo("front");
-        renderWatchlistPanel(res.item.id);
+        showToast(`已创建热点「${res.item.title}」并完成 1-to-N 关联（共 ${linkedCnt} 条活跃情报）`, "success");
       } catch (err) {
         showToast(`创建热点失败: ${err.message}`, "error");
       } finally {
@@ -5453,91 +5799,126 @@
       return out || `<div class="empty-state" style="padding:18px">暂无内容</div>`;
     }
 
+    function _buildAuditDrawerSourcesRows(ev, sourcesList) {
+      const roleLabelMap = { PRIMARY: "主信源", CORROBORATING: "同事件印证", CROSS_REFERENCE: "跨卡片交叉引用" };
+      return (sourcesList || []).map(s => {
+        const citedOthers = (s.referenced_events || []).filter(r => r.event_id !== ev.event_id);
+        const citedHtml = citedOthers.length
+          ? `<div style="margin-top:4px;font-size:11px;color:#6D28D9">
+               📚 高密度信源 · 另被 <strong>${citedOthers.length}</strong> 张卡片共同引用：
+               ${citedOthers.map(r => `<a href="javascript:void(0)" onclick="openAuditDrawer(${jsArg(r.event_id)})" style="display:inline-block;margin-right:6px;color:#6D28D9">[${esc(r.primary_bu)}] ${esc(r.title.slice(0, 26))}…</a>`).join("")}
+             </div>`
+          : "";
+        const fmtBadge = s.content_type === "pdf"
+          ? `<span class="badge" style="background:#FEF2F2;color:#B91C1C">📄 PDF${s.page_count ? ` ${s.page_count}页` : ""}</span>`
+          : `<span class="badge badge-dim">🌐 HTML</span>`;
+        return `
+          <tr>
+            <td>
+              <strong>${esc(s.source_name)}</strong>
+              <div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap">
+                ${fmtBadge}
+                <span class="badge badge-watching">${esc(roleLabelMap[s.role] || s.role || "主信源")}</span>
+              </div>
+              ${citedHtml}
+            </td>
+            <td><code>${esc(s.source_channel)}</code></td>
+            <td style="font-family:var(--font-mono);font-size:11px">${esc((s.published_at || "").slice(0, 10))}</td>
+            <td>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                ${s.original_url && s.original_url.startsWith("http")
+                  ? `<a href="${esc(s.original_url)}" target="_blank" rel="noopener noreferrer">打开原始链接 ↗</a>`
+                  : `<code>${esc(s.original_url || "private")}</code>`}
+                <button type="button" class="btn btn-xs btn-drilldown" onclick="closeAuditDrawer(); openDrilldownModal(${jsArg(ev.event_id)}, ${jsArg(s.source_id || "")})">🔬 钻取此信源</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function _renderAuditDrawerShell(ev, sourcesList, mdPath, loadingText) {
+      const origQuoteBlock = ev.evidence_quote ? `
+        <div style="margin-bottom:12px;padding:9px 12px;background:#F8FAFC;border:1px solid var(--border);border-radius:6px;font-size:12px">
+          <div style="font-weight:700;color:var(--text-secondary);margin-bottom:4px">原语种标题与引句（保留溯源原文）</div>
+          ${ev.title_original ? `<div style="margin-bottom:4px"><strong>原标题：</strong>${esc(ev.title_original)}</div>` : ""}
+          <div style="font-style:italic;color:#475569">“${esc(ev.evidence_quote)}”</div>
+        </div>
+      ` : "";
+      const sourcesRows = _buildAuditDrawerSourcesRows(ev, sourcesList);
+      return `
+        ${origQuoteBlock}
+        <div style="margin-bottom:14px">
+          <div class="filter-label">100% 溯源信源清单（共 ${(sourcesList || []).length} 条）</div>
+          <table class="archive-table">
+            <thead><tr><th>信源名称</th><th>渠道</th><th>时间</th><th>真实链接</th></tr></thead>
+            <tbody id="drawer-sources-tbody">${sourcesRows}</tbody>
+          </table>
+        </div>
+        <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">
+          <button class="btn btn-sm btn-primary" id="tab-drawer-rich" onclick="switchDrawerTab('rich')">📖 富文本阅读</button>
+          <button class="btn btn-sm btn-outline" id="tab-drawer-md" onclick="switchDrawerTab('md')">📝 YAML / MD 源码</button>
+          <button class="btn btn-sm btn-outline" id="tab-drawer-snap" onclick="switchDrawerTab('snap')">🌐 原文网页快照</button>
+        </div>
+        <div class="md-reader" id="drawer-rich-view">${loadingText ? `<div style="padding:18px;text-align:center;font-size:12px;color:var(--text-muted)"><span class="spinner"></span> ${esc(loadingText)}</div>` : ""}</div>
+        <pre class="code-pre" id="drawer-code-view" style="display:none"></pre>
+      `;
+    }
+
     async function openAuditDrawer(eventId) {
       markEventRead(eventId, true);
+      const reqSeq = (APP.drawerReqSeq = (APP.drawerReqSeq || 0) + 1);
       const drawer = document.getElementById("audit-drawer");
       const body = document.getElementById("drawer-body");
-      document.getElementById("drawer-title").textContent = "加载信源审计与归档快照...";
-      document.getElementById("drawer-sub").textContent = eventId;
-      const loadingTip = isGDriveBackend() ? "正在从 Google Drive 云端读取归档与快照..." : "正在读取归档文件与快照...";
-      body.innerHTML = `<div style="padding:24px;text-align:center"><span class="spinner"></span> ${loadingTip}</div>`;
+      const loadingTip = isGDriveBackend() ? "正在从 Google Drive 并行读取归档 Markdown 与原文快照..." : "正在读取归档文件与快照...";
+
+      const activeEvents = (APP.dashboard && APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+      const archEvents = Array.isArray(APP.archiveResults) ? APP.archiveResults : [];
+      const localEv = activeEvents.find(e => e.event_id === eventId) || archEvents.find(e => e.event_id === eventId) || null;
+
+      if (localEv) {
+        document.getElementById("drawer-title").textContent = localEv.title || eventId;
+        document.getElementById("drawer-sub").textContent =
+          `${isGDriveBackend() ? "☁️ Google Drive · " : ""}${localEv.primary_bu || ""} · ${localEv.published_date || ""} · ${localEv.markdown_path || ""}`;
+        const localSources = (localEv.sources && localEv.sources.length)
+          ? localEv.sources
+          : [{ source_name: localEv.source_name || "Source", source_channel: localEv.source_channel || "", published_at: localEv.published_at || "", original_url: localEv.original_url || "", role: "PRIMARY" }];
+        body.innerHTML = _renderAuditDrawerShell(localEv, localSources, localEv.markdown_path || "", loadingTip);
+        body.dataset.md = "";
+        body.dataset.snap = "";
+      } else {
+        document.getElementById("drawer-title").textContent = "加载信源审计与归档快照...";
+        document.getElementById("drawer-sub").textContent = eventId;
+        body.innerHTML = `<div style="padding:24px;text-align:center"><span class="spinner"></span> ${loadingTip}</div>`;
+      }
       drawer.classList.add("open");
 
       try {
         const doc = await apiFetch(`/api/events/${encodeURIComponent(eventId)}/markdown`);
-        const ev = doc.event || {};
+        if (APP.drawerReqSeq !== reqSeq) return; // Ignore stale response if user clicked another card
+        const ev = doc.event || localEv || {};
         document.getElementById("drawer-title").textContent = ev.title || eventId;
         document.getElementById("drawer-sub").textContent =
           `${isGDriveBackend() ? "☁️ Google Drive · " : ""}${ev.primary_bu || ""} · ${ev.published_date || ""} · ${doc.markdown_path || ""}`;
         APP.drawerCurrentCode = doc.markdown || "";
 
         const sourcesList = doc.sources_enriched || ev.sources || [];
-        const roleLabelMap = { PRIMARY: "主信源", CORROBORATING: "同事件印证", CROSS_REFERENCE: "跨卡片交叉引用" };
-        const sourcesRows = sourcesList.map(s => {
-          const citedOthers = (s.referenced_events || []).filter(r => r.event_id !== ev.event_id);
-          const citedHtml = citedOthers.length
-            ? `<div style="margin-top:4px;font-size:11px;color:#6D28D9">
-                 📚 高密度信源 · 另被 <strong>${citedOthers.length}</strong> 张卡片共同引用：
-                 ${citedOthers.map(r => `<a href="javascript:void(0)" onclick="openAuditDrawer(${jsArg(r.event_id)})" style="display:inline-block;margin-right:6px;color:#6D28D9">[${esc(r.primary_bu)}] ${esc(r.title.slice(0, 26))}…</a>`).join("")}
-               </div>`
-            : "";
-          const fmtBadge = s.content_type === "pdf"
-            ? `<span class="badge" style="background:#FEF2F2;color:#B91C1C">📄 PDF${s.page_count ? ` ${s.page_count}页` : ""}</span>`
-            : `<span class="badge badge-dim">🌐 HTML</span>`;
-          return `
-            <tr>
-              <td>
-                <strong>${esc(s.source_name)}</strong>
-                <div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap">
-                  ${fmtBadge}
-                  <span class="badge badge-watching">${esc(roleLabelMap[s.role] || s.role || "主信源")}</span>
-                </div>
-                ${citedHtml}
-              </td>
-              <td><code>${esc(s.source_channel)}</code></td>
-              <td style="font-family:var(--font-mono);font-size:11px">${esc((s.published_at || "").slice(0, 10))}</td>
-              <td>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                  ${s.original_url && s.original_url.startsWith("http")
-                    ? `<a href="${esc(s.original_url)}" target="_blank" rel="noopener noreferrer">打开原始链接 ↗</a>`
-                    : `<code>${esc(s.original_url || "private")}</code>`}
-                  <button type="button" class="btn btn-xs btn-drilldown" onclick="closeAuditDrawer(); openDrilldownModal(${jsArg(ev.event_id)}, ${jsArg(s.source_id || "")})">🔬 钻取此信源</button>
-                </div>
-              </td>
-            </tr>
-          `;
-        }).join("");
-
-        const origQuoteBlock = ev.evidence_quote ? `
-          <div style="margin-bottom:12px;padding:9px 12px;background:#F8FAFC;border:1px solid var(--border);border-radius:6px;font-size:12px">
-            <div style="font-weight:700;color:var(--text-secondary);margin-bottom:4px">原语种标题与引句（保留溯源原文）</div>
-            ${ev.title_original ? `<div style="margin-bottom:4px"><strong>原标题：</strong>${esc(ev.title_original)}</div>` : ""}
-            <div style="font-style:italic;color:#475569">“${esc(ev.evidence_quote)}”</div>
-          </div>
-        ` : "";
-
-        body.innerHTML = `
-          ${origQuoteBlock}
-          <div style="margin-bottom:14px">
-            <div class="filter-label">100% 溯源信源清单（共 ${(ev.sources || []).length} 条）</div>
-            <table class="archive-table">
-              <thead><tr><th>信源名称</th><th>渠道</th><th>时间</th><th>真实链接</th></tr></thead>
-              <tbody>${sourcesRows}</tbody>
-            </table>
-          </div>
-          <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">
-            <button class="btn btn-sm btn-primary" id="tab-drawer-rich" onclick="switchDrawerTab('rich')">📖 富文本阅读</button>
-            <button class="btn btn-sm btn-outline" id="tab-drawer-md" onclick="switchDrawerTab('md')">📝 YAML / MD 源码</button>
-            <button class="btn btn-sm btn-outline" id="tab-drawer-snap" onclick="switchDrawerTab('snap')">🌐 原文网页快照</button>
-          </div>
-          <div class="md-reader" id="drawer-rich-view"></div>
-          <pre class="code-pre" id="drawer-code-view" style="display:none"></pre>
-        `;
+        if (localEv && document.getElementById("drawer-sources-tbody")) {
+          document.getElementById("drawer-sources-tbody").innerHTML = _buildAuditDrawerSourcesRows(ev, sourcesList);
+        } else {
+          body.innerHTML = _renderAuditDrawerShell(ev, sourcesList, doc.markdown_path || "", "");
+        }
         body.dataset.md = doc.markdown || "";
         body.dataset.snap = doc.snapshot || "（该事件暂无独立网页快照文件）";
-        switchDrawerTab("rich");
+        switchDrawerTab(APP.drawerActiveTab || "rich");
       } catch (err) {
-        body.innerHTML = `<div class="empty-state">加载失败: ${esc(err.message)}</div>`;
+        if (APP.drawerReqSeq !== reqSeq) return;
+        const richEl = document.getElementById("drawer-rich-view");
+        if (localEv && richEl) {
+          richEl.innerHTML = `<div class="empty-state">归档原文加载失败: ${esc(err.message)}</div>`;
+        } else {
+          body.innerHTML = `<div class="empty-state">加载失败: ${esc(err.message)}</div>`;
+        }
       }
     }
 
@@ -5958,6 +6339,203 @@
       });
     }
 
+    // =========================================================================
+    // Non-Blocking Async Job Progress Dock (Refresh / Clustering / Drilldown)
+    // =========================================================================
+    APP.asyncJobs = APP.asyncJobs || {};
+    APP.asyncJobHandlers = APP.asyncJobHandlers || {};
+    APP.asyncJobPollTimer = null;
+
+    function _estimateDisplayProgress(job) {
+      if (job.status === "completed") return 100;
+      if (job.status === "failed") return Math.max(15, Number(job.progress || 20));
+      const base = Number(job.progress || 10);
+      const elapsed = Number(job.elapsed_seconds || 0);
+      const est = Math.max(10, Number(job.estimated_seconds || 35));
+      const smooth = Math.min(92, Math.round(12 + (elapsed / est) * 80));
+      return Math.max(base, smooth);
+    }
+
+    function renderAsyncJobDock() {
+      const dock = document.getElementById("async-job-dock");
+      if (!dock) return;
+      const jobs = Object.values(APP.asyncJobs || {})
+        .filter(j => !j._dismissed)
+        .sort((a, b) => (b._seq || 0) - (a._seq || 0))
+        .slice(0, 3);
+
+      if (!jobs.length) {
+        dock.innerHTML = "";
+        return;
+      }
+
+      dock.innerHTML = jobs.map(j => {
+        const pct = _estimateDisplayProgress(j);
+        const icon = j.status === "completed" ? "✅" : (j.status === "failed" ? "⚠️" : `<span class="spinner" style="width:12px;height:12px;border-width:2px;margin-right:4px"></span>`);
+        const elapsedText = `${Math.round(Number(j.elapsed_seconds || 0))}s`;
+        const actionBtn = (j.status === "completed" && j._actionLabel)
+          ? `<button type="button" class="async-job-btn" onclick="triggerAsyncJobAction(${jsArg(j.job_id)})">${esc(j._actionLabel)}</button>`
+          : "";
+        return `
+          <div class="async-job-card ${esc(j.status)}">
+            <div class="async-job-head">
+              <div style="display:flex;align-items:center;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                ${icon}<span>${esc(j.label || j.kind)}</span>
+              </div>
+              <button type="button" class="async-job-close" title="关闭提示" onclick="dismissAsyncJob(${jsArg(j.job_id)})">×</button>
+            </div>
+            <div class="async-job-stage">${esc(j.status === "failed" ? (j.error || j.stage || "执行失败") : (j.stage || "处理中..."))}</div>
+            <div class="async-job-bar"><div class="async-job-bar-fill" style="width:${pct}%"></div></div>
+            <div class="async-job-actions">
+              <span>${j.status === "running" ? `后台运行中（可继续浏览看板）· 已耗时 ${elapsedText}` : `耗时 ${elapsedText}`}</span>
+              ${actionBtn}
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function dismissAsyncJob(jobId) {
+      if (APP.asyncJobs && APP.asyncJobs[jobId]) {
+        APP.asyncJobs[jobId]._dismissed = true;
+      }
+      renderAsyncJobDock();
+    }
+
+    function triggerAsyncJobAction(jobId) {
+      const h = APP.asyncJobHandlers && APP.asyncJobHandlers[jobId];
+      const job = APP.asyncJobs && APP.asyncJobs[jobId];
+      if (h && typeof h.onAction === "function" && job) {
+        h.onAction(job);
+      }
+      dismissAsyncJob(jobId);
+    }
+
+    function _ensureAsyncJobPoller() {
+      if (APP.asyncJobPollTimer) return;
+      APP.asyncJobPollTimer = setInterval(pollActiveAsyncJobs, 1800);
+    }
+
+    async function pollActiveAsyncJobs() {
+      const running = Object.values(APP.asyncJobs || {}).filter(j => j.status === "running");
+      if (!running.length) {
+        if (APP.asyncJobPollTimer) {
+          clearInterval(APP.asyncJobPollTimer);
+          APP.asyncJobPollTimer = null;
+        }
+        return;
+      }
+
+      await Promise.all(running.map(async (localJob) => {
+        try {
+          const fresh = await apiFetch(`/api/jobs/${encodeURIComponent(localJob.job_id)}`);
+          const prev = APP.asyncJobs[localJob.job_id] || {};
+          const merged = { ...prev, ...fresh, _seq: prev._seq, _dismissed: prev._dismissed, _actionLabel: prev._actionLabel };
+          APP.asyncJobs[localJob.job_id] = merged;
+
+          if (fresh.status === "completed" || fresh.status === "failed") {
+            const h = APP.asyncJobHandlers && APP.asyncJobHandlers[localJob.job_id];
+            if (fresh.status === "completed") {
+              if (h && typeof h.onComplete === "function") {
+                await h.onComplete(merged);
+              }
+              setTimeout(() => {
+                if (APP.asyncJobs[localJob.job_id] && !APP.asyncJobs[localJob.job_id]._actionLabel) {
+                  dismissAsyncJob(localJob.job_id);
+                }
+              }, 8000);
+            } else {
+              if (h && typeof h.onError === "function") {
+                h.onError(merged);
+              }
+            }
+          }
+        } catch (err) {
+          // Transient poll error; keep polling unless 404 (container recycled)
+          if (String(err.message || "").includes("404") || String(err.message || "").includes("not found")) {
+            const prev = APP.asyncJobs[localJob.job_id];
+            if (prev) {
+              prev.status = "failed";
+              prev.error = "后台任务状态已过期，请刷新页面确认最新数据";
+              const h = APP.asyncJobHandlers && APP.asyncJobHandlers[localJob.job_id];
+              if (h && typeof h.onError === "function") h.onError(prev);
+            }
+          }
+        }
+      }));
+      renderAsyncJobDock();
+    }
+
+    function registerAsyncJob(job, handlers = {}) {
+      APP._asyncJobSeq = (APP._asyncJobSeq || 0) + 1;
+      APP.asyncJobs[job.job_id] = {
+        ...job,
+        _seq: APP._asyncJobSeq,
+        _dismissed: false,
+        _actionLabel: handlers.actionLabel || "",
+      };
+      APP.asyncJobHandlers[job.job_id] = handlers;
+      renderAsyncJobDock();
+      _ensureAsyncJobPoller();
+    }
+
+    async function restoreRunningAsyncJobs() {
+      try {
+        const res = await apiFetch("/api/jobs?limit=6");
+        for (const j of (res.items || [])) {
+          if (j.status !== "running" || APP.asyncJobs[j.job_id]) continue;
+          if (j.kind === "refresh") {
+            APP.refreshInProgress = true;
+            registerAsyncJob(j, {
+              actionLabel: "📋 查看明细",
+              onComplete: async (done) => {
+                APP.refreshInProgress = false;
+                updateRefreshButtonLabel();
+                const r = done.result || {};
+                APP.lastRefreshResult = { ...r, run_at: (r.state && r.state.last_run_at) || new Date().toISOString() };
+                showToast(`定向刷新完成：新增 ${r.new_events_count || 0} 条，合并 ${r.merged_events_count || 0} 条`, "success");
+                await loadDashboard();
+              },
+              onError: (fail) => {
+                APP.refreshInProgress = false;
+                updateRefreshButtonLabel();
+                showToast(`刷新失败: ${fail.error || "未知错误"}`, "error");
+              },
+              onAction: () => { if (APP.lastRefreshResult) openRefreshResultModal(APP.lastRefreshResult); },
+            });
+          } else if (j.kind === "cluster") {
+            registerAsyncJob(j, {
+              onComplete: (done) => {
+                if (done.result) {
+                  APP.dashboard.clusters_summary = done.result;
+                  APP.selectedClusterId = done.result.clusters && done.result.clusters[0] ? done.result.clusters[0].cluster_id : null;
+                  renderHeaderAndKpis();
+                  renderClusterView();
+                  showToast(`二次聚类完成：${done.result.total_events} 条事件聚为 ${done.result.cluster_count} 个专题簇`, "success");
+                }
+              },
+              onError: (fail) => showToast(`二次聚类失败: ${fail.error || "未知错误"}`, "error"),
+            });
+          } else if (j.kind === "drilldown") {
+            registerAsyncJob(j, {
+              actionLabel: "🔬 查看报告",
+              onComplete: (done) => {
+                if (done.result) {
+                  APP._lastCompletedDrilldown = done.result;
+                  showToast("信源深度钻取已完成，可在左下角点击「查看报告」", "success");
+                }
+              },
+              onAction: (done) => {
+                if (done.result) _applyCompletedDrilldownReport(done.result, true);
+              },
+            });
+          }
+        }
+      } catch {
+        // Ignore silent restore failures on boot
+      }
+    }
+
     async function executeScopedRefresh(scope, est, fastMode, confirmedOverLimit) {
       const btn = document.getElementById("btn-refresh");
       const prog = document.getElementById("refresh-progress");
@@ -5971,12 +6549,14 @@
 
       APP.refreshInProgress = true;
       btn.disabled = true;
-      btn.textContent = `⏳ 定向刷新中...`;
-      prog.classList.add("visible");
-      progText.textContent = `正在定向刷新「${label}${focusSuffix}」（${lbLbl} · ${fastMode ? "快速模式 · " : ""}预计约 ${formatDurationZh(estSec)}）...`;
+      btn.textContent = `⏳ 后台刷新中...`;
+      if (prog && progText) {
+        prog.classList.add("visible");
+        progText.textContent = `后台定向刷新「${label}${focusSuffix}」（${lbLbl} · ${fastMode ? "快速模式 · " : ""}预计约 ${formatDurationZh(estSec)}），期间可正常浏览看板...`;
+      }
 
       try {
-        const res = await apiFetch("/api/refresh", {
+        const job = await apiFetch("/api/refresh/async", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -5985,22 +6565,39 @@
             confirmed_over_limit: Boolean(confirmedOverLimit),
           }),
         });
-        APP.lastRefreshResult = {
-          ...res,
-          run_at: (res.state && res.state.last_run_at) || new Date().toISOString(),
-        };
-        showToast(
-          `定向刷新完成（${res.scope_label || label}）：新增 ${res.new_events_count} 条，合并 ${res.merged_events_count} 条`,
-          "success"
-        );
-        await loadDashboard();
-        openRefreshResultModal(APP.lastRefreshResult);
+        showToast(`已启动后台定向刷新「${label}」，期间可继续自由浏览看板`, "info");
+        registerAsyncJob(job, {
+          actionLabel: "📋 查看明细",
+          onComplete: async (done) => {
+            const res = done.result || {};
+            APP.refreshInProgress = false;
+            updateRefreshButtonLabel();
+            if (prog) prog.classList.remove("visible");
+            APP.lastRefreshResult = {
+              ...res,
+              run_at: (res.state && res.state.last_run_at) || new Date().toISOString(),
+            };
+            showToast(
+              `定向刷新完成（${res.scope_label || label}）：新增 ${res.new_events_count || 0} 条，合并 ${res.merged_events_count || 0} 条`,
+              "success"
+            );
+            await loadDashboard();
+          },
+          onError: (fail) => {
+            APP.refreshInProgress = false;
+            updateRefreshButtonLabel();
+            if (prog) prog.classList.remove("visible");
+            showToast(`刷新失败: ${fail.error || "未知错误"}`, "error");
+          },
+          onAction: () => {
+            if (APP.lastRefreshResult) openRefreshResultModal(APP.lastRefreshResult);
+          },
+        });
       } catch (err) {
-        showToast(`刷新失败: ${err.message}`, "error");
-      } finally {
         APP.refreshInProgress = false;
         updateRefreshButtonLabel();
-        prog.classList.remove("visible");
+        if (prog) prog.classList.remove("visible");
+        showToast(`启动刷新失败: ${err.message}`, "error");
       }
     }
 
@@ -6128,6 +6725,11 @@
       const keywords = document.getElementById("dim-input-keywords").value.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean);
       if (!label) return showToast("请填写维度名称", "error");
 
+      const btn = document.getElementById("btn-save-dim");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ 正在保存维度...";
+      }
       try {
         const res = await apiFetch("/api/dimensions", {
           method: "POST",
@@ -6135,10 +6737,21 @@
           body: JSON.stringify({ code, label, description, keywords }),
         });
         closeModal("modal-dimension");
+        if (APP.dashboard && Array.isArray(res.dimensions)) {
+          APP.dashboard.dimensions = res.dimensions;
+          renderDimensionFilters();
+          renderClusterView();
+        } else {
+          await loadDashboard();
+        }
         showToast(`已新增自定义维度「${res.dimension.label}」，左侧筛选栏与聚类热力矩阵已同步更新`, "success");
-        await loadDashboard();
       } catch (err) {
         showToast(`保存维度失败: ${err.message}`, "error");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "✅ 确认保存维度";
+        }
       }
     }
 
@@ -6526,7 +7139,7 @@
             <strong style="margin-left:6px">${esc(w.title)}</strong>
             <span style="font-size:11px;color:var(--text-muted);margin-left:8px">移出于 ${esc(formatTime(w.archived_at))}</span>
           </div>
-          <button class="btn btn-xs btn-emerald" onclick="reactivateWatchlist(${jsArg(w.id)})">♻️ 重新激活 (+7天)</button>
+          <button class="btn btn-xs btn-emerald" onclick="reactivateWatchlist(${jsArg(w.id)}, this)">♻️ 重新激活 (+7天)</button>
         </div>
       `).join("");
     }
@@ -6538,23 +7151,37 @@
       const btn = document.getElementById("btn-run-cluster");
       const months = Number(document.getElementById("cluster-months").value || 3);
       btn.disabled = true;
-      btn.textContent = "⏳ 正在执行 UMAP / HDBSCAN 聚类...";
+      btn.textContent = "⏳ 后台聚类运行中...";
       try {
-        const res = await apiFetch("/api/analytics/cluster", {
+        const job = await apiFetch("/api/analytics/cluster/async", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ months, use_llm_insights: true }),
         });
-        APP.dashboard.clusters_summary = res;
-        APP.selectedClusterId = res.clusters && res.clusters[0] ? res.clusters[0].cluster_id : null;
-        renderHeaderAndKpis();
-        renderClusterView();
-        showToast(`二次聚类完成：${res.total_events} 条事件聚为 ${res.cluster_count} 个专题簇 (${res.algorithm})`, "success");
+        showToast(`已启动近 ${months} 个月二次聚类后台任务，期间可自由切换视图`, "info");
+        registerAsyncJob(job, {
+          onComplete: (done) => {
+            const res = done.result;
+            btn.disabled = false;
+            btn.textContent = "🧬 重新运行二次聚类";
+            if (res) {
+              APP.dashboard.clusters_summary = res;
+              APP.selectedClusterId = res.clusters && res.clusters[0] ? res.clusters[0].cluster_id : null;
+              renderHeaderAndKpis();
+              renderClusterView();
+              showToast(`二次聚类完成：${res.total_events} 条事件聚为 ${res.cluster_count} 个专题簇 (${res.algorithm})`, "success");
+            }
+          },
+          onError: (fail) => {
+            btn.disabled = false;
+            btn.textContent = "🧬 重新运行二次聚类";
+            showToast(`二次聚类失败: ${fail.error || "未知错误"}`, "error");
+          },
+        });
       } catch (err) {
-        showToast(`二次聚类失败: ${err.message}`, "error");
-      } finally {
         btn.disabled = false;
         btn.textContent = "🧬 重新运行二次聚类";
+        showToast(`启动二次聚类失败: ${err.message}`, "error");
       }
     }
 
@@ -7139,22 +7766,57 @@
       }
     }
 
+    async function _applyCompletedDrilldownReport(report, openIfClosed = false) {
+      if (!report) return;
+      if (openIfClosed && report.event_id && APP.drilldownEventId !== report.event_id) {
+        await openDrilldownModal(report.event_id);
+      } else if (openIfClosed) {
+        openModal("modal-drilldown");
+      }
+      APP.drilldownReport = report;
+      APP.drilldownExtracted = {
+        topic_focus: report.topic_focus,
+        topic_keywords: report.topic_keywords || [],
+        source_core_consensus: report.source_core_consensus,
+        entities: report.extracted_entities || [],
+        analysis_mode: (report.stats || {}).analysis_mode || "heuristic",
+      };
+      APP.drilldownSelectedEntities = new Set((report.entity_reports || []).map(r => r.entity_name));
+      APP.drilldownActiveEntityIdx = 0;
+      APP.drilldownShowMd = false;
+
+      setDrilldownSteps(0, 4);
+      renderDrilldownEntitiesStage();
+      renderDrilldownReportStage();
+      if (report.event_id) {
+        await refreshDrilldownHistorySelect(report.event_id, report.drilldown_id);
+      }
+    }
+
     async function runSourceDrilldown(forceRefresh = false) {
       if (!APP.drilldownEventId) return;
+      const targetEventId = APP.drilldownEventId;
       const btnRun = document.getElementById("btn-dd-run");
       const btnForce = document.getElementById("btn-dd-force");
       const btnExt = document.getElementById("btn-dd-extract");
       const reportEl = document.getElementById("dd-stage-report");
 
+      const resetBtns = () => {
+        btnRun.disabled = false;
+        btnForce.disabled = false;
+        btnExt.disabled = false;
+        btnRun.textContent = "🔬 执行全流程定向钻取";
+      };
+
       btnRun.disabled = true;
       btnForce.disabled = true;
       btnExt.disabled = true;
-      btnRun.textContent = "⏳ 正在钻取一年演进...";
+      btnRun.textContent = "⏳ 后台钻取运行中...";
       setDrilldownSteps(2, 1);
       reportEl.innerHTML = `
         <div class="empty-state" style="padding:28px 18px">
-          <div style="margin-bottom:8px"><span class="spinner"></span> 正在执行四步定向钻取：识别实体 → 检索过去一年本地归档与实时联网发声 → 构建时间线与一致性/冲突归因...</div>
-          <div style="font-size:11.5px;color:var(--text-muted)">所有时间线节点、里程碑与归因论据均 100% 绑定真实可溯源链接</div>
+          <div style="margin-bottom:8px"><span class="spinner"></span> 正在后台执行四步定向钻取：识别实体 → 检索过去一年本地归档与实时联网发声 → 构建时间线与一致性/冲突归因...</div>
+          <div style="font-size:11.5px;color:var(--text-muted)">任务已在后台运行，您可关闭此弹窗继续浏览看板，完成后可在左下角一键打开报告。</div>
         </div>
       `;
 
@@ -7172,45 +7834,52 @@
           enable_web_trace: Boolean(document.getElementById("dd-enable-web").checked),
           force_refresh: Boolean(forceRefresh),
         };
-        const report = await apiFetch(`/api/events/${encodeURIComponent(APP.drilldownEventId)}/drilldown`, {
+        const job = await apiFetch(`/api/events/${encodeURIComponent(targetEventId)}/drilldown/async`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-
-        APP.drilldownReport = report;
-        APP.drilldownExtracted = {
-          topic_focus: report.topic_focus,
-          topic_keywords: report.topic_keywords || [],
-          source_core_consensus: report.source_core_consensus,
-          entities: report.extracted_entities || [],
-          analysis_mode: (report.stats || {}).analysis_mode || "heuristic",
-        };
-        APP.drilldownSelectedEntities = new Set((report.entity_reports || []).map(r => r.entity_name));
-        APP.drilldownActiveEntityIdx = 0;
-        APP.drilldownShowMd = false;
-
-        setDrilldownSteps(0, 4);
-        renderDrilldownEntitiesStage();
-        renderDrilldownReportStage();
-        await refreshDrilldownHistorySelect(APP.drilldownEventId, report.drilldown_id);
-        showToast(
-          report.from_cache
-            ? "已命中同参数历史钻取缓存（可点击「🔄 强制重跑」刷新）"
-            : `定向钻取完成并已归档至 ${report.markdown_path}`,
-          "success"
-        );
+        showToast("已启动后台信源深度钻取，期间可关闭弹窗自由浏览看板", "info");
+        registerAsyncJob(job, {
+          actionLabel: "🔬 查看报告",
+          onComplete: async (done) => {
+            clearTimeout(stepTimer);
+            clearTimeout(stepTimer2);
+            resetBtns();
+            const report = done.result;
+            if (!report) return;
+            const modalOpen = document.getElementById("modal-drilldown").classList.contains("open");
+            if (modalOpen && APP.drilldownEventId === targetEventId) {
+              await _applyCompletedDrilldownReport(report, false);
+            }
+            showToast(
+              report.from_cache
+                ? "已命中同参数历史钻取缓存（可点击「🔄 强制重跑」刷新）"
+                : `定向钻取完成并已归档至 ${report.markdown_path || "归档库"}`,
+              "success"
+            );
+          },
+          onError: (fail) => {
+            clearTimeout(stepTimer);
+            clearTimeout(stepTimer2);
+            resetBtns();
+            if (APP.drilldownEventId === targetEventId) {
+              setDrilldownSteps(0, 0);
+              reportEl.innerHTML = `<div class="empty-state">定向钻取失败：${esc(fail.error || "未知错误")}</div>`;
+            }
+            showToast(`定向钻取失败：${fail.error || "未知错误"}`, "error");
+          },
+          onAction: async (done) => {
+            if (done.result) await _applyCompletedDrilldownReport(done.result, true);
+          },
+        });
       } catch (err) {
-        setDrilldownSteps(0, 0);
-        reportEl.innerHTML = `<div class="empty-state">定向钻取失败：${esc(err.message)}</div>`;
-        showToast(`定向钻取失败：${err.message}`, "error");
-      } finally {
         clearTimeout(stepTimer);
         clearTimeout(stepTimer2);
-        btnRun.disabled = false;
-        btnForce.disabled = false;
-        btnExt.disabled = false;
-        btnRun.textContent = "🔬 执行全流程定向钻取";
+        resetBtns();
+        setDrilldownSteps(0, 0);
+        reportEl.innerHTML = `<div class="empty-state">定向钻取启动失败：${esc(err.message)}</div>`;
+        showToast(`定向钻取启动失败：${err.message}`, "error");
       }
     }
 
@@ -7542,7 +8211,7 @@
 
     // Boot
     applyPrefsToUI();
-    loadDashboard();
+    loadDashboard().then(() => restoreRunningAsyncJobs());
   </script>
 </body>
 </html>
