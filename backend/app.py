@@ -8,12 +8,13 @@ import logging
 import os
 import re
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -702,11 +703,22 @@ def create_app(
     def get_dashboard(fresh: bool = False) -> dict[str, Any]:
         if fresh:
             archive.storage.invalidate_cache(clear_ids=False)
-        active_feed, _ = archive.load_active_feed()
-        dimensions = load_dimensions(cfg)
         taxonomy = load_taxonomy(cfg)
-        state = archive.load_state()
-        raw_watchlist = load_watchlist(cfg)
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            fut_feed = pool.submit(archive.load_active_feed, include_embeddings=False)
+            fut_dims = pool.submit(load_dimensions, cfg)
+            fut_state = pool.submit(archive.load_state)
+            fut_wl = pool.submit(load_watchlist, cfg)
+            fut_clusters = pool.submit(cluster_engine.load_latest_clusters)
+            fut_sources = pool.submit(archive.load_sources_registry)
+
+            active_feed, _ = fut_feed.result()
+            dimensions = fut_dims.result()
+            state = fut_state.result()
+            raw_watchlist = fut_wl.result()
+            clusters_summary = fut_clusters.result()
+            sources_registry = fut_sources.result()
+
         active_events_list = active_feed.get("events") or []
         active_by_id = {ev.get("event_id"): ev for ev in active_events_list if ev.get("event_id")}
         enriched_watchlist = []
@@ -730,8 +742,6 @@ def create_app(
             ew["active_linked_count"] = len(active_linked)
             ew["linked_sources_count"] = len(linked_src_names)
             enriched_watchlist.append(ew)
-        clusters_summary = cluster_engine.load_latest_clusters()
-        sources_registry = archive.load_sources_registry()
         storage_status = archive.storage.describe()
 
         front_watchlist = [w for w in enriched_watchlist if w["status"] in ("ACTIVE", "WATCHING")]
@@ -1007,7 +1017,7 @@ def create_app(
 
         with archive.storage.write_lock(owner="api.batch_archive_events", ttl_seconds=180, wait_timeout_seconds=25.0):
             target_set = set(target_ids)
-            feed, _ = archive.load_active_feed()
+            feed, _ = archive.load_active_feed(include_embeddings=False)
             active_by_id = {ev.get("event_id"): ev for ev in (feed.get("events") or []) if ev.get("event_id")}
 
             # Collect all watchlist_ids referenced by any of the selected events
@@ -1148,10 +1158,35 @@ def create_app(
                 "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
             }
 
+    def _bg_unlink_watchlist_monthly(wl_ids: list[str], months: list[str]) -> None:
+        if not wl_ids or not months:
+            return
+        month_paths = [archive.events_jsonl_rel(ym) for ym in months if ym and len(ym) == 7]
+        try:
+            with archive.storage.write_lock(
+                owner="api.unfollow_watchlist_bg_monthly",
+                ttl_seconds=120,
+                wait_timeout_seconds=25.0,
+                invalidate_paths=month_paths,
+            ):
+                archive.unlink_watchlist_from_monthly_archives(wl_ids, months)
+        except Exception as exc:
+            logger.warning(
+                "Background monthly archive unlink failed for watchlists=%s months=%s: %s",
+                wl_ids,
+                months,
+                exc,
+            )
+
     @app.patch("/api/watchlist/{item_id}/extend")
     def extend_watchlist(item_id: str, payload: ExtendWatchlistRequest | None = None) -> dict[str, Any]:
         days = payload.days if payload else cfg.watchlist_expire_days
-        with archive.storage.write_lock(owner="api.extend_watchlist", ttl_seconds=120, wait_timeout_seconds=25.0):
+        with archive.storage.write_lock(
+            owner="api.extend_watchlist",
+            ttl_seconds=120,
+            wait_timeout_seconds=25.0,
+            invalidate_paths=["config/watchlist.json"],
+        ):
             watchlist = load_watchlist(cfg)
             updated_item = extend_watchlist_item(watchlist, item_id, extend_days=max(1, days))
             if not updated_item:
@@ -1163,25 +1198,45 @@ def create_app(
             }
 
     @app.post("/api/watchlist/{item_id}/unfollow")
-    def unfollow_watchlist(item_id: str) -> dict[str, Any]:
-        with archive.storage.write_lock(owner="api.unfollow_watchlist", ttl_seconds=120, wait_timeout_seconds=25.0):
+    def unfollow_watchlist(item_id: str, background_tasks: BackgroundTasks) -> dict[str, Any]:
+        affected_months: list[str] = []
+        touched_active = 0
+        with archive.storage.write_lock(
+            owner="api.unfollow_watchlist",
+            ttl_seconds=120,
+            wait_timeout_seconds=25.0,
+            invalidate_paths=["config/watchlist.json", "feed/active_30d.json"],
+        ):
             watchlist = load_watchlist(cfg)
             removed_item = unfollow_watchlist_item(watchlist, item_id)
             if not removed_item:
                 raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
             save_watchlist(cfg, watchlist)
-            archive.unlink_watchlist_from_events([item_id])
-            return {
-                "item": enrich_watchlist_item(removed_item, expire_days=cfg.watchlist_expire_days),
-                "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
-            }
+            touched_active, affected_months = archive.unlink_watchlist_from_active_feed([item_id])
+            enriched_removed = enrich_watchlist_item(removed_item, expire_days=cfg.watchlist_expire_days)
+            enriched_all = [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist]
+
+        if affected_months:
+            background_tasks.add_task(_bg_unlink_watchlist_monthly, [item_id], affected_months)
+
+        return {
+            "item": enriched_removed,
+            "watchlist": enriched_all,
+            "touched_active_count": touched_active,
+            "deferred_archive_months": affected_months,
+        }
 
     @app.post("/api/watchlist/{item_id}/archive")
     def archive_watchlist(item_id: str, payload: ArchiveWatchlistRequest | None = None) -> dict[str, Any]:
         req = payload or ArchiveWatchlistRequest(confirmed=True)
         if not req.confirmed:
             raise HTTPException(status_code=400, detail="Manual confirmation is required to archive a watchlist topic")
-        with archive.storage.write_lock(owner="api.archive_watchlist", ttl_seconds=120, wait_timeout_seconds=25.0):
+        with archive.storage.write_lock(
+            owner="api.archive_watchlist",
+            ttl_seconds=120,
+            wait_timeout_seconds=25.0,
+            invalidate_paths=["config/watchlist.json"],
+        ):
             watchlist = load_watchlist(cfg)
             archived_item = archive_watchlist_item(watchlist, item_id)
             if not archived_item:
@@ -1194,7 +1249,12 @@ def create_app(
 
     @app.post("/api/watchlist/{item_id}/reactivate")
     def reactivate_watchlist(item_id: str) -> dict[str, Any]:
-        with archive.storage.write_lock(owner="api.reactivate_watchlist", ttl_seconds=120, wait_timeout_seconds=25.0):
+        with archive.storage.write_lock(
+            owner="api.reactivate_watchlist",
+            ttl_seconds=120,
+            wait_timeout_seconds=25.0,
+            invalidate_paths=["config/watchlist.json"],
+        ):
             watchlist = load_watchlist(cfg)
             restored = reactivate_watchlist_item(watchlist, item_id, expire_days=cfg.watchlist_expire_days)
             if not restored:
@@ -1510,7 +1570,7 @@ def create_app(
             except Exception as exc:
                 logger.warning("Private source Step 1 embedding failed, falling back to lexical match: %s", exc)
                 # Lexical fallback against active 30d feed
-                active_feed, _ = archive.load_active_feed()
+                active_feed, _ = archive.load_active_feed(include_embeddings=False)
                 e_tokens = _tokenize_keywords(f"{norm_title} {norm_content}")
                 for ev in active_feed.get("events", []):
                     ev_tokens = _tokenize_keywords(f"{ev.get('title', '')} {ev.get('summary', '')}")
