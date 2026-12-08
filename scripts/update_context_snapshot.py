@@ -41,17 +41,41 @@ def _run(cmd: list[str], *, cwd: Path = REPO_DIR, timeout: int = 20) -> tuple[in
         return 1, str(exc)
 
 
+TRACKED_REMOTE_BRANCHES = ("main", "staging", "feat/cloud-run-job")
+
+
+def _sync_remote_refs() -> bool:
+    """Fetch key remote branch tips even in single-branch clones without touching HEAD."""
+    refspecs = [f"+refs/heads/{b}:refs/remotes/origin/{b}" for b in TRACKED_REMOTE_BRANCHES]
+    rc, _ = _run(["git", "fetch", "--quiet", "origin", *refspecs], timeout=20)
+    return rc == 0
+
+
+def _git_ref_exists(ref: str) -> bool:
+    rc, _ = _run(["git", "rev-parse", "--verify", "--quiet", ref])
+    return rc == 0
+
+
 def _git_one_line(ref: str) -> str:
     rc, out = _run(["git", "log", "-n", "1", "--format=%h %s", ref])
     return out if rc == 0 and out else "(unavailable)"
 
 
-def _git_ahead_commits(base_ref: str, head_ref: str, limit: int = 8) -> list[str]:
-    rc, out = _run(["git", "log", "--oneline", f"{base_ref}..{head_ref}"])
-    if rc != 0 or not out:
-        return []
-    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
-    return lines[:limit]
+def _git_ahead_commits(base_ref: str, head_ref: str, limit: int = 8) -> tuple[int | None, list[str]]:
+    if not (_git_ref_exists(base_ref) and _git_ref_exists(head_ref)):
+        return None, []
+    rc_cnt, out_cnt = _run(["git", "rev-list", "--count", f"{base_ref}..{head_ref}"])
+    if rc_cnt != 0:
+        return None, []
+    try:
+        total = int(out_cnt.strip())
+    except ValueError:
+        return None, []
+    if total == 0:
+        return 0, []
+    rc, out = _run(["git", "log", "--oneline", f"-n{limit}", f"{base_ref}..{head_ref}"])
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()] if rc == 0 and out else []
+    return total, lines
 
 
 def _recent_prs(limit: int = 8) -> list[str]:
@@ -130,8 +154,10 @@ def _atomic_write_text(path: Path, content: str) -> None:
     os.replace(tmp, path)
 
 
-def build_snapshot(*, skip_checks: bool = False) -> str:
+def build_snapshot(*, skip_checks: bool = False, fetch_remote: bool = True) -> str:
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    fetched = _sync_remote_refs() if fetch_remote else False
+
     _, cur_branch = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"])
     _, dirty = _run(["git", "status", "--short"])
     worktree_state = "clean" if not dirty else f"{len(dirty.splitlines())} uncommitted file(s)"
@@ -139,7 +165,8 @@ def build_snapshot(*, skip_checks: bool = False) -> str:
     feat_head = _git_one_line("feat/cloud-run-job")
     staging_head = _git_one_line("origin/staging")
     main_head = _git_one_line("origin/main")
-    staging_ahead = _git_ahead_commits("origin/main", "origin/staging", limit=8)
+    staging_ahead_count, staging_ahead = _git_ahead_commits("origin/main", "origin/staging", limit=8)
+    feat_ahead_count, feat_ahead = _git_ahead_commits("origin/staging", "feat/cloud-run-job", limit=8)
     prs = _recent_prs(limit=8)
 
     test_summary = "(skipped)" if skip_checks else _count_pytest_cases()
@@ -151,10 +178,20 @@ def build_snapshot(*, skip_checks: bool = False) -> str:
     pending_steps = focus.get("pending_next_steps") or []
     prod_state = focus.get("production_state") or {}
 
+    if staging_ahead_count is None:
+        sync_label = "远端引用不可用（请检查网络后重新运行快照脚本）"
+    elif staging_ahead_count == 0:
+        sync_label = "`origin/staging` 已全部合入 `origin/main`（0 个未发布提交）"
+    else:
+        sync_label = f"`origin/staging` 领先 `origin/main` {staging_ahead_count} 个提交（待验收发布）"
+
+    if feat_ahead_count is not None and feat_ahead_count > 0:
+        sync_label += f"；`feat/cloud-run-job` 领先 `origin/staging` {feat_ahead_count} 个提交"
+
     lines: list[str] = [
         "# Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)",
         "",
-        f"> **Last Overwritten**: `{now_utc}` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）",
+        f"> **Last Overwritten**: `{now_utc}` | **Remote Sync**: `{'fetched' if fetched else 'local-only'}` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）",
         "",
         "## 1. 当前焦点与待办 (Active Focus)",
         f"- **当前阶段**: {milestone}",
@@ -164,7 +201,8 @@ def build_snapshot(*, skip_checks: bool = False) -> str:
         for step in pending_steps:
             lines.append(f"- **下一步**: {step}")
 
-    if ahead_bullets:
+    # Only display manual staging-ahead bullets when git confirms staging actually has unmerged commits ahead of main.
+    if ahead_bullets and staging_ahead_count and staging_ahead_count > 0:
         lines.extend(["", "### Staging 领先 Main 的核心待发布变更"])
         for item in ahead_bullets:
             lines.append(f"- {item}")
@@ -174,6 +212,7 @@ def build_snapshot(*, skip_checks: bool = False) -> str:
             "",
             "## 2. 分支与发布拓扑 (Live Git & Runtime State)",
             f"- **本地当前分支**: `{cur_branch}`（工作区: `{worktree_state}`）",
+            f"- **发布同步状态**: {sync_label}",
             f"- **`feat/cloud-run-job`**: `{feat_head}`",
             f"- **`origin/staging`**: `{staging_head}`",
             f"- **`origin/main`**: `{main_head}`",
@@ -193,6 +232,11 @@ def build_snapshot(*, skip_checks: bool = False) -> str:
     if staging_ahead:
         lines.extend(["", "### `origin/staging` 领先 `origin/main` 的提交"])
         for c in staging_ahead:
+            lines.append(f"- `{c}`")
+
+    if feat_ahead:
+        lines.extend(["", "### `feat/cloud-run-job` 领先 `origin/staging` 的提交"])
+        for c in feat_ahead:
             lines.append(f"- `{c}`")
 
     if prs:
@@ -216,7 +260,7 @@ def build_snapshot(*, skip_checks: bool = False) -> str:
             "bash scripts/setup_dev_env.sh",
             "# 2) 运行全量后端单测",
             "python3 -m pytest -q tests/test_backend_core.py",
-            "# 3) 阶段收尾时原子覆写本上下文快照",
+            "# 3) 阶段收尾/PR合并后原子覆写本上下文快照（自动 fetch main/staging/feat）",
             "python3 scripts/update_context_snapshot.py",
             "```",
             "",
@@ -229,18 +273,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Atomically overwrite .agents/CONTEXT_SNAPSHOT.md")
     parser.add_argument("--milestone", help="Update active_milestone in .agents/context_focus.json before generating")
     parser.add_argument("--pending", action="append", help="Replace pending_next_steps (can pass multiple times)")
+    parser.add_argument("--clear-ahead", action="store_true", help="Clear staging_ahead_of_main_summary in context_focus.json")
     parser.add_argument("--skip-checks", action="store_true", help="Skip pytest collection and node syntax check for instant update")
+    parser.add_argument("--no-fetch", action="store_true", help="Skip git fetch of origin/main, origin/staging, and origin/feat/cloud-run-job")
     args = parser.parse_args()
 
-    if args.milestone is not None or args.pending is not None:
+    if args.milestone is not None or args.pending is not None or args.clear_ahead:
         focus = _load_focus()
         if args.milestone is not None:
             focus["active_milestone"] = args.milestone.strip()
         if args.pending is not None:
             focus["pending_next_steps"] = [p.strip() for p in args.pending if p.strip()]
+        if args.clear_ahead:
+            focus["staging_ahead_of_main_summary"] = []
         _save_focus(focus)
 
-    content = build_snapshot(skip_checks=args.skip_checks)
+    content = build_snapshot(skip_checks=args.skip_checks, fetch_remote=not args.no_fetch)
     _atomic_write_text(SNAPSHOT_FILE, content)
     print(f"Overwrote {SNAPSHOT_FILE} ({len(content.splitlines())} lines, {len(content.encode('utf-8'))} bytes)")
     return 0
