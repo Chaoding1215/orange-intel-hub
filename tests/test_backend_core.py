@@ -3130,6 +3130,93 @@ def test_serpapi_surgical_routing_and_monthly_budget_protection(
     assert serp_flags.count(True) == 1
 
 
+def test_scoped_resynthesize_targets_only_touched_events_within_cap(isolated_settings: Settings) -> None:
+    """Manual scoped refresh deep re-synthesis must only process touched events (max 2), leaving backlog for daily Job."""
+    from backend.collector import IntelCollector
+    from backend.config_utils import today_utc
+
+    today_iso = today_utc().isoformat()
+    archive = ArchiveEngine(isolated_settings)
+
+    def _insert_multi_source(seed_idx: int, title: str, slug: str) -> str:
+        vec = _unit_vec(seed_idx)
+        r1 = archive.ingest_event(
+            {
+                "title": title,
+                "published_at": f"{today_iso}T08:00:00Z",
+                "published_date": today_iso,
+                "primary_bu": "EUROPE",
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 4,
+                "summary_points": [f"{title} 要点 1"],
+                "source_channel": "OFFICIAL",
+                "source_name": "newsroom.orange.pl",
+                "original_url": f"https://biuroprasowe.orange.pl/{slug}-official",
+            },
+            vec,
+        )
+        r2 = archive.ingest_event(
+            {
+                "title": f"{title} 媒体印证",
+                "published_at": f"{today_iso}T09:00:00Z",
+                "published_date": today_iso,
+                "primary_bu": "EUROPE",
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 4,
+                "summary_points": [f"{title} 媒体补充"],
+                "source_channel": "MAINSTREAM_MEDIA",
+                "source_name": "tabletowo.pl",
+                "original_url": f"https://www.tabletowo.pl/{slug}-press",
+            },
+            _unit_vec(seed_idx, jitter=0.04),
+        )
+        assert r2["action"] == "merged"
+        return r1["event_id"]
+
+    eid_touched = _insert_multi_source(2, "Orange Polska 5G SA 商用", "orange-polska-5g-sa")
+    eid_backlog_1 = _insert_multi_source(8, "Orange Romania 光纤合资", "orange-romania-fiber")
+    eid_backlog_2 = _insert_multi_source(14, "Orange Belgium 频谱续约", "orange-belgium-spectrum")
+
+    deep_calls: list[str] = []
+
+    class DeepSpyLLM(DeterministicStubLLM):
+        @property
+        def has_gemini_key(self) -> bool:
+            return True
+
+        def generate_json(self, prompt: str, **kwargs: Any) -> Any:
+            deep_calls.append(prompt)
+            return {
+                "title_zh": "Orange Polska 5G SA 商用深度综合",
+                "summary_points_zh": ["要点1", "要点2", "要点3"],
+                "strategic_significance": "强化波兰 5G SA 领先优势与低频覆盖协同。",
+                "future_impact": "加速 B2B 专网与企业切片收入兑现。",
+                "cross_source_synthesis": "官方通告与波兰本地媒体相互印证。",
+                "importance": 4,
+                "info_density_score": 88,
+            }
+
+    collector = IntelCollector(isolated_settings, archive=archive, llm_client=DeepSpyLLM())
+    res = collector.cross_link_and_resynthesize(
+        months=1,
+        consolidate=False,
+        max_resynthesize_per_run=2,
+        target_event_ids={eid_touched},
+    )
+    assert res["resynthesized_events"] == 1
+    assert len(deep_calls) == 1
+    assert "Orange Polska 5G SA" in deep_calls[0]
+
+    # Untouched backlog cards remain queued for the next daily Cloud Run Job
+    feed, _ = archive.load_active_feed()
+    by_id = {e["event_id"]: e for e in feed["events"]}
+    assert not by_id[eid_touched].get("needs_multisource_resynthesis")
+    assert by_id[eid_touched].get("cross_source_synthesis")
+    assert not by_id[eid_backlog_1].get("cross_source_synthesis")
+    assert not by_id[eid_backlog_2].get("cross_source_synthesis")
+
+
+
 
 
 
