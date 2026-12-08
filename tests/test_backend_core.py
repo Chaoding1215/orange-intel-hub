@@ -3280,6 +3280,98 @@ def test_dashboard_daily_refresh_meta_and_pagination_contract(isolated_settings:
     assert meta2["updated_event_ids"] == [e2, e1]
 
 
+def test_tiered_auto_archive_retention_high_importance_30d_vs_standard_7d(isolated_settings: Settings) -> None:
+    """Option B tiered retention: ★1-3 auto-archive >7d, ★4-5 retain full 30d (0-14d ACTIVE, 15-30d COOLING)."""
+    from backend.config_utils import today_utc
+
+    ref = today_utc()
+    d_10 = (ref - timedelta(days=10)).isoformat()
+    d_20 = (ref - timedelta(days=20)).isoformat()
+    d_35 = (ref - timedelta(days=35)).isoformat()
+
+    archive = ArchiveEngine(isolated_settings)
+    e_std_10 = archive.ingest_event(
+        {
+            "title": "常规三星期动向（10天前）",
+            "published_at": f"{d_10}T08:00:00Z",
+            "published_date": d_10,
+            "primary_bu": "FRANCE",
+            "dimensions": ["MARKET_FINANCIAL"],
+            "importance": 3,
+            "summary_points": ["常规动态，满7天应自动归档"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "telecoms.com",
+            "original_url": "https://telecoms.com/std-10d-event",
+        },
+        _unit_vec(1),
+    )["event_id"]
+
+    e_hi_10 = archive.ingest_event(
+        {
+            "title": "Orange 集团四星战略动态（10天前）",
+            "published_at": f"{d_10}T09:00:00Z",
+            "published_date": d_10,
+            "primary_bu": "GROUP",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["高优四星战略卡，10天仍保留活跃区"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/hi-10d-event",
+        },
+        _unit_vec(6),
+    )["event_id"]
+
+    e_hi_20 = archive.ingest_event(
+        {
+            "title": "Orange 集团五星重大并购（20天前）",
+            "published_at": f"{d_20}T10:00:00Z",
+            "published_date": d_20,
+            "primary_bu": "GROUP",
+            "dimensions": ["MA_PARTNERSHIP"],
+            "importance": 5,
+            "summary_points": ["高优五星卡，20天保留于冷却区(15-30d)"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/hi-20d-event",
+        },
+        _unit_vec(12),
+    )["event_id"]
+
+    e_hi_35 = archive.ingest_event(
+        {
+            "title": "Orange 35天前高优历史事件",
+            "published_at": f"{d_35}T10:00:00Z",
+            "published_date": d_35,
+            "primary_bu": "OB",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["超过30天，应被移出活跃区"],
+            "source_channel": "OFFICIAL",
+            "source_name": "orange-business.com",
+            "original_url": "https://orange-business.com/hi-35d-event",
+        },
+        _unit_vec(18),
+    )["event_id"]
+
+    archive.rebuild_active_feed(reference_date=ref)
+    res = archive.run_auto_archive([], reference_date=ref, auto_archive_days=7)
+
+    # 10d ★3 standard card MUST be auto-archived; 10d ★4 & 20d ★5 MUST remain active!
+    assert e_std_10 in res["archived_event_ids"]
+    assert e_hi_10 not in res["archived_event_ids"]
+    assert e_hi_20 not in res["archived_event_ids"]
+    assert res["high_importance_protected_count"] == 2
+
+    feed_after, _ = archive.load_active_feed()
+    by_id = {e["event_id"]: e for e in feed_after["events"]}
+    assert e_std_10 not in by_id
+    assert e_hi_35 not in by_id
+    assert by_id[e_hi_10]["heat_status"] == "ACTIVE"
+    assert by_id[e_hi_20]["heat_status"] == "COOLING"
+
+
+
 
 
 

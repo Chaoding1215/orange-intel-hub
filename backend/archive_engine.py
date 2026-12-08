@@ -1527,10 +1527,25 @@ class ArchiveEngine:
         active_events: list[dict[str, Any]] | None = None,
         reference_date: date | None = None,
         auto_archive_days: int | None = None,
+        high_importance_threshold: int = 4,
+        high_importance_retention_days: int | None = None,
     ) -> dict[str, Any]:
-        """Identify active events > threshold_days that are NOT protected by a Watchlist where '保持关注' was clicked."""
+        """Tiered auto-archive policy:
+        - Watchlist-protected ('保持关注' extended & within due date): protected from auto-archive.
+        - High-priority strategic cards (importance >= 4): retained for full active window (default 30d: 0-14d ACTIVE / 15-30d COOLING), archived only when age_days > 30.
+        - Standard cards (importance <= 3): auto-archived when age_days > auto_archive_days (default 7d).
+        """
         ref = reference_date or today_utc()
         threshold = max(1, int(auto_archive_days if auto_archive_days is not None else self.settings.auto_archive_days))
+        high_imp_min = max(1, min(5, int(high_importance_threshold)))
+        high_retention = max(
+            threshold,
+            int(
+                high_importance_retention_days
+                if high_importance_retention_days is not None
+                else self.settings.active_window_days
+            ),
+        )
 
         if active_events is None:
             feed, _ = self.load_active_feed()
@@ -1563,6 +1578,7 @@ class ArchiveEngine:
 
         eligible_event_ids: list[str] = []
         actual_protected_events: set[str] = set()
+        high_importance_protected_events: set[str] = set()
 
         for ev in events:
             if ev.get("archived_from_feed") or ev.get("manually_archived"):
@@ -1580,16 +1596,27 @@ class ArchiveEngine:
 
             pub_d = parse_iso_date(ev.get("published_date") or ev.get("published_at"))
             age_days = max(0, (ref - pub_d).days)
-            if age_days > threshold:
-                eligible_event_ids.append(eid)
+            imp = int(ev.get("importance") or 3)
+            if imp >= high_imp_min:
+                if age_days > high_retention:
+                    eligible_event_ids.append(eid)
+                elif age_days > threshold:
+                    high_importance_protected_events.add(eid)
+            else:
+                if age_days > threshold:
+                    eligible_event_ids.append(eid)
 
         return {
             "reference_date": ref.isoformat(),
             "threshold_days": threshold,
+            "high_importance_threshold": high_imp_min,
+            "high_importance_retention_days": high_retention,
             "eligible_event_ids": eligible_event_ids,
             "eligible_count": len(eligible_event_ids),
             "protected_event_ids": sorted(actual_protected_events),
             "protected_count": len(actual_protected_events),
+            "high_importance_protected_event_ids": sorted(high_importance_protected_events),
+            "high_importance_protected_count": len(high_importance_protected_events),
             "protected_watchlist_ids": sorted(protected_wl_ids),
             "expired_unextended_watchlist_ids": expired_unextended_wl_ids,
         }
@@ -1600,13 +1627,17 @@ class ArchiveEngine:
         *,
         reference_date: date | None = None,
         auto_archive_days: int | None = None,
+        high_importance_threshold: int = 4,
+        high_importance_retention_days: int | None = None,
     ) -> dict[str, Any]:
-        """Batch-archive events > auto_archive_days (default 7d) without '保持关注' protection and sync watchlist/sources."""
+        """Tiered batch auto-archive: standard ★1-3 (>7d) and expired ★4-5 (>30d) without '保持关注' protection."""
         ref = reference_date or today_utc()
         plan = self.compute_auto_archive_candidates(
             watchlist,
             reference_date=ref,
             auto_archive_days=auto_archive_days,
+            high_importance_threshold=high_importance_threshold,
+            high_importance_retention_days=high_importance_retention_days,
         )
         eligible_ids = plan["eligible_event_ids"]
         expired_wl_ids = list(plan["expired_unextended_watchlist_ids"])
@@ -1615,15 +1646,13 @@ class ArchiveEngine:
         if eligible_ids:
             res = self.archive_events(
                 eligible_ids,
-                reason="AUTO_7D_EXPIRED",
+                reason="AUTO_TIERED_EXPIRED",
                 reference_date=ref,
                 rebuild_feed=True,
             )
             archived_event_ids = res["archived_event_ids"]
 
-        # Sync watchlist items: archive watchlists expired >7d without '保持关注' protection,
-        # and prune archived event IDs from remaining active watchlist linked_event_ids?
-        # Wait: keep watchlist linked_event_ids clean for active view while archiving expired unextended watchlists.
+        # Sync watchlist items: archive watchlists expired >7d without '保持关注' protection
         now_iso = utc_now_iso()
         archived_wl_ids: list[str] = []
         expired_set = set(expired_wl_ids)
@@ -1653,11 +1682,14 @@ class ArchiveEngine:
         return {
             "reference_date": ref.isoformat(),
             "threshold_days": plan["threshold_days"],
+            "high_importance_threshold": plan["high_importance_threshold"],
+            "high_importance_retention_days": plan["high_importance_retention_days"],
             "archived_event_ids": archived_event_ids,
             "archived_events_count": len(archived_event_ids),
             "archived_watchlist_ids": archived_wl_ids,
             "archived_watchlists_count": len(archived_wl_ids),
             "protected_events_count": plan["protected_count"],
+            "high_importance_protected_count": plan["high_importance_protected_count"],
             "active_remaining": int(feed_after.get("total", len(feed_after.get("events") or []))),
         }
 
