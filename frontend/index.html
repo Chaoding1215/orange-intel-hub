@@ -3934,7 +3934,12 @@
 
     function applyLocalWatchlistState(rawWatchlist, opts = {}) {
       if (!APP.dashboard || !Array.isArray(rawWatchlist)) return;
-      const { unfollowedId = null, recalledId = null } = opts;
+      const {
+        unfollowedId = null,
+        recalledId = null,
+        linkedWatchlistId = null,
+        linkedEventIds = null,
+      } = opts;
       const activeEvents = (APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
 
       if (unfollowedId) {
@@ -3946,6 +3951,20 @@
           if (newIds.length !== oldIds.length || newPrimary !== oldPrimary) {
             ev.watchlist_ids = newIds;
             ev.watchlist_id = newPrimary;
+          }
+        }
+      }
+
+      if (linkedWatchlistId && Array.isArray(linkedEventIds) && linkedEventIds.length) {
+        const linkSet = new Set(linkedEventIds);
+        for (const ev of activeEvents) {
+          if (!ev || !linkSet.has(ev.event_id)) continue;
+          const oldIds = Array.isArray(ev.watchlist_ids) ? ev.watchlist_ids : [];
+          if (!oldIds.includes(linkedWatchlistId)) {
+            ev.watchlist_ids = [...oldIds, linkedWatchlistId];
+          }
+          if (!ev.watchlist_id) {
+            ev.watchlist_id = linkedWatchlistId;
           }
         }
       }
@@ -4264,13 +4283,15 @@
       APP.wlPreviewData = null;
       APP.wlPreviewSelectedIds = new Set();
       const linkedId = prefill && prefill.event_id ? prefill.event_id : "";
+      if (linkedId) {
+        APP.wlPreviewSelectedIds.add(linkedId);
+      }
       document.getElementById("wl-linked-event-id").value = linkedId;
       document.getElementById("wl-input-title").value = prefill && prefill.title ? prefill.title : "";
       document.getElementById("wl-input-bu").value = prefill && prefill.primary_bu ? prefill.primary_bu : "GROUP";
       document.getElementById("wl-input-keywords").value = prefill && prefill.keywords ? prefill.keywords.join(", ") : "";
       document.getElementById("wl-cluster-summary").textContent = "🧬 轻量 1-to-N 聚类关联预览";
-      document.getElementById("wl-cluster-selected-count").textContent = "已勾选 0 条";
-      document.getElementById("wl-modal-foot-hint").textContent = "";
+      updateWlPreviewCounts();
       document.getElementById("wl-cluster-list").innerHTML = `<div style="font-size:12px;color:var(--text-muted);padding:10px;text-align:center">点击上方「🧬 轻量聚类扫描活跃情报」自动发现并关联所有相关活跃情报。</div>`;
       openModal("modal-watchlist");
 
@@ -4427,10 +4448,17 @@
         });
         closeModal("modal-watchlist");
         const linkedCnt = Number(res.linked_count ?? (res.item.linked_event_ids || []).length);
-        showToast(`已创建热点「${res.item.title}」并完成 1-to-N 关联（共 ${linkedCnt} 条活跃情报）`, "success");
-        await loadDashboard();
+        if (Array.isArray(res.watchlist)) {
+          applyLocalWatchlistState(res.watchlist, {
+            recalledId: res.item.id,
+            linkedWatchlistId: res.item.id,
+            linkedEventIds: res.item.linked_event_ids || linked_event_ids,
+          });
+        } else {
+          await loadDashboard();
+        }
         scrollWatchlistTo("front");
-        renderWatchlistPanel(res.item.id);
+        showToast(`已创建热点「${res.item.title}」并完成 1-to-N 关联（共 ${linkedCnt} 条活跃情报）`, "success");
       } catch (err) {
         showToast(`创建热点失败: ${err.message}`, "error");
       } finally {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -1341,37 +1342,51 @@ class ArchiveEngine:
     # -----------------------------------------------------------------------
 
     def load_active_feed(self, *, include_embeddings: bool = True) -> tuple[dict[str, Any], np.ndarray]:
-        feed = self.storage.read_json(
-            "feed/active_30d.json",
-            default={
-                "generated_at": None,
-                "reference_date": today_utc().isoformat(),
-                "window_days": self.settings.active_window_days,
-                "total": 0,
-                "active_count": 0,
-                "cooling_count": 0,
-                "event_ids": [],
-                "events": [],
-            },
-        )
+        default_feed = {
+            "generated_at": None,
+            "reference_date": today_utc().isoformat(),
+            "window_days": self.settings.active_window_days,
+            "total": 0,
+            "active_count": 0,
+            "cooling_count": 0,
+            "event_ids": [],
+            "events": [],
+        }
         if not include_embeddings:
+            feed = self.storage.read_json("feed/active_30d.json", default=default_feed)
             return feed, np.zeros((0, 0), dtype=np.float32)
-        embs = self.storage.read_npy("feed/embeddings_30d.npy")
+
+        if self.storage.backend_name == "gdrive":
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_feed = pool.submit(self.storage.read_json, "feed/active_30d.json", default_feed)
+                fut_embs = pool.submit(self.storage.read_npy, "feed/embeddings_30d.npy")
+                feed = fut_feed.result()
+                embs = fut_embs.result()
+        else:
+            feed = self.storage.read_json("feed/active_30d.json", default=default_feed)
+            embs = self.storage.read_npy("feed/embeddings_30d.npy")
+
         if embs is None:
             embs = np.zeros((0, 0), dtype=np.float32)
         return feed, embs
 
-    def link_events_to_watchlist(self, watchlist_id: str, event_ids: list[str]) -> list[str]:
-        """Bidirectionally bind 1-to-N events to a watchlist_id in active_30d.json and monthly events.jsonl."""
+    def link_events_to_watchlist_active_feed(
+        self,
+        watchlist_id: str,
+        event_ids: list[str],
+    ) -> tuple[list[str], list[str], list[str]]:
+        """Bind 1-to-N events to a watchlist_id in hot active_30d.json only.
+
+        Returns `(linked_found, affected_months, missing_ids)`.
+        """
         target_ids = list(dict.fromkeys(str(eid).strip() for eid in (event_ids or []) if str(eid).strip()))
         if not watchlist_id or not target_ids:
-            return []
+            return [], [], []
 
         target_set = set(target_ids)
         linked_found: list[str] = []
         affected_months: set[str] = set()
 
-        # 1. Update hot 30d active feed in a single write
         feed = self.storage.read_json("feed/active_30d.json", default=None)
         if isinstance(feed, dict) and isinstance(feed.get("events"), list):
             feed_changed = False
@@ -1391,14 +1406,25 @@ class ArchiveEngine:
             if feed_changed:
                 self.storage.write_json("feed/active_30d.json", feed)
 
-        # Fallback: locate any target IDs not in active_30d across recent archive months
-        missing = target_set - set(linked_found)
-        if missing:
-            for ym in self.list_archive_months()[:3]:
-                affected_months.add(ym)
+        linked_unique = list(dict.fromkeys(linked_found))
+        missing_ids = [eid for eid in target_ids if eid not in set(linked_unique)]
+        return linked_unique, sorted(affected_months), missing_ids
 
-        # 2. Persist watchlist_ids into affected monthly events.jsonl archives (1 write per month)
-        for ym in sorted(affected_months):
+    def link_events_to_watchlist_monthly_archives(
+        self,
+        watchlist_id: str,
+        event_ids: list[str],
+        months: list[str],
+    ) -> list[str]:
+        """Persist watchlist_id into specified archive/<YYYY>/<YYYY-MM>/events.jsonl files."""
+        target_ids = list(dict.fromkeys(str(eid).strip() for eid in (event_ids or []) if str(eid).strip()))
+        if not watchlist_id or not target_ids or not months:
+            return []
+
+        target_set = set(target_ids)
+        linked_found: list[str] = []
+
+        for ym in sorted(set(m for m in months if m and len(m) == 7)):
             records = self.read_month_events(ym)
             if not records:
                 continue
@@ -1412,12 +1438,24 @@ class ArchiveEngine:
                         if not rec.get("watchlist_id"):
                             rec["watchlist_id"] = watchlist_id
                         month_changed = True
-                    if eid not in linked_found:
-                        linked_found.append(eid)
+                    linked_found.append(eid)
             if month_changed:
                 self.write_month_events(ym, records)
 
         return list(dict.fromkeys(linked_found))
+
+    def link_events_to_watchlist(self, watchlist_id: str, event_ids: list[str]) -> list[str]:
+        """Bidirectionally bind 1-to-N events to a watchlist_id in active_30d.json and monthly events.jsonl."""
+        linked_found, affected_months, missing_ids = self.link_events_to_watchlist_active_feed(watchlist_id, event_ids)
+        target_months = list(affected_months)
+        if missing_ids:
+            for ym in self.list_archive_months()[:3]:
+                if ym not in target_months:
+                    target_months.append(ym)
+        if target_months:
+            month_linked = self.link_events_to_watchlist_monthly_archives(watchlist_id, event_ids, target_months)
+            linked_found = list(dict.fromkeys(linked_found + month_linked))
+        return linked_found
 
     def unlink_watchlist_from_active_feed(self, watchlist_ids: list[str]) -> tuple[int, list[str]]:
         """Remove unfollowed watchlist IDs from hot active_30d.json only; returns (touched_count, affected_months)."""

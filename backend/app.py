@@ -1090,8 +1090,40 @@ def create_app(
             max_matches=max(1, min(30, int(req.max_matches or 15))),
         )
 
+    def _bg_link_watchlist_monthly(
+        wl_id: str,
+        event_ids: list[str],
+        months: list[str],
+        missing_ids: list[str],
+    ) -> None:
+        if not wl_id or (not months and not missing_ids):
+            return
+        target_months = list(months)
+        try:
+            if missing_ids:
+                for ym in archive.list_archive_months()[:3]:
+                    if ym not in target_months:
+                        target_months.append(ym)
+            if not target_months:
+                return
+            month_paths = [archive.events_jsonl_rel(ym) for ym in target_months if ym and len(ym) == 7]
+            with archive.storage.write_lock(
+                owner="api.create_watchlist_bg_monthly",
+                ttl_seconds=120,
+                wait_timeout_seconds=25.0,
+                invalidate_paths=month_paths,
+            ):
+                archive.link_events_to_watchlist_monthly_archives(wl_id, event_ids, target_months)
+        except Exception as exc:
+            logger.warning(
+                "Background monthly archive link failed for watchlist=%s months=%s: %s",
+                wl_id,
+                target_months,
+                exc,
+            )
+
     @app.post("/api/watchlist")
-    def create_watchlist(req: CreateWatchlistRequest) -> dict[str, Any]:
+    def create_watchlist(req: CreateWatchlistRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
         title = req.title.strip()
         if not title:
             raise HTTPException(status_code=400, detail="Watchlist title is required")
@@ -1100,40 +1132,55 @@ def create_app(
         term_map = taxonomy.get("terminology_map") or {}
         norm_title = normalize_terminology(title, term_map)
         bu = req.primary_bu.upper() if req.primary_bu.upper() in VALID_BUS else "GROUP"
+        keywords = [k.strip() for k in req.keywords if k and k.strip()] or [norm_title]
 
-        with archive.storage.write_lock(owner="api.create_watchlist", ttl_seconds=120, wait_timeout_seconds=25.0):
+        explicit_ids = list(
+            dict.fromkeys(
+                [str(eid).strip() for eid in (req.linked_event_ids or []) if str(eid).strip()]
+                + ([req.linked_event_id.strip()] if req.linked_event_id and req.linked_event_id.strip() else [])
+            )
+        )
+
+        # Perform read-only clustering BEFORE acquiring the distributed write lock so embedding/vector I/O
+        # never holds the lock or delays concurrent writers.
+        cluster_info: dict[str, Any] | None = None
+        if req.auto_cluster and not req.linked_event_ids:
+            active_feed, active_embs = archive.load_active_feed()
+            active_events = active_feed.get("events") or []
+            if active_events:
+                cluster_info = _discover_watchlist_cluster(
+                    active_events=active_events,
+                    active_embs=active_embs,
+                    llm=llm,
+                    anchor_event_id=req.linked_event_id,
+                    title=norm_title,
+                    primary_bu=bu,
+                    keywords=keywords,
+                )
+                for m in cluster_info.get("matched_events") or []:
+                    eid = m.get("event_id")
+                    if eid and eid not in explicit_ids:
+                        explicit_ids.append(eid)
+
+        lock_paths = ["config/watchlist.json", "feed/active_30d.json"] if explicit_ids else ["config/watchlist.json"]
+        affected_months: list[str] = []
+        missing_ids: list[str] = []
+
+        with archive.storage.write_lock(
+            owner="api.create_watchlist",
+            ttl_seconds=120,
+            wait_timeout_seconds=25.0,
+            invalidate_paths=lock_paths,
+        ):
             watchlist = load_watchlist(cfg)
             today = today_utc()
             wid = f"wl_{bu.lower()}_{slugify(norm_title, max_length=24)}_{short_hash(norm_title + utc_now_iso(), 4)}"
-            keywords = [k.strip() for k in req.keywords if k and k.strip()] or [norm_title]
 
-            explicit_ids = list(
-                dict.fromkeys(
-                    [str(eid).strip() for eid in (req.linked_event_ids or []) if str(eid).strip()]
-                    + ([req.linked_event_id.strip()] if req.linked_event_id and req.linked_event_id.strip() else [])
+            persisted_ids: list[str] = []
+            if explicit_ids:
+                persisted_ids, affected_months, missing_ids = archive.link_events_to_watchlist_active_feed(
+                    wid, explicit_ids
                 )
-            )
-
-            cluster_info: dict[str, Any] | None = None
-            if req.auto_cluster and not req.linked_event_ids:
-                active_feed, active_embs = archive.load_active_feed()
-                active_events = active_feed.get("events") or []
-                if active_events:
-                    cluster_info = _discover_watchlist_cluster(
-                        active_events=active_events,
-                        active_embs=active_embs,
-                        llm=llm,
-                        anchor_event_id=req.linked_event_id,
-                        title=norm_title,
-                        primary_bu=bu,
-                        keywords=keywords,
-                    )
-                    for m in cluster_info.get("matched_events") or []:
-                        eid = m.get("event_id")
-                        if eid and eid not in explicit_ids:
-                            explicit_ids.append(eid)
-
-            persisted_ids = archive.link_events_to_watchlist(wid, explicit_ids) if explicit_ids else []
             final_linked_ids = list(dict.fromkeys(explicit_ids + persisted_ids))
 
             new_item = {
@@ -1151,12 +1198,19 @@ def create_app(
             }
             watchlist.insert(0, new_item)
             save_watchlist(cfg, watchlist)
-            return {
-                "item": enrich_watchlist_item(new_item, expire_days=cfg.watchlist_expire_days),
-                "linked_count": len(final_linked_ids),
-                "cluster_preview": cluster_info,
-                "watchlist": [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist],
-            }
+            enriched_new = enrich_watchlist_item(new_item, expire_days=cfg.watchlist_expire_days)
+            enriched_all = [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist]
+
+        if explicit_ids and (affected_months or missing_ids):
+            background_tasks.add_task(_bg_link_watchlist_monthly, wid, explicit_ids, affected_months, missing_ids)
+
+        return {
+            "item": enriched_new,
+            "linked_count": len(final_linked_ids),
+            "cluster_preview": cluster_info,
+            "watchlist": enriched_all,
+            "deferred_archive_months": affected_months,
+        }
 
     def _bg_unlink_watchlist_monthly(wl_ids: list[str], months: list[str]) -> None:
         if not wl_ids or not months:

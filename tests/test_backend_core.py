@@ -3520,7 +3520,15 @@ def test_dashboard_skips_embeddings_download_and_unfollow_defers_monthly_cleanup
         },
     )
     assert wl_res.status_code == 200
-    wl_id = wl_res.json()["item"]["id"]
+    wl_data = wl_res.json()
+    wl_id = wl_data["item"]["id"]
+    assert wl_data["linked_count"] == 1
+    assert wl_data["deferred_archive_months"] == [ym]
+    # Active feed + monthly archive JSONL both have wl_id persisted (hot sync + BackgroundTasks)
+    feed_linked, _ = archive.load_active_feed(include_embeddings=False)
+    assert wl_id in (next(e for e in feed_linked["events"] if e["event_id"] == ev_id).get("watchlist_ids") or [])
+    month_linked = archive.read_month_events(ym)
+    assert wl_id in (next(e for e in month_linked if e["event_id"] == ev_id).get("watchlist_ids") or [])
 
     # Spy on storage.read_npy and storage.read_bytes during GET /api/dashboard
     read_paths: list[str] = []
