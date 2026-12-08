@@ -100,6 +100,10 @@ gcloud builds submit --config=cloudbuild.yaml --substitutions="_REGION=$Region,_
 
 $commonEnv = "STORAGE_BACKEND=gdrive,GDRIVE_TRANSPORT=sdk,GDRIVE_ROOT_FOLDER_NAME=$GDriveRootFolderName,GDRIVE_ROOT_FOLDER_ID=$GDriveRootFolderId,EMBEDDING_PROVIDER=gemini,GEMINI_MODEL_FAST=$GeminiModelFast,GEMINI_MODEL_DEEP=$GeminiModelDeep,AUTO_ARCHIVE_DAYS=7,WATCHLIST_EXPIRE_DAYS=7,ACTIVE_WINDOW_DAYS=30"
 $commonSecrets = "GEMINI_API_KEY=GEMINI_API_KEY:latest,TAVILY_API_KEY=TAVILY_API_KEY:latest,BRAVE_SEARCH_API_KEY=BRAVE_SEARCH_API_KEY:latest,GDRIVE_OAUTH_TOKEN_JSON=GDRIVE_OAUTH_TOKEN_JSON:latest"
+gcloud secrets describe SERPAPI_API_KEY --project=$ProjectId *> $null
+if ($LASTEXITCODE -eq 0) {
+    $commonSecrets = "$commonSecrets,SERPAPI_API_KEY=SERPAPI_API_KEY:latest"
+}
 
 $serviceEnv = $commonEnv
 $serviceSecrets = $commonSecrets
