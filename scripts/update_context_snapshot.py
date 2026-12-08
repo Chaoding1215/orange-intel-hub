@@ -247,7 +247,7 @@ def build_snapshot(*, skip_checks: bool = False, fetch_remote: bool = True) -> s
         [
             "",
             "## 4. 环境隔离与不可违背红线 (Hard Guardrails)",
-            "- **分支工作流（强制）**：开发保持在 `feat/cloud-run-job`；改动通过 PR 合入 `staging` 验证；**未经用户明确确认严禁合入/直推 `main`**；不得删除 `feat/cloud-run-job` 或 `staging`。",
+            "- **分支工作流（强制）**：开发保持在 `feat/cloud-run-job`；改动通过 PR 合入 `staging` 验证；**未经用户明确确认严禁合入/直推 `main`**；不得删除 `feat/cloud-run-job` 或 `staging`。无应用代码变更合并到 `staging`/`main` 时，在提交与 PR 合并提交标题/正文加入 `[skip ci]` 以跳过 GCP Cloud Build。",
             "- **Google Drive 隔离（强制）**：",
             "  - **Staging Drive（默认安全目录）**: `orange-intel-hub-data-staging` (`1j535_FIqoE1I0unCu1wdT-aV7AVD1pu4`)",
             "  - **Production Drive（只读红线，未经授权禁写）**: `orange-intel-hub-data` (`1-Qf4RhHtfGlIeHD-iw5gAuG2fQWGZ6qF`)",
