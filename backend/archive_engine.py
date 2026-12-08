@@ -649,6 +649,8 @@ class ArchiveEngine:
             target["synthesis_mode"] = "MULTI_SOURCE"
             if added_new_source:
                 target["needs_multisource_resynthesis"] = True
+        if added_new_source:
+            target["last_updated_at"] = utc_now_iso()
 
         target["related_bus"] = list(dict.fromkeys((target.get("related_bus") or []) + (incoming.get("related_bus") or [])))
         target["dimensions"] = list(dict.fromkeys((target.get("dimensions") or []) + (incoming.get("dimensions") or [])))

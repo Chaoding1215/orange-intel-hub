@@ -3216,6 +3216,71 @@ def test_scoped_resynthesize_targets_only_touched_events_within_cap(isolated_set
     assert not by_id[eid_backlog_2].get("cross_source_synthesis")
 
 
+def test_dashboard_daily_refresh_meta_and_pagination_contract(isolated_settings: Settings) -> None:
+    """Dashboard API exposes daily_refresh_meta (page_size=6, daily_refreshed_event_ids, updated_event_ids) cleanly."""
+    from fastapi.testclient import TestClient
+    from backend.app import create_app
+    from backend.config_utils import today_utc
+
+    today_iso = today_utc().isoformat()
+    archive = ArchiveEngine(isolated_settings)
+    e1 = archive.ingest_event(
+        {
+            "title": "Orange France 光纤退铜里程碑",
+            "published_at": f"{today_iso}T08:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 4,
+            "summary_points": ["铜网退网提速"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/copper-milestone-1",
+        },
+        _unit_vec(1),
+    )["event_id"]
+    e2 = archive.ingest_event(
+        {
+            "title": "Orange Polska 5G SA 推进",
+            "published_at": f"{today_iso}T09:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["波兰 5G SA 进展"],
+            "source_channel": "OFFICIAL",
+            "source_name": "biuroprasowe.orange.pl",
+            "original_url": "https://biuroprasowe.orange.pl/5g-sa-milestone-2",
+        },
+        _unit_vec(7),
+    )["event_id"]
+    archive.rebuild_active_feed()
+
+    app = create_app(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    client = TestClient(app)
+
+    # 1. Fallback before any explicit daily Job state exists: infers from latest collection date
+    d_fallback = client.get("/api/dashboard").json()
+    meta1 = d_fallback["daily_refresh_meta"]
+    assert meta1["page_size"] == 6
+    assert set(meta1["daily_refreshed_event_ids"]) == {e1, e2}
+
+    # 2. Explicit daily Job refreshed IDs + scoped refresh updated IDs are returned distinctly
+    archive.save_state(
+        {
+            "last_run_at": f"{today_iso}T10:00:00Z",
+            "last_daily_run_at": f"{today_iso}T07:30:00Z",
+            "last_daily_refreshed_event_ids": [e1],
+            "last_refreshed_event_ids": [e2],
+        }
+    )
+    d_explicit = client.get("/api/dashboard").json()
+    meta2 = d_explicit["daily_refresh_meta"]
+    assert meta2["daily_refreshed_event_ids"] == [e1]
+    assert meta2["updated_event_ids"] == [e2, e1]
+
+
+
 
 
 
