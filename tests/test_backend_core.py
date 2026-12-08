@@ -2170,6 +2170,9 @@ def test_focus_first_lookback_window_and_refresh_audit_persistence(isolated_sett
         def has_gemini_key(self) -> bool:
             return False
 
+        def embed_text(self, text: str) -> np.ndarray:
+            return _unit_vec(2) if ("频谱" in text or "spectrum" in text.lower() or "UKE" in text) else _unit_vec(9)
+
         def generate_json(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
             if "historical-milestone" in prompt or "spectrum roadmap" in prompt.lower():
                 return {
