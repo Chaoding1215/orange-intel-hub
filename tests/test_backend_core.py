@@ -3278,6 +3278,125 @@ def test_dashboard_daily_refresh_meta_and_pagination_contract(isolated_settings:
     meta2 = d_explicit["daily_refresh_meta"]
     assert meta2["daily_refreshed_event_ids"] == [e1]
     assert meta2["updated_event_ids"] == [e2, e1]
+    assert meta2["has_today_daily_refresh"] is True
+    assert meta2["daily_content_date"] == today_iso
+    assert meta2["carryover_daily_event_ids"] == []
+
+
+def test_daily_refresh_batches_and_carryover_contract(isolated_settings: Settings) -> None:
+    """Verify multi-day daily refresh batches preserve prior pins on empty days and expose carryover IDs on refresh days."""
+    from fastapi.testclient import TestClient
+    from backend.app import create_app
+    from backend.collector import update_daily_refresh_batches
+    from backend.config_utils import today_utc
+
+    today_d = today_utc()
+    today_iso = today_d.isoformat()
+    yest_iso = (today_d - timedelta(days=1)).isoformat()
+    d2_iso = (today_d - timedelta(days=2)).isoformat()
+
+    # 1. Pure batch helper behavior across days & empty runs
+    b1, ids1, cdate1 = update_daily_refresh_batches({}, yest_iso, ["e1", "e2"])
+    assert cdate1 == yest_iso
+    assert ids1 == ["e1", "e2"]
+    assert b1 == [{"date": yest_iso, "event_ids": ["e1", "e2"]}]
+
+    # Same-day second run merges without losing earlier IDs
+    state_yest = {"daily_refresh_batches": b1, "last_daily_refreshed_event_ids": ids1, "last_daily_content_date": cdate1}
+    b1b, ids1b, cdate1b = update_daily_refresh_batches(state_yest, yest_iso, ["e3"])
+    assert cdate1b == yest_iso
+    assert ids1b == ["e3", "e1", "e2"]
+
+    # Next-day empty run preserves previous batch untouched (no wipeout!)
+    state_yest2 = {"daily_refresh_batches": b1b, "last_daily_refreshed_event_ids": ids1b, "last_daily_content_date": cdate1b}
+    b_empty, ids_empty, cdate_empty = update_daily_refresh_batches(state_yest2, today_iso, [])
+    assert cdate_empty == yest_iso
+    assert ids_empty == ["e3", "e1", "e2"]
+    assert b_empty == b1b
+
+    # Next-day non-empty run prepends today's batch while retaining yesterday's batch for unread carryover
+    b_today, ids_today, cdate_today = update_daily_refresh_batches(state_yest2, today_iso, ["e4", "e1"])
+    assert cdate_today == today_iso
+    assert ids_today == ["e4", "e1"]
+    assert b_today == [
+        {"date": today_iso, "event_ids": ["e4", "e1"]},
+        {"date": yest_iso, "event_ids": ["e3", "e1", "e2"]},
+    ]
+
+    # 2. Dashboard API integration with active events
+    archive = ArchiveEngine(isolated_settings)
+    ev_ids = []
+    for idx, (dt, title, url) in enumerate(
+        [
+            (d2_iso, "Orange Belgium 5G 核心网进展", "https://orange.be/5g-core-d2"),
+            (yest_iso, "Orange France 退铜阶段报告", "https://newsroom.orange.com/copper-yest-1"),
+            (yest_iso, "Orange España 光纤扩容", "https://orange.es/fiber-yest-2"),
+            (today_iso, "Orange Business AI 专线发布", "https://orange-business.com/ai-today-1"),
+        ],
+        start=1,
+    ):
+        eid = archive.ingest_event(
+            {
+                "title": title,
+                "published_at": f"{dt}T08:00:00Z",
+                "published_date": dt,
+                "primary_bu": "FRANCE",
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 4,
+                "summary_points": [title],
+                "source_channel": "OFFICIAL",
+                "source_name": "newsroom.orange.com",
+                "original_url": url,
+            },
+            _unit_vec(idx * 3),
+        )["event_id"]
+        ev_ids.append(eid)
+    archive.rebuild_active_feed()
+    e_d2, e_y1, e_y2, e_t1 = ev_ids
+
+    app = create_app(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    client = TestClient(app)
+
+    # Case A: Today has NO refreshed content (only yesterday + 2-days-ago batches exist)
+    archive.save_state(
+        {
+            "last_run_at": f"{today_iso}T07:00:00Z",
+            "last_daily_run_at": f"{today_iso}T07:00:00Z",
+            "last_daily_content_date": yest_iso,
+            "last_daily_refreshed_event_ids": [e_y1, e_y2],
+            "daily_refresh_batches": [
+                {"date": yest_iso, "event_ids": [e_y1, e_y2]},
+                {"date": d2_iso, "event_ids": [e_d2]},
+            ],
+        }
+    )
+    meta_no_today = client.get("/api/dashboard").json()["daily_refresh_meta"]
+    assert meta_no_today["has_today_daily_refresh"] is False
+    assert meta_no_today["daily_content_date"] == yest_iso
+    assert meta_no_today["daily_refreshed_event_ids"] == [e_y1, e_y2]
+    assert meta_no_today["carryover_daily_event_ids"] == [e_d2]
+    assert meta_no_today["carryover_daily_dates"] == {e_d2: d2_iso}
+
+    # Case B: Today refreshes [e_t1, e_y1] (e_y1 merged today -> deduplicated from carryover)
+    archive.save_state(
+        {
+            "last_run_at": f"{today_iso}T09:00:00Z",
+            "last_daily_run_at": f"{today_iso}T09:00:00Z",
+            "last_daily_content_date": today_iso,
+            "last_daily_refreshed_event_ids": [e_t1, e_y1],
+            "daily_refresh_batches": [
+                {"date": today_iso, "event_ids": [e_t1, e_y1]},
+                {"date": yest_iso, "event_ids": [e_y1, e_y2]},
+                {"date": d2_iso, "event_ids": [e_d2]},
+            ],
+        }
+    )
+    meta_today = client.get("/api/dashboard").json()["daily_refresh_meta"]
+    assert meta_today["has_today_daily_refresh"] is True
+    assert meta_today["daily_content_date"] == today_iso
+    assert meta_today["daily_refreshed_event_ids"] == [e_t1, e_y1]
+    assert meta_today["carryover_daily_event_ids"] == [e_y2, e_d2]
+    assert meta_today["carryover_daily_dates"] == {e_y2: yest_iso, e_d2: d2_iso}
 
 
 def test_tiered_auto_archive_retention_high_importance_30d_vs_standard_7d(isolated_settings: Settings) -> None:
@@ -3689,4 +3808,244 @@ def test_fast_manual_archive_and_async_long_running_jobs(isolated_settings: Sett
     assert jobs_list.status_code == 200
     listed_ids = {j["job_id"] for j in jobs_list.json()["items"]}
     assert {c_job_id, dd_job_id, r_job_id}.issubset(listed_ids)
+
+
+def test_standalone_frontend_pages_and_event_detail_api(isolated_settings: Settings) -> None:
+    """Standalone HTML routes (/analysis, /drilldown, /audit, /brief, /private), shared assets, and GET /api/events/{id}."""
+    from fastapi.testclient import TestClient
+    from backend.app import create_app
+    from backend.config_utils import today_utc
+
+    today_iso = today_utc().isoformat()
+    shutil.copytree(DEFAULT_BASE_DIR / "frontend", isolated_settings.frontend_dir, dirs_exist_ok=True)
+    archive = ArchiveEngine(isolated_settings)
+    eid = archive.ingest_event(
+        {
+            "title": "Orange Group 独立页测试事件",
+            "published_at": f"{today_iso}T09:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "GROUP",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["用于校验独立研判与审计页 API"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/standalone-page-test",
+        },
+        _unit_vec(9),
+    )["event_id"]
+    archive.rebuild_active_feed()
+
+    app = create_app(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    client = TestClient(app)
+
+    # 1. All 5 standalone HTML pages and .html aliases return 200
+    page_checks = [
+        ("/analysis", "/analysis.html", "展开研判"),
+        ("/drilldown", "/drilldown.html", "定向钻取"),
+        ("/audit", "/audit.html", "信源审计"),
+        ("/brief", "/brief.html", "简报"),
+        ("/private", "/private.html", "私有"),
+    ]
+    for clean_path, html_path, marker in page_checks:
+        r1 = client.get(clean_path)
+        assert r1.status_code == 200, f"{clean_path} failed: {r1.status_code}"
+        assert marker in r1.text
+        assert "/assets/common.css" in r1.text
+        assert "/assets/common.js" in r1.text
+        r2 = client.get(html_path)
+        assert r2.status_code == 200
+        assert r2.text == r1.text
+
+    # 2. Index page is decoupled from those 5 workbenches/modals
+    idx_resp = client.get("/")
+    assert idx_resp.status_code == 200
+    for forbidden_id in ('id="audit-drawer"', 'id="modal-private"', 'id="modal-brief"', 'id="modal-drilldown"'):
+        assert forbidden_id not in idx_resp.text
+
+    # 3. Shared assets work and block arbitrary filenames
+    css_resp = client.get("/assets/common.css")
+    assert css_resp.status_code == 200
+    assert "text/css" in css_resp.headers["content-type"]
+    js_resp = client.get("/assets/common.js")
+    assert js_resp.status_code == 200
+    assert "javascript" in js_resp.headers["content-type"]
+    assert client.get("/assets/index.html").status_code == 404
+
+    # 4. Fast single-event detail endpoint works and 404s on missing ID
+    ev_resp = client.get(f"/api/events/{eid}")
+    assert ev_resp.status_code == 200
+    ev_json = ev_resp.json()
+    assert ev_json["event_id"] == eid
+    assert ev_json["event"]["title"] == "Orange Group 独立页测试事件"
+    assert isinstance(ev_json["dimensions"], list) and len(ev_json["dimensions"]) >= 1
+    assert ev_json["storage_backend"] in ("local", "gdrive")
+    assert client.get("/api/events/nonexistent_evt_999").status_code == 404
+
+
+def test_event_adaptive_analysis_news_and_detail_modes(isolated_settings: Settings) -> None:
+    """Verify GET /api/events/{id}/analysis switches cleanly between MULTI_SOURCE_COMPARE and SUPERSET_TRANSLATION."""
+    from fastapi.testclient import TestClient
+    from backend.app import create_app
+    from backend.config_utils import today_utc
+
+    today_iso = today_utc().isoformat()
+    archive = ArchiveEngine(isolated_settings)
+
+    # Event 1: Two sources with distinct differentiated details -> MULTI_SOURCE_COMPARE
+    snap_a = "snapshots/2026-12/src_a_ranco.md"
+    snap_b = "snapshots/2026-12/src_b_ranco.md"
+    archive.storage.write_text(
+        snap_a,
+        "# Expansion RANco\n\n"
+        "Orange Spain and Vodafone Spain resumed talks to merge mobile access networks into a RANco controlled by Orange.\n\n"
+        "On 3.5 GHz spectrum sites, Telefonica operates 11050 towers while Orange runs 5980 and Vodafone 2870 sites across urban Spain.\n\n"
+        "Orange lost 513000 mobile lines between January and October due to aggressive pricing from Romanian rival Digi.",
+    )
+    archive.storage.write_text(
+        snap_b,
+        "# Reuters RANco Financing\n\n"
+        "Orange Spain and Vodafone Spain are negotiating a joint mobile RANco vehicle expected to launch in 2027.\n\n"
+        "Banking advisors indicate the deal avoids balance-sheet debt consolidation, mirroring the earlier PremiumFiber joint venture with Singapore fund GIC.\n\n"
+        "Spanish antitrust regulator CNMC is expected to scrutinize wholesale spectrum remedies and minority governance safeguards.",
+    )
+
+    e_diff = archive.ingest_event(
+        {
+            "title": "Orange 西班牙与 Vodafone 西班牙拟合建控股 RANco",
+            "published_at": f"{today_iso}T08:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "EUROPE",
+            "dimensions": ["M_A_INVESTMENT"],
+            "importance": 5,
+            "summary": "Orange 西班牙与 Vodafone 西班牙重启谈判，拟组建由 Orange 控股的无线接入网合资公司 RANco，预计 2027 年落地。",
+            "summary_points": [
+                "交易结构：新合资公司拟由 Orange 西班牙持多数股权，Vodafone 保留少数股权。",
+                "市场格局：合并网络将服务逾 3720 万移动用户，3.5 GHz 基站合计 8850 个。",
+                "时间线：目前重启谈判，预计 2027 年落地。",
+            ],
+            "strategic_significance": "显著降低西班牙双网运维与铁塔租赁成本，强化对低价竞争对手 Digi 的防线。",
+            "future_impact": "2027 年若获监管放行，将重塑欧洲多国移动网络共享范式。",
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "Expansion",
+            "original_url": "https://expansion.com/orange-vodafone-ranco",
+            "snapshot_path": snap_a,
+            "sources": [
+                {
+                    "source_id": "src_exp",
+                    "source_name": "Expansion",
+                    "source_channel": "MAINSTREAM_MEDIA",
+                    "published_at": f"{today_iso}T08:00:00Z",
+                    "original_url": "https://expansion.com/orange-vodafone-ranco",
+                    "snapshot_path": snap_a,
+                    "role": "PRIMARY",
+                },
+                {
+                    "source_id": "src_reu",
+                    "source_name": "Reuters",
+                    "source_channel": "MAINSTREAM_MEDIA",
+                    "published_at": f"{today_iso}T09:00:00Z",
+                    "original_url": "https://reuters.com/orange-vodafone-ranco",
+                    "snapshot_path": snap_b,
+                    "role": "CORROBORATING",
+                },
+            ],
+        },
+        _unit_vec(2),
+    )["event_id"]
+
+    # Event 2: Source 1 is a complete superset of Source 2 -> SUPERSET_TRANSLATION
+    snap_sup = "snapshots/2026-12/src_sup.md"
+    snap_sub = "snapshots/2026-12/src_sub.md"
+    archive.storage.write_text(
+        snap_sup,
+        "# Orange Business Sovereign Cloud\n\n"
+        "Orange Business launched the Bleu sovereign cloud platform in France with Capgemini and Microsoft technology.\n\n"
+        "The platform targets SecNumCloud certification from ANSSI to serve public sector hospitals, ministries, and regulated banks.\n\n"
+        "Initial commercial migrations begin in Q1 2027 with dedicated sovereign data centers in Paris and Marseille.",
+    )
+    archive.storage.write_text(
+        snap_sub,
+        "# Brief Wire\n\n"
+        "Orange Business launched the Bleu sovereign cloud platform in France with Capgemini targeting SecNumCloud certification from ANSSI.",
+    )
+    e_sup = archive.ingest_event(
+        {
+            "title": "Orange Business 推进 Bleu 主权云商用落地",
+            "published_at": f"{today_iso}T10:00:00Z",
+            "published_date": today_iso,
+            "primary_bu": "OB",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary": "Orange Business 联合凯捷推出 Bleu 主权云平台，瞄准法国 ANSSI SecNumCloud 认证。",
+            "summary_points": [
+                "合规认证：瞄准法国 ANSSI SecNumCloud 最高级别主权云认证。",
+                "商用节奏：计划 2027 年 Q1 在巴黎与马赛启动首批迁移。",
+            ],
+            "strategic_significance": "巩固 Orange Business 在欧洲政企主权云市场的先发壁垒。",
+            "future_impact": "带动金融与医疗政企客户云迁移订单增长。",
+            "source_channel": "OFFICIAL",
+            "source_name": "orange-business.com",
+            "original_url": "https://orange-business.com/bleu-sovereign-cloud",
+            "snapshot_path": snap_sup,
+            "sources": [
+                {
+                    "source_id": "src_ob_full",
+                    "source_name": "orange-business.com",
+                    "source_channel": "OFFICIAL",
+                    "published_at": f"{today_iso}T10:00:00Z",
+                    "original_url": "https://orange-business.com/bleu-sovereign-cloud",
+                    "snapshot_path": snap_sup,
+                    "role": "PRIMARY",
+                },
+                {
+                    "source_id": "src_wire_short",
+                    "source_name": "TelecomWire",
+                    "source_channel": "MAINSTREAM_MEDIA",
+                    "published_at": f"{today_iso}T10:30:00Z",
+                    "original_url": "https://telecomwire.example/bleu-brief",
+                    "snapshot_path": snap_sub,
+                    "role": "CORROBORATING",
+                },
+            ],
+        },
+        _unit_vec(11),
+    )["event_id"]
+    archive.rebuild_active_feed()
+
+    app = create_app(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    client = TestClient(app)
+
+    # 1. Multi-source differentiated event -> MULTI_SOURCE_COMPARE + one-screen news + bottom strategic outlook
+    r1 = client.get(f"/api/events/{e_diff}/analysis")
+    assert r1.status_code == 200
+    a1 = r1.json()["analysis"]
+    assert a1["from_cache"] is False
+    assert a1["news"]["lead_summary"]
+    assert len(a1["news"]["bullets"]) >= 2
+    assert a1["news"]["char_count"] <= 560
+    assert a1["detail"]["detail_mode"] == "MULTI_SOURCE_COMPARE"
+    assert len(a1["detail"]["consensus_points"]) >= 1
+    assert len(a1["detail"]["source_differences"]) == 2
+    assert a1["strategic_outlook"]["strategic_significance"]
+    assert a1["strategic_outlook"]["future_impact"]
+
+    # Cache hit on repeat call, bypassed when force=true
+    r1_cached = client.get(f"/api/events/{e_diff}/analysis")
+    assert r1_cached.status_code == 200
+    assert r1_cached.json()["analysis"]["from_cache"] is True
+    r1_forced = client.get(f"/api/events/{e_diff}/analysis?force=true")
+    assert r1_forced.status_code == 200
+    assert r1_forced.json()["analysis"]["from_cache"] is False
+
+    # 2. Superset/convergent multi-source event -> SUPERSET_TRANSLATION selecting the richer superset source
+    r2 = client.get(f"/api/events/{e_sup}/analysis")
+    assert r2.status_code == 200
+    a2 = r2.json()["analysis"]
+    assert a2["detail"]["detail_mode"] == "SUPERSET_TRANSLATION"
+    assert a2["detail"]["superset_source_name"] == "orange-business.com"
+    assert len(a2["detail"]["translation_paragraphs"]) >= 2
+    assert a2["detail"]["paragraph_count"] == len(a2["detail"]["translation_paragraphs"])
+
+
 

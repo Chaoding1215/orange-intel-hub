@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>导出已选简报 · Orange Intel Hub</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/assets/common.css" />
+  <style>
+    .brief-controls {
+      display: grid;
+      grid-template-columns: 1.8fr auto auto;
+      gap: 10px;
+      align-items: end;
+    }
+    .brief-meta-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 780px) {
+      .brief-controls { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="subpage-header">
+    <div class="subpage-header-inner">
+      <div class="subpage-brand-group">
+        <a href="/" class="brand-mark" title="返回实时情报看板">O</a>
+        <div class="subpage-title-block">
+          <h1 id="brief-page-title">📑 Markdown 专题简报工作台</h1>
+          <div class="subpage-subtitle" id="brief-page-sub">支持所选实时/历史/聚类情报一键合成结构化高管简报，100% 保留原始信源链接</div>
+        </div>
+      </div>
+      <div class="subpage-nav-actions">
+        <a href="/" class="btn btn-sm btn-dark-ghost">← 返回情报看板</a>
+        <button type="button" class="btn btn-sm btn-dark-ghost" id="btn-copy-brief" onclick="copyBrief()" disabled>📋 复制 Markdown</button>
+        <button type="button" class="btn btn-sm btn-orange" id="btn-dl-brief" onclick="downloadBrief()" disabled>⬇️ 下载 .md 文件</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="subpage-main">
+    <section class="panel-card">
+      <div class="brief-controls">
+        <div>
+          <div class="filter-label">简报标题（可自定义后重新合成）</div>
+          <input type="text" id="brief-title-input" class="input" placeholder="如：Orange Group 实时情报简报" />
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-secondary);padding:8px 4px;cursor:pointer;white-space:nowrap">
+          <input type="checkbox" id="brief-use-llm" checked />
+          ✨ 启用 Gemini 综合摘要提炼
+        </label>
+        <button type="button" class="btn btn-orange" id="btn-regen-brief" onclick="generateBrief()">🔄 合成 / 重新生成简报</button>
+      </div>
+      <div id="brief-selection-info" style="margin-top:10px;font-size:12px;color:var(--text-muted)"></div>
+    </section>
+
+    <section class="panel-card">
+      <div class="brief-meta-bar">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn btn-sm btn-primary" id="tab-brief-rich" onclick="switchBriefTab('rich')">📖 富文本预览</button>
+          <button type="button" class="btn btn-sm btn-outline" id="tab-brief-code" onclick="switchBriefTab('code')">📝 Markdown 源码</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-xs btn-outline" onclick="copyBrief()">📋 复制 Markdown</button>
+          <button type="button" class="btn btn-xs btn-orange" onclick="downloadBrief()">⬇️ 下载 .md</button>
+        </div>
+      </div>
+
+      <div id="brief-loading" class="empty-state" style="display:none">
+        <span class="spinner"></span> 正在合成 Markdown 专题简报，请稍候...
+      </div>
+      <div id="brief-rich-view" class="md-reader"></div>
+      <pre id="brief-code-view" class="code-pre" style="display:none"></pre>
+    </section>
+  </main>
+
+  <div class="toast-stack" id="toast-stack"></div>
+
+  <script src="/assets/common.js"></script>
+  <script>
+    const {
+      esc, apiFetch, showToast, copyText, downloadTextFile, renderMarkdownRich, loadBriefDraft,
+    } = window.OIH;
+
+    const params = new URLSearchParams(window.location.search);
+    const STATE = {
+      eventIds: [],
+      title: "",
+      markdown: "",
+      eventCount: 0,
+      tab: "rich",
+    };
+
+    function resolveInputParams() {
+      const draftKey = params.get("draft");
+      if (draftKey) {
+        const draft = loadBriefDraft(draftKey);
+        if (draft && Array.isArray(draft.event_ids) && draft.event_ids.length) {
+          STATE.eventIds = draft.event_ids.filter(Boolean);
+          STATE.title = draft.brief_title || "";
+          return;
+        }
+      }
+      const rawIds = (params.get("event_ids") || "").trim();
+      if (rawIds) {
+        STATE.eventIds = rawIds.split(",").map(s => s.trim()).filter(Boolean);
+      }
+      STATE.title = (params.get("title") || "").trim();
+    }
+
+    function switchBriefTab(tab) {
+      STATE.tab = tab;
+      const richEl = document.getElementById("brief-rich-view");
+      const codeEl = document.getElementById("brief-code-view");
+      document.getElementById("tab-brief-rich").className = tab === "rich" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+      document.getElementById("tab-brief-code").className = tab === "code" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+      if (tab === "rich") {
+        richEl.style.display = "block";
+        codeEl.style.display = "none";
+      } else {
+        richEl.style.display = "none";
+        codeEl.style.display = "block";
+      }
+    }
+
+    function copyBrief() {
+      if (!STATE.markdown) return showToast("暂无可复制的简报内容", "error");
+      copyText(STATE.markdown, "已复制 Markdown 简报");
+    }
+
+    function downloadBrief() {
+      if (!STATE.markdown) return showToast("暂无可下载的简报内容", "error");
+      const today = new Date().toISOString().slice(0, 10);
+      downloadTextFile(`orange-intel-brief-${today}.md`, STATE.markdown);
+    }
+
+    async function generateBrief() {
+      if (!STATE.eventIds.length) {
+        document.getElementById("brief-rich-view").innerHTML =
+          `<div class="empty-state">尚未传入已选情报列表。请先在情报看板、历史归档或专题聚类中勾选情报后点击「导出已选简报」。<div style="margin-top:12px"><a href="/" class="btn btn-orange">← 返回情报看板</a></div></div>`;
+        return;
+      }
+
+      const btn = document.getElementById("btn-regen-brief");
+      const loadingEl = document.getElementById("brief-loading");
+      const richEl = document.getElementById("brief-rich-view");
+      const codeEl = document.getElementById("brief-code-view");
+      const customTitle = document.getElementById("brief-title-input").value.trim() || null;
+      const useLlm = Boolean(document.getElementById("brief-use-llm").checked);
+
+      btn.disabled = true;
+      btn.textContent = "⏳ 正在合成简报...";
+      loadingEl.style.display = "block";
+      richEl.style.display = "none";
+      codeEl.style.display = "none";
+
+      try {
+        const res = await apiFetch("/api/archive/export-brief", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event_ids: STATE.eventIds,
+            brief_title: customTitle,
+            use_llm: useLlm,
+          }),
+        });
+        STATE.markdown = res.markdown || "";
+        STATE.eventCount = res.event_count || STATE.eventIds.length;
+        const resolvedTitle = res.title || customTitle || "Orange 专题情报简报";
+        document.title = `${resolvedTitle} · 导出简报 · Orange Intel Hub`;
+        document.getElementById("brief-page-title").textContent = `📑 ${resolvedTitle}（${STATE.eventCount} 条）`;
+        document.getElementById("brief-page-sub").textContent = `已合成 ${STATE.eventCount} 条情报 · 可切换富文本/源码视图、一键复制或下载 .md 文件`;
+
+        richEl.innerHTML = renderMarkdownRich(STATE.markdown);
+        codeEl.textContent = STATE.markdown;
+        document.getElementById("btn-copy-brief").disabled = false;
+        document.getElementById("btn-dl-brief").disabled = false;
+        loadingEl.style.display = "none";
+        switchBriefTab(STATE.tab);
+        showToast(`简报已合成（共 ${STATE.eventCount} 条情报）`, "success");
+      } catch (err) {
+        loadingEl.style.display = "none";
+        richEl.style.display = "block";
+        richEl.innerHTML = `<div class="empty-state">导出简报失败：${esc(err.message)}</div>`;
+        showToast(`导出简报失败: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔄 合成 / 重新生成简报";
+      }
+    }
+
+    resolveInputParams();
+    document.getElementById("brief-title-input").value =
+      STATE.title || `Orange 实时情报简报 (${new Date().toISOString().slice(0, 10)})`;
+    document.getElementById("brief-selection-info").innerHTML = STATE.eventIds.length
+      ? `已载入 <strong>${STATE.eventIds.length}</strong> 条勾选情报（ID 预览：<code>${esc(STATE.eventIds.slice(0, 4).join(", "))}${STATE.eventIds.length > 4 ? " …" : ""}</code>）`
+      : `当前未检测到已选情报 ID。`;
+
+    generateBrief();
+  </script>
+</body>
+</html>

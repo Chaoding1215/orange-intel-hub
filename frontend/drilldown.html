@@ -1,0 +1,989 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>活跃信源定向钻取工作台 · Orange Intel Hub</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/assets/common.css" />
+  <style>
+    .dd-target-banner {
+      background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
+      color: #F8FAFC;
+      border-radius: var(--radius-md);
+      padding: 15px 18px;
+      margin-bottom: 14px;
+      border-left: 4px solid var(--orange);
+    }
+    .dd-controls-grid {
+      display: grid;
+      grid-template-columns: 1.5fr 0.9fr 1.3fr;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .dd-entity-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .dd-entity-card {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px 13px;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .dd-entity-card.selected {
+      border-color: var(--orange);
+      box-shadow: 0 0 0 2px rgba(255, 121, 0, 0.14);
+      background: #FFFDF9;
+    }
+    .dd-entity-tabs {
+      display: flex;
+      gap: 7px;
+      flex-wrap: wrap;
+      margin: 12px 0 10px;
+    }
+    .dd-entity-tab {
+      padding: 7px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: #FFFFFF;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dd-entity-tab.active {
+      background: #0F172A;
+      color: #FFFFFF;
+      border-color: #0F172A;
+    }
+    .dd-verdict-banner {
+      border-radius: var(--radius-md);
+      padding: 13px 15px;
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+    }
+    .dd-verdict-banner.verdict-CONSISTENT_EVOLUTION {
+      background: #ECFDF5;
+      border-color: #A7F3D0;
+      border-left: 4px solid #059669;
+    }
+    .dd-verdict-banner.verdict-CONFLICT_OR_SHIFT {
+      background: #FEF2F2;
+      border-color: #FECACA;
+      border-left: 4px solid #DC2626;
+    }
+    .dd-verdict-banner.verdict-MIXED_EVOLUTION {
+      background: #FFFBEB;
+      border-color: #FDE68A;
+      border-left: 4px solid #D97706;
+    }
+    .dd-verdict-banner.verdict-INSUFFICIENT_HISTORY {
+      background: #F8FAFC;
+      border-color: #CBD5E1;
+      border-left: 4px solid #64748B;
+    }
+    .dd-timeline {
+      position: relative;
+      padding-left: 22px;
+      margin: 10px 0 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .dd-timeline::before {
+      content: "";
+      position: absolute;
+      left: 7px;
+      top: 6px;
+      bottom: 6px;
+      width: 2px;
+      background: #CBD5E1;
+    }
+    .dd-tl-item {
+      position: relative;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 11px 13px;
+    }
+    .dd-tl-item::before {
+      content: "";
+      position: absolute;
+      left: -19px;
+      top: 14px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--cobalt);
+      border: 2px solid #FFFFFF;
+      box-shadow: 0 0 0 1px #94A3B8;
+    }
+    .dd-tl-item.is-anchor {
+      border-color: var(--orange);
+      background: #FFFBF5;
+    }
+    .dd-tl-item.is-anchor::before {
+      background: var(--orange);
+      box-shadow: 0 0 0 2px rgba(255, 121, 0, 0.35);
+    }
+    .dd-phrase-wall {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin: 8px 0 12px;
+    }
+    .dd-phrase-chip {
+      background: #ECFDF5;
+      color: #065F46;
+      border: 1px solid #A7F3D0;
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .dd-phrase-chip:hover { background: #D1FAE5; }
+    .dd-milestone-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 10px;
+    }
+    .dd-milestone-card {
+      background: #FFFFFF;
+      border: 1px solid #D1FAE5;
+      border-top: 3px solid #10B981;
+      border-radius: var(--radius-md);
+      padding: 11px 13px;
+    }
+    .dd-conflict-compare {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin: 8px 0 12px;
+    }
+    .dd-conflict-box {
+      padding: 11px 13px;
+      border-radius: var(--radius-md);
+      font-size: 12.5px;
+    }
+    .dd-conflict-box.prior { background: #F8FAFC; border: 1px solid #CBD5E1; }
+    .dd-conflict-box.current { background: #FEF2F2; border: 1px solid #FECACA; }
+    .dd-driver-card {
+      background: #FFFFFF;
+      border: 1px solid #FED7AA;
+      border-left: 4px solid #EA580C;
+      border-radius: var(--radius-md);
+      padding: 11px 13px;
+      margin-bottom: 8px;
+    }
+    .dd-progress-bar {
+      height: 6px;
+      background: #E2E8F0;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 10px;
+      max-width: 460px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+    .dd-progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--orange), #F59E0B);
+      transition: width 0.4s ease;
+    }
+    @media (max-width: 900px) {
+      .dd-controls-grid, .dd-conflict-compare { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="subpage-header">
+    <div class="subpage-header-inner">
+      <div class="subpage-brand-group">
+        <a href="/" class="brand-mark" title="返回实时情报看板">O</a>
+        <div class="subpage-title-block">
+          <h1>🔬 活跃信源定向钻取工作台</h1>
+          <div class="subpage-subtitle" id="dd-head-sub">关键实体观点 · 一年时间线演进 · 共识/冲突归因 · 100% 真实信源溯源</div>
+        </div>
+      </div>
+      <div class="subpage-nav-actions">
+        <a href="/" class="btn btn-sm btn-dark-ghost">← 返回情报看板</a>
+        <a id="nav-analysis-link" href="/analysis" class="btn btn-sm btn-dark-ghost" style="display:none">🔎 展开研判</a>
+        <a id="nav-audit-link" href="/audit" class="btn btn-sm btn-dark-ghost" style="display:none">📄 信源审计</a>
+        <button type="button" class="btn btn-sm btn-dark-ghost" id="btn-dd-toggle-md" style="display:none" onclick="toggleDrilldownMarkdownView()">📝 查看 Markdown 报告</button>
+        <button type="button" class="btn btn-sm btn-dark-ghost" id="btn-dd-copy-md" style="display:none" onclick="copyDrilldownMarkdown()">📋 复制报告</button>
+        <button type="button" class="btn btn-sm btn-orange" id="btn-dd-dl-md" style="display:none" onclick="downloadDrilldownMarkdown()">⬇️ 下载 .md</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="subpage-main">
+    <div id="dd-no-event-panel" class="panel-card" style="display:none">
+      <div class="panel-card-head">
+        <div class="panel-card-title">📂 最近历史定向钻取报告</div>
+        <a href="/" class="btn btn-sm btn-orange">前往看板选择情报卡片 →</a>
+      </div>
+      <div id="dd-global-history-list"><span class="spinner"></span> 正在加载历史钻取记录...</div>
+    </div>
+
+    <div id="dd-workbench">
+      <div class="dd-target-banner" id="dd-target-banner">
+        <div style="font-size:11px;color:#94A3B8;font-weight:700">目标活跃情报</div>
+        <div id="dd-target-title" style="font-size:16px;font-weight:800;margin-top:3px">正在加载目标情报...</div>
+        <div id="dd-target-meta" style="font-size:12px;color:#CBD5E1;margin-top:5px">--</div>
+      </div>
+
+      <section class="panel-card">
+        <div class="dd-controls-grid">
+          <div>
+            <div class="filter-label">指定钻取信源范围</div>
+            <select id="dd-source-select" class="select"></select>
+          </div>
+          <div>
+            <div class="filter-label">历史追溯窗口</div>
+            <select id="dd-lookback-select" class="select">
+              <option value="365" selected>过去 1 年（365 天）</option>
+              <option value="180">过去 6 个月（180 天）</option>
+              <option value="540">过去 18 个月（540 天）</option>
+            </select>
+          </div>
+          <div>
+            <div class="filter-label">自定义聚焦话题（可选，留空自动提炼）</div>
+            <input type="text" id="dd-topic-override" class="input" placeholder="如：2G/3G 退网监管时间表、Orange España 股权整合" />
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-primary" id="btn-dd-extract" onclick="previewDrilldownEntities()">① 识别关键实体与观点</button>
+            <button type="button" class="btn btn-orange" id="btn-dd-run" onclick="runSourceDrilldown(false)">🔬 执行全流程定向钻取</button>
+            <button type="button" class="btn btn-outline btn-sm" id="btn-dd-force" onclick="runSourceDrilldown(true)" title="忽略缓存重新执行全流程检索与分析">🔄 强制重跑</button>
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--text-secondary);cursor:pointer">
+              <input type="checkbox" id="dd-enable-web" checked />
+              🌐 叠加过去一年联网溯源
+            </label>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <select id="dd-history-select" class="select" style="width:auto;min-width:230px;font-size:12px;padding:5px 9px" onchange="loadSelectedSavedDrilldown(this.value)">
+              <option value="">📂 历史钻取记录（暂无）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="step-indicator cols-4" id="dd-step-indicator">
+          <div class="step-pill" id="dd-step-1">① 识别关键实体与核心观点</div>
+          <div class="step-pill" id="dd-step-2">② 追溯过去一年同话题发声</div>
+          <div class="step-pill" id="dd-step-3">③ 时间线演进与一致性/冲突判断</div>
+          <div class="step-pill" id="dd-step-4">④ 里程碑短语 / 冲突归因论据</div>
+        </div>
+
+        <div id="dd-foot-hint" style="font-size:11.5px;color:var(--text-muted)">
+          100% 真实信源溯源：严禁虚构 URL，所有时间线节点与论据均绑定归档或实时检索真实链接
+        </div>
+      </section>
+
+      <div id="dd-stage-entities"></div>
+      <div id="dd-stage-report" style="margin-top:12px"></div>
+    </div>
+  </main>
+
+  <div class="toast-stack" id="toast-stack"></div>
+
+  <script src="/assets/common.js"></script>
+  <script>
+    const {
+      esc, jsArg, apiFetch, showToast, copyText, downloadTextFile, renderMarkdownRich,
+      markEventReadLocal, getCachedEventPreview, cacheEventPreview,
+      buildAnalysisUrl, buildAuditUrl, buildDrilldownUrl,
+    } = window.OIH;
+
+    const DD_VERDICT_META = {
+      CONSISTENT_EVOLUTION: { label: "一致性演进为主基调", icon: "🟢", badgeCls: "badge-active" },
+      CONFLICT_OR_SHIFT: { label: "存在明显矛盾冲突 / 立场转向", icon: "🔴", badgeCls: "badge-expired" },
+      MIXED_EVOLUTION: { label: "总体延续但局部口径分化", icon: "🟠", badgeCls: "badge-watching" },
+      INSUFFICIENT_HISTORY: { label: "过去一年历史样本偏少（已建立基线）", icon: "⚪", badgeCls: "badge-cooling" },
+    };
+
+    const DD_POLARITY_LABELS = {
+      SUPPORTIVE: "积极推进",
+      CAUTIOUS: "审慎观望",
+      CRITICAL: "质疑 / 警示",
+      NEUTRAL: "客观中性",
+      MIXED: "双向平衡",
+    };
+
+    const DD_SHIFT_LABELS = {
+      REVERSAL: "立场反转",
+      SOFTENING: "口径软化",
+      ESCALATION: "措辞升级",
+      SCOPE_CHANGE: "边界调整",
+    };
+
+    const params = new URLSearchParams(window.location.search);
+    const STATE = {
+      eventId: (params.get("event_id") || "").trim(),
+      presetSourceId: (params.get("source_id") || "").trim(),
+      presetDrilldownId: (params.get("drilldown_id") || "").trim(),
+      event: null,
+      extracted: null,
+      selectedEntities: new Set(),
+      report: null,
+      activeEntityIdx: 0,
+      showMd: false,
+      pollTimer: null,
+    };
+
+    function setDrilldownSteps(activeStep, doneUpTo) {
+      for (let i = 1; i <= 4; i++) {
+        const el = document.getElementById(`dd-step-${i}`);
+        if (!el) continue;
+        el.className = "step-pill";
+        if (i <= doneUpTo) el.classList.add("done");
+        else if (i === activeStep) el.classList.add("active");
+      }
+    }
+
+    function populateEventBanner(ev) {
+      if (!ev) return;
+      STATE.event = ev;
+      document.title = `${ev.title || STATE.eventId} · 定向钻取 · Orange Intel Hub`;
+      document.getElementById("dd-target-title").textContent = ev.title || STATE.eventId;
+      document.getElementById("dd-target-meta").textContent =
+        `${ev.primary_bu || "GROUP"} · ${ev.published_date || ""} · 主信源: ${ev.source_name || "Source"} · 共 ${(ev.sources || []).length || 1} 条引用信源`;
+
+      const anaLink = document.getElementById("nav-analysis-link");
+      anaLink.href = buildAnalysisUrl(STATE.eventId);
+      anaLink.style.display = "inline-flex";
+      const auditLink = document.getElementById("nav-audit-link");
+      auditLink.href = buildAuditUrl(STATE.eventId);
+      auditLink.style.display = "inline-flex";
+
+      const srcSelect = document.getElementById("dd-source-select");
+      const srcs = (ev.sources && ev.sources.length)
+        ? ev.sources
+        : [{ source_id: "", source_name: ev.source_name || "当前主信源", role: "PRIMARY" }];
+      const opts = [`<option value="">全事件综合信源（${srcs.length} 条）</option>`];
+      srcs.forEach(s => {
+        if (s.source_id) {
+          const roleTag = s.role === "PRIMARY" ? "主信源" : (s.role === "CROSS_REFERENCE" ? "交叉引用" : "印证信源");
+          opts.push(`<option value="${esc(s.source_id)}">[${roleTag}] ${esc(s.source_name || s.source_id)}</option>`);
+        }
+      });
+      srcSelect.innerHTML = opts.join("");
+      if (STATE.presetSourceId) srcSelect.value = STATE.presetSourceId;
+    }
+
+    async function refreshDrilldownHistorySelect(eventId, selectId = "") {
+      const sel = document.getElementById("dd-history-select");
+      if (!sel || !eventId) return;
+      try {
+        const res = await apiFetch(`/api/events/${encodeURIComponent(eventId)}/drilldowns`);
+        const items = res.items || [];
+        if (!items.length) {
+          sel.innerHTML = `<option value="">📂 历史钻取记录（暂无）</option>`;
+          return;
+        }
+        sel.innerHTML = [
+          `<option value="">📂 历史钻取记录（${items.length} 份）</option>`,
+          ...items.map(it => {
+            const ts = String(it.generated_at || "").slice(0, 16).replace("T", " ");
+            const vm = DD_VERDICT_META[it.overall_verdict] || { icon: "📌" };
+            return `<option value="${esc(it.drilldown_id)}">${vm.icon} ${esc(ts)} · ${esc((it.entities || []).slice(0, 2).join("/"))} (${it.lookback_days}d)</option>`;
+          }),
+        ].join("");
+        if (selectId) sel.value = selectId;
+      } catch {
+        sel.innerHTML = `<option value="">📂 历史钻取记录</option>`;
+      }
+    }
+
+    async function applyCompletedReport(report) {
+      if (!report) return;
+      if (!STATE.eventId && report.event_id) {
+        STATE.eventId = report.event_id;
+        document.getElementById("dd-no-event-panel").style.display = "none";
+        document.getElementById("dd-workbench").style.display = "block";
+        try {
+          const evRes = await apiFetch(`/api/events/${encodeURIComponent(STATE.eventId)}`);
+          populateEventBanner(evRes.event);
+        } catch {
+          populateEventBanner({ event_id: STATE.eventId, title: report.topic_focus || STATE.eventId });
+        }
+      }
+      STATE.report = report;
+      STATE.extracted = {
+        topic_focus: report.topic_focus,
+        topic_keywords: report.topic_keywords || [],
+        source_core_consensus: report.source_core_consensus,
+        entities: report.extracted_entities || [],
+        analysis_mode: (report.stats || {}).analysis_mode || "heuristic",
+      };
+      STATE.selectedEntities = new Set((report.entity_reports || []).map(r => r.entity_name));
+      STATE.activeEntityIdx = 0;
+      STATE.showMd = false;
+
+      setDrilldownSteps(0, 4);
+      renderDrilldownEntitiesStage();
+      renderDrilldownReportStage();
+      if (STATE.eventId) {
+        await refreshDrilldownHistorySelect(STATE.eventId, report.drilldown_id || "");
+      }
+    }
+
+    async function loadSelectedSavedDrilldown(drilldownId) {
+      if (!drilldownId) return;
+      const reportEl = document.getElementById("dd-stage-report");
+      reportEl.innerHTML = `<div class="empty-state" style="padding:22px"><span class="spinner"></span> 正在加载历史钻取报告...</div>`;
+      try {
+        const report = await apiFetch(`/api/drilldowns/${encodeURIComponent(drilldownId)}`);
+        await applyCompletedReport(report);
+        showToast("已加载历史定向钻取报告", "success");
+      } catch (err) {
+        reportEl.innerHTML = `<div class="empty-state">加载历史报告失败：${esc(err.message)}</div>`;
+      }
+    }
+
+    function toggleDrilldownEntitySelection(entityName, checked) {
+      if (checked) STATE.selectedEntities.add(entityName);
+      else STATE.selectedEntities.delete(entityName);
+      renderDrilldownEntitiesStage();
+    }
+
+    function renderDrilldownEntitiesStage() {
+      const container = document.getElementById("dd-stage-entities");
+      const ext = STATE.extracted;
+      if (!ext || !ext.entities || !ext.entities.length) {
+        container.innerHTML = "";
+        return;
+      }
+      const modeBadge = ext.analysis_mode === "llm"
+        ? `<span class="badge badge-active">✨ Gemini 深度语义识别</span>`
+        : `<span class="badge badge-cooling">⚡ 规则引擎本地提炼</span>`;
+      const kwHtml = (ext.topic_keywords || []).map(k => `<span class="kw-chip">${esc(k)}</span>`).join("");
+
+      const cardsHtml = ext.entities.map(ent => {
+        const isSel = STATE.selectedEntities.has(ent.entity_name);
+        const typeIcon = ent.entity_type === "PERSON" ? "👤 自然人" : "🏢 实体单位";
+        const polLabel = DD_POLARITY_LABELS[ent.stance_polarity] || ent.stance_polarity || "客观中性";
+        return `
+          <div class="dd-entity-card ${isSel ? "selected" : ""}">
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:6px">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:800;font-size:13px;color:var(--text-primary)">
+                <input type="checkbox" ${isSel ? "checked" : ""} onchange="toggleDrilldownEntitySelection(${jsArg(ent.entity_name)}, this.checked)" />
+                <span>${esc(ent.entity_name)}</span>
+              </label>
+              <span class="badge badge-dim">${typeIcon}</span>
+            </div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px">
+              ${ent.role_or_title ? `<span class="badge badge-watching">${esc(ent.role_or_title)}</span>` : ""}
+              <span class="badge badge-official">立场: ${esc(polLabel)}</span>
+            </div>
+            <div style="font-size:12px;color:var(--text-secondary);line-height:1.5">${esc(ent.core_stance || "")}</div>
+            ${ent.evidence_quote ? `<div style="margin-top:6px;font-size:11px;color:var(--text-muted);border-left:2px solid var(--border-strong);padding-left:7px;font-style:italic">“${esc(ent.evidence_quote.slice(0, 140))}${ent.evidence_quote.length > 140 ? "…" : ""}”</div>` : ""}
+          </div>
+        `;
+      }).join("");
+
+      container.innerHTML = `
+        <div class="panel-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <div style="font-size:13.5px;font-weight:800">① 指定信源核心共识与关键实体识别（已勾选 ${STATE.selectedEntities.size} 个钻取对象）</div>
+            <div style="display:flex;gap:6px;align-items:center">${modeBadge}</div>
+          </div>
+          <div style="background:#F8FAFC;border:1px solid var(--border);border-radius:6px;padding:10px 12px;font-size:12.5px;margin-bottom:8px">
+            <div><strong>聚焦话题：</strong>${esc(ext.topic_focus || "--")}</div>
+            <div style="margin-top:4px;color:var(--text-secondary)"><strong>信源核心共识：</strong>${esc(ext.source_core_consensus || "--")}</div>
+            ${kwHtml ? `<div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap;align-items:center"><span style="font-size:11px;color:var(--text-muted)">历史检索词：</span>${kwHtml}</div>` : ""}
+          </div>
+          <div class="dd-entity-grid">${cardsHtml}</div>
+        </div>
+      `;
+    }
+
+    async function previewDrilldownEntities() {
+      if (!STATE.eventId) return;
+      const btn = document.getElementById("btn-dd-extract");
+      btn.disabled = true;
+      btn.textContent = "⏳ 识别关键实体中...";
+      setDrilldownSteps(1, 0);
+      try {
+        const res = await apiFetch(`/api/events/${encodeURIComponent(STATE.eventId)}/drilldown/entities`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            source_id: document.getElementById("dd-source-select").value || null,
+            topic_override: document.getElementById("dd-topic-override").value.trim() || null,
+            max_entities: 4,
+          }),
+        });
+        STATE.extracted = res;
+        STATE.selectedEntities = new Set((res.entities || []).slice(0, 3).map(e => e.entity_name));
+        setDrilldownSteps(2, 1);
+        renderDrilldownEntitiesStage();
+        showToast(`已识别 ${(res.entities || []).length} 个关键实体，可勾选后执行一年时间线钻取`, "success");
+      } catch (err) {
+        setDrilldownSteps(0, 0);
+        showToast(`实体识别失败：${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "① 识别关键实体与观点";
+      }
+    }
+
+    function setRunButtonsDisabled(disabled) {
+      document.getElementById("btn-dd-run").disabled = disabled;
+      document.getElementById("btn-dd-force").disabled = disabled;
+      document.getElementById("btn-dd-extract").disabled = disabled;
+      document.getElementById("btn-dd-run").textContent = disabled ? "⏳ 后台钻取运行中..." : "🔬 执行全流程定向钻取";
+    }
+
+    function pollDrilldownJob(jobId) {
+      if (STATE.pollTimer) clearInterval(STATE.pollTimer);
+      const reportEl = document.getElementById("dd-stage-report");
+      let pct = 20;
+
+      const tick = async () => {
+        try {
+          const st = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+          const stageText = st.stage || "正在执行四步定向钻取...";
+          if (st.status === "running") {
+            pct = Math.min(92, Math.max(pct + 6, Number(st.progress || 0)));
+            const stepIdx = pct < 40 ? 2 : (pct < 70 ? 3 : 4);
+            setDrilldownSteps(stepIdx, stepIdx - 1);
+            reportEl.innerHTML = `
+              <div class="empty-state" style="padding:30px 18px">
+                <div style="margin-bottom:8px"><span class="spinner"></span> ${esc(stageText)}</div>
+                <div style="font-size:11.5px;color:var(--text-muted)">后台任务运行中（可随时返回主看板，完成后可在历史记录查看）</div>
+                <div class="dd-progress-bar"><div class="dd-progress-fill" style="width:${pct}%"></div></div>
+              </div>
+            `;
+            return;
+          }
+          clearInterval(STATE.pollTimer);
+          STATE.pollTimer = null;
+          setRunButtonsDisabled(false);
+          if (st.status === "completed" && st.result) {
+            await applyCompletedReport(st.result);
+            showToast(
+              st.result.from_cache
+                ? "已命中同参数历史钻取缓存（可点击「🔄 强制重跑」刷新）"
+                : `定向钻取完成并已归档至 ${st.result.markdown_path || "归档库"}`,
+              "success"
+            );
+          } else {
+            setDrilldownSteps(0, 0);
+            reportEl.innerHTML = `<div class="empty-state">定向钻取失败：${esc(st.error || "未知错误")}</div>`;
+            showToast(`定向钻取失败：${st.error || "未知错误"}`, "error");
+          }
+        } catch (err) {
+          clearInterval(STATE.pollTimer);
+          STATE.pollTimer = null;
+          setRunButtonsDisabled(false);
+          setDrilldownSteps(0, 0);
+          reportEl.innerHTML = `<div class="empty-state">查询后台钻取任务失败：${esc(err.message)}</div>`;
+        }
+      };
+
+      STATE.pollTimer = setInterval(tick, 1800);
+      tick();
+    }
+
+    async function runSourceDrilldown(forceRefresh = false) {
+      if (!STATE.eventId) return;
+      const reportEl = document.getElementById("dd-stage-report");
+      setRunButtonsDisabled(true);
+      setDrilldownSteps(2, 1);
+      reportEl.innerHTML = `
+        <div class="empty-state" style="padding:30px 18px">
+          <div style="margin-bottom:8px"><span class="spinner"></span> 正在启动后台四步定向钻取：识别实体 → 检索过去一年本地归档与实时联网发声 → 构建时间线与一致性/冲突归因...</div>
+          <div class="dd-progress-bar"><div class="dd-progress-fill" style="width:15%"></div></div>
+        </div>
+      `;
+
+      try {
+        const focusEntities = [...STATE.selectedEntities];
+        const payload = {
+          source_id: document.getElementById("dd-source-select").value || null,
+          focus_entities: focusEntities,
+          topic_override: document.getElementById("dd-topic-override").value.trim() || null,
+          lookback_days: Number(document.getElementById("dd-lookback-select").value || 365),
+          max_entities: Math.max(3, Math.min(5, focusEntities.length || 3)),
+          enable_web_trace: Boolean(document.getElementById("dd-enable-web").checked),
+          force_refresh: Boolean(forceRefresh),
+        };
+        const job = await apiFetch(`/api/events/${encodeURIComponent(STATE.eventId)}/drilldown/async`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        showToast("已启动后台信源深度钻取", "info");
+        pollDrilldownJob(job.job_id);
+      } catch (err) {
+        setRunButtonsDisabled(false);
+        setDrilldownSteps(0, 0);
+        reportEl.innerHTML = `<div class="empty-state">定向钻取启动失败：${esc(err.message)}</div>`;
+        showToast(`定向钻取启动失败：${err.message}`, "error");
+      }
+    }
+
+    function renderCitationsInline(citations) {
+      const list = citations || [];
+      if (!list.length) return "";
+      return `
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">
+          ${list.map(c => {
+            const originTag = c.source_origin === "CURRENT_SOURCE" ? "锚点" : (c.source_origin === "ARCHIVE" ? "归档" : "联网");
+            const label = `[${c.evidence_id}] ${originTag} · ${c.source_name || "Source"}${c.published_date ? ` (${c.published_date})` : ""}`;
+            if (c.original_url && c.original_url.startsWith("http")) {
+              return `<a class="source-pill" href="${esc(c.original_url)}" target="_blank" rel="noopener noreferrer" title="${esc(c.title || "")}">${esc(label)} ↗</a>`;
+            }
+            if (c.event_id) {
+              return `<a class="source-pill" href="${esc(buildAuditUrl(c.event_id))}">${esc(label)}</a>`;
+            }
+            return `<span class="source-pill">${esc(label)}</span>`;
+          }).join("")}
+        </div>
+      `;
+    }
+
+    function selectDrilldownEntityTab(idx) {
+      STATE.activeEntityIdx = idx;
+      renderDrilldownReportStage();
+    }
+
+    function toggleDrilldownMarkdownView() {
+      STATE.showMd = !STATE.showMd;
+      renderDrilldownReportStage();
+    }
+
+    function copyPhraseChip(text) {
+      copyText(text, "已复制观点短语");
+    }
+
+    function copyDrilldownMarkdown() {
+      if (!STATE.report || !STATE.report.markdown) return;
+      copyText(STATE.report.markdown, "已复制完整定向钻取 Markdown 报告");
+    }
+
+    function downloadDrilldownMarkdown() {
+      const rep = STATE.report;
+      if (!rep || !rep.markdown) return;
+      downloadTextFile(`${rep.drilldown_id || "source-drilldown"}.md`, rep.markdown);
+    }
+
+    function renderDrilldownReportStage() {
+      const report = STATE.report;
+      const container = document.getElementById("dd-stage-report");
+      const btnMd = document.getElementById("btn-dd-toggle-md");
+      const btnCopy = document.getElementById("btn-dd-copy-md");
+      const btnDl = document.getElementById("btn-dd-dl-md");
+
+      if (!report) {
+        container.innerHTML = "";
+        btnMd.style.display = "none";
+        btnCopy.style.display = "none";
+        btnDl.style.display = "none";
+        return;
+      }
+
+      btnMd.style.display = "inline-flex";
+      btnMd.textContent = STATE.showMd ? "📊 返回结构化研判视图" : "📝 查看 Markdown 报告";
+      btnCopy.style.display = "inline-flex";
+      btnDl.style.display = "inline-flex";
+      document.getElementById("dd-foot-hint").textContent =
+        `${report.from_cache ? "⚡ 缓存命中 · " : ""}归档路径：${report.markdown_path || "--"}`;
+
+      if (STATE.showMd) {
+        container.innerHTML = `<div class="panel-card"><div class="md-reader">${renderMarkdownRich(report.markdown || "")}</div></div>`;
+        return;
+      }
+
+      const reports = report.entity_reports || [];
+      if (!reports.length) {
+        container.innerHTML = `<div class="empty-state">未能从目标信源中提取可追溯实体，请尝试填写「自定义聚焦话题」后重试。</div>`;
+        return;
+      }
+
+      const activeIdx = Math.min(STATE.activeEntityIdx || 0, reports.length - 1);
+      const cur = reports[activeIdx];
+      const overallMeta = DD_VERDICT_META[report.overall_verdict] || DD_VERDICT_META.INSUFFICIENT_HISTORY;
+      const curMeta = DD_VERDICT_META[cur.evolution_verdict] || DD_VERDICT_META.INSUFFICIENT_HISTORY;
+
+      const tabsHtml = reports.map((r, i) => {
+        const vm = DD_VERDICT_META[r.evolution_verdict] || { icon: "📌" };
+        const etIcon = r.entity_type === "PERSON" ? "👤" : "🏢";
+        return `
+          <button type="button" class="dd-entity-tab ${i === activeIdx ? "active" : ""}" onclick="selectDrilldownEntityTab(${i})">
+            <span>${etIcon} ${esc(r.entity_name)}</span>
+            <span>${vm.icon}</span>
+            <span style="opacity:0.78;font-size:11px">(${(r.timeline || []).length}节点)</span>
+          </button>
+        `;
+      }).join("");
+
+      const timelineHtml = (cur.timeline || []).map(node => {
+        const originBadge = node.is_current_source
+          ? `<span class="badge badge-active">★ 当前活跃信源</span>`
+          : (node.source_origin === "ARCHIVE"
+            ? `<span class="badge badge-watching">📚 历史归档</span>`
+            : `<span class="badge badge-private">🌐 联网追溯</span>`);
+        const srcLink = node.original_url && node.original_url.startsWith("http")
+          ? `<a href="${esc(node.original_url)}" target="_blank" rel="noopener noreferrer" style="font-size:11.5px;font-weight:700">${esc(node.source_name || "Source")} ↗</a>`
+          : (node.event_id
+            ? `<a href="${esc(buildAuditUrl(node.event_id))}" style="font-size:11.5px;font-weight:700">${esc(node.source_name || "归档卡片")}</a>`
+            : `<span style="font-size:11.5px;color:var(--text-muted)">${esc(node.source_name || "Source")}</span>`);
+
+        return `
+          <div class="dd-tl-item ${node.is_current_source ? "is-anchor" : ""}">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:5px">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span style="font-family:var(--font-mono);font-size:12px;font-weight:800;color:var(--text-primary)">${esc(node.date || "日期未明")}</span>
+                <span class="badge badge-official">${esc(node.stance_tag || "阶段表态")}</span>
+                ${originBadge}
+              </div>
+              <div>${srcLink}</div>
+            </div>
+            <div style="font-weight:800;font-size:13px;color:var(--text-primary);margin-bottom:4px">${esc(node.headline || "")}</div>
+            <div style="font-size:12.5px;color:var(--text-secondary);line-height:1.55">${esc(node.stance_summary || "")}</div>
+            ${node.quote ? `<div style="margin-top:6px;font-size:11.5px;color:#475569;background:#F8FAFC;border-left:2px solid var(--border-strong);padding:5px 8px;border-radius:4px;font-style:italic">“${esc(node.quote)}”</div>` : ""}
+          </div>
+        `;
+      }).join("");
+
+      const cons = cur.consistency_analysis || {};
+      const showConsistency = cur.evolution_verdict === "CONSISTENT_EVOLUTION"
+        || cur.evolution_verdict === "MIXED_EVOLUTION"
+        || (cons.milestones && cons.milestones.length)
+        || (cons.key_viewpoint_phrases && cons.key_viewpoint_phrases.length);
+
+      const consistencyHtml = showConsistency ? `
+        <div class="panel-card" style="border-top:3px solid #10B981">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+            <strong style="font-size:13.5px;color:#065F46">③ 一致性演进提炼：关键里程碑与观点短语</strong>
+            <span class="badge badge-active">点击短语即可复制引用</span>
+          </div>
+          ${cons.core_thread ? `<div style="font-size:12.5px;color:var(--text-primary);background:#ECFDF5;padding:9px 12px;border-radius:6px;margin-bottom:8px"><strong>核心演进主线：</strong>${esc(cons.core_thread)}</div>` : ""}
+          ${(cons.key_viewpoint_phrases && cons.key_viewpoint_phrases.length) ? `
+            <div class="filter-label">凝练观点短语</div>
+            <div class="dd-phrase-wall">
+              ${cons.key_viewpoint_phrases.map(p => `<button type="button" class="dd-phrase-chip" onclick="copyPhraseChip(${jsArg(p)})" title="点击复制短语">“${esc(p)}”</button>`).join("")}
+            </div>
+          ` : ""}
+          ${(cons.milestones && cons.milestones.length) ? `
+            <div class="filter-label">关键演进里程碑（${cons.milestones.length}）</div>
+            <div class="dd-milestone-grid">
+              ${cons.milestones.map(ms => `
+                <div class="dd-milestone-card">
+                  <div style="font-family:var(--font-mono);font-size:11px;font-weight:700;color:#059669">${esc(ms.date || "阶段节点")}</div>
+                  <div style="font-weight:800;font-size:12.5px;color:var(--text-primary);margin:3px 0">${esc(ms.milestone_title || "")}</div>
+                  <div style="display:inline-block;background:#ECFDF5;color:#065F46;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;margin:4px 0">「${esc(ms.viewpoint_phrase || "")}」</div>
+                  <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;line-height:1.5">${esc(ms.evolution_significance || "")}</div>
+                  ${renderCitationsInline(ms.citations)}
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
+        </div>
+      ` : "";
+
+      const conf = cur.conflict_analysis || {};
+      const showConflict = conf.has_material_conflict
+        || cur.evolution_verdict === "CONFLICT_OR_SHIFT"
+        || cur.evolution_verdict === "MIXED_EVOLUTION"
+        || (conf.conflict_points && conf.conflict_points.length)
+        || (conf.change_drivers && conf.change_drivers.length);
+
+      const conflictHtml = showConflict ? `
+        <div class="panel-card" style="border-top:3px solid #DC2626">
+          <strong style="font-size:13.5px;color:#991B1B;display:block;margin-bottom:8px">④ 矛盾冲突研判：观点变化原因与真实论据</strong>
+          ${conf.conflict_summary ? `<div style="font-size:12.5px;color:#7F1D1D;background:#FEF2F2;padding:9px 12px;border-radius:6px;margin-bottom:8px"><strong>核心冲突概述：</strong>${esc(conf.conflict_summary)}</div>` : ""}
+          ${(conf.prior_position || conf.current_position) ? `
+            <div class="dd-conflict-compare">
+              <div class="dd-conflict-box prior">
+                <div style="font-size:11px;font-weight:800;color:#475569;margin-bottom:4px">⏪ 早期立场基线</div>
+                <div>${esc(conf.prior_position || "—")}</div>
+              </div>
+              <div class="dd-conflict-box current">
+                <div style="font-size:11px;font-weight:800;color:#991B1B;margin-bottom:4px">⏩ 近期 / 当前立场</div>
+                <div>${esc(conf.current_position || "—")}</div>
+              </div>
+            </div>
+          ` : ""}
+          ${(conf.conflict_points && conf.conflict_points.length) ? `
+            <div class="filter-label">具体矛盾 / 转向对比点</div>
+            ${conf.conflict_points.map(cp => `
+              <div style="background:#FFFBFB;border:1px solid #FECACA;border-radius:8px;padding:10px 12px;margin-bottom:8px;font-size:12px">
+                <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap">
+                  <strong>${esc(cp.dimension || "分歧维度")}</strong>
+                  <span class="badge badge-expired">${esc(DD_SHIFT_LABELS[cp.shift_type] || cp.shift_type || "口径变化")}</span>
+                </div>
+                <div style="margin-bottom:4px"><strong>早期（${esc(cp.earlier_date || "前期")}）：</strong>${esc(cp.earlier_statement || "")}${renderCitationsInline(cp.earlier_citations)}</div>
+                <div><strong>近期（${esc(cp.later_date || "当前")}）：</strong>${esc(cp.later_statement || "")}${renderCitationsInline(cp.later_citations)}</div>
+              </div>
+            `).join("")}
+          ` : ""}
+          ${(conf.change_drivers && conf.change_drivers.length) ? `
+            <div class="filter-label" style="margin-top:8px">观点变化原因归因与论据支撑</div>
+            ${conf.change_drivers.map(dr => `
+              <div class="dd-driver-card">
+                <div style="display:flex;align-items:center;gap:6px;margin-bottom:5px">
+                  <span class="badge" style="background:#FFF7ED;color:#C2410C;border:1px solid #FDBA74">${esc(dr.driver_category || "变化动因")}</span>
+                </div>
+                <div style="font-size:12.5px;font-weight:700;color:var(--text-primary);margin-bottom:5px">${esc(dr.reason || "")}</div>
+                ${(dr.supporting_arguments && dr.supporting_arguments.length) ? `
+                  <ul style="margin:4px 0 4px 18px;font-size:12px;color:var(--text-secondary);line-height:1.55">
+                    ${dr.supporting_arguments.map(arg => `<li>${esc(arg)}</li>`).join("")}
+                  </ul>
+                ` : ""}
+                ${renderCitationsInline(dr.citations)}
+              </div>
+            `).join("")}
+          ` : ""}
+        </div>
+      ` : `
+        <div style="padding:11px 14px;background:#F8FAFC;border:1px solid var(--border);border-radius:8px;font-size:12.5px;color:var(--text-secondary);margin-bottom:14px">
+          ④ 冲突性排查结论：${esc(conf.conflict_summary || "过去一年未检出显著矛盾冲突或立场反转。")}
+        </div>
+      `;
+
+      const evidenceRows = (cur.evidence_registry || []).map(ev => {
+        const link = ev.original_url && ev.original_url.startsWith("http")
+          ? `<a href="${esc(ev.original_url)}" target="_blank" rel="noopener noreferrer">${esc(ev.title || ev.original_url)} ↗</a>`
+          : (ev.event_id ? `<a href="${esc(buildAuditUrl(ev.event_id))}">${esc(ev.title || ev.event_id)}</a>` : esc(ev.title || ""));
+        return `
+          <tr>
+            <td><code>${esc(ev.evidence_id)}</code></td>
+            <td><code>${esc(ev.source_origin)}</code></td>
+            <td style="font-family:var(--font-mono);font-size:11px">${esc(ev.published_date || "-")}</td>
+            <td>${esc(ev.source_name || "")}</td>
+            <td>${link}</td>
+          </tr>
+        `;
+      }).join("");
+
+      container.innerHTML = `
+        <div style="padding:11px 14px;background:#F1F5F9;border:1px solid var(--border);border-radius:8px;font-size:13px;margin-bottom:10px">
+          <strong>${overallMeta.icon} 综合钻取摘要：</strong>${esc(report.overall_summary || "")}
+        </div>
+
+        <div class="dd-entity-tabs">${tabsHtml}</div>
+
+        <div class="dd-verdict-banner verdict-${esc(cur.evolution_verdict)}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+            <div style="font-size:14.5px;font-weight:800">
+              ${curMeta.icon} ${esc(cur.entity_name)} · ${esc(curMeta.label)}
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:11.5px">
+              <span class="badge badge-dim">置信度 ${Math.round((Number(cur.verdict_confidence || 0)) * 100)}%</span>
+              <span class="badge badge-watching">归档命中 ${(cur.evidence_stats || {}).archive_count || 0} 条</span>
+              <span class="badge badge-private">联网溯源 ${(cur.evidence_stats || {}).web_trace_count || 0} 条</span>
+            </div>
+          </div>
+          <div style="font-size:12.8px;color:var(--text-primary);line-height:1.55;margin-bottom:5px"><strong>时间线综述：</strong>${esc(cur.timeline_overview || "")}</div>
+          <div style="font-size:12.2px;color:var(--text-secondary)"><strong>判定依据：</strong>${esc(cur.verdict_rationale || "")}</div>
+        </div>
+
+        <div class="panel-card">
+          <strong style="font-size:13.5px;display:block;margin-bottom:6px">② 过去 ${report.lookback_days || 365} 天时间线发声与观点演进（共 ${(cur.timeline || []).length} 个节点）</strong>
+          <div class="dd-timeline">${timelineHtml}</div>
+        </div>
+
+        ${consistencyHtml}
+        ${conflictHtml}
+
+        <details style="background:#FFFFFF;border:1px solid var(--border);border-radius:10px;padding:12px 14px">
+          <summary style="cursor:pointer;font-size:12.8px;font-weight:800;color:var(--text-primary)">
+            📎 100% 真实溯源引用清单（${(cur.evidence_registry || []).length} 条原始证据）
+          </summary>
+          <div style="margin-top:10px;overflow-x:auto">
+            <table class="archive-table">
+              <thead><tr><th>编号</th><th>来源类型</th><th>日期</th><th>媒体 / 来源</th><th>标题与真实链接</th></tr></thead>
+              <tbody>${evidenceRows}</tbody>
+            </table>
+          </div>
+        </details>
+      `;
+    }
+
+    async function loadGlobalHistoryList() {
+      const box = document.getElementById("dd-global-history-list");
+      try {
+        const res = await apiFetch("/api/drilldowns");
+        const items = res.items || [];
+        if (!items.length) {
+          box.innerHTML = `<div class="empty-state">暂无历史定向钻取报告，请返回看板点击任意卡片上的「🔬 定向钻取」发起分析。</div>`;
+          return;
+        }
+        box.innerHTML = `
+          <table class="archive-table">
+            <thead><tr><th>生成时间</th><th>聚焦话题 / 实体</th><th>结论</th><th>操作</th></tr></thead>
+            <tbody>
+              ${items.map(it => {
+                const vm = DD_VERDICT_META[it.overall_verdict] || { icon: "📌", label: it.overall_verdict || "--" };
+                return `
+                  <tr>
+                    <td style="font-family:var(--font-mono);font-size:11.5px">${esc(String(it.generated_at || "").slice(0, 16).replace("T", " "))}</td>
+                    <td><strong>${esc(it.topic_focus || it.event_id)}</strong><div style="font-size:11.5px;color:var(--text-muted)">${esc((it.entities || []).join(" · "))}</div></td>
+                    <td>${vm.icon} ${esc(vm.label)}</td>
+                    <td><a class="btn btn-xs btn-orange" href="${esc(buildDrilldownUrl(it.event_id || "", "", it.drilldown_id))}">打开报告</a></td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        `;
+      } catch (err) {
+        box.innerHTML = `<div class="empty-state">加载历史钻取列表失败：${esc(err.message)}</div>`;
+      }
+    }
+
+    async function init() {
+      if (!STATE.eventId && !STATE.presetDrilldownId) {
+        document.getElementById("dd-workbench").style.display = "none";
+        document.getElementById("dd-no-event-panel").style.display = "block";
+        await loadGlobalHistoryList();
+        return;
+      }
+
+      if (STATE.eventId) {
+        markEventReadLocal(STATE.eventId);
+        const cached = getCachedEventPreview(STATE.eventId);
+        if (cached) populateEventBanner(cached);
+
+        document.getElementById("dd-stage-report").innerHTML = `
+          <div class="empty-state" style="padding:28px 18px">
+            点击上方 <strong>「① 识别关键实体与观点」</strong> 可先预览并勾选聚焦实体，或直接点击 <strong>「🔬 执行全流程定向钻取」</strong> 自动完成过去一年时间线演进与共识/冲突归因。
+          </div>
+        `;
+
+        try {
+          const res = await apiFetch(`/api/events/${encodeURIComponent(STATE.eventId)}`);
+          cacheEventPreview(res.event);
+          populateEventBanner(res.event);
+        } catch (err) {
+          if (!cached) {
+            document.getElementById("dd-target-title").textContent = STATE.eventId;
+            document.getElementById("dd-target-meta").textContent = `加载情报详情失败：${err.message}`;
+          }
+        }
+        await refreshDrilldownHistorySelect(STATE.eventId, STATE.presetDrilldownId);
+      }
+
+      if (STATE.presetDrilldownId) {
+        await loadSelectedSavedDrilldown(STATE.presetDrilldownId);
+      }
+    }
+
+    init();
+  </script>
+</body>
+</html>
