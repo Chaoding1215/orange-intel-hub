@@ -682,6 +682,12 @@ def create_app(
     # Root Frontend Entry
     # -----------------------------------------------------------------------
 
+    def _serve_frontend_html(filename: str, fallback_title: str = "Orange Intel Hub") -> HTMLResponse:
+        target = cfg.frontend_dir / filename
+        if target.exists():
+            return HTMLResponse(content=target.read_text(encoding="utf-8"))
+        raise HTTPException(status_code=404, detail=f"Frontend page '{filename}' not found ({fallback_title})")
+
     @app.get("/", response_class=HTMLResponse)
     def serve_frontend() -> HTMLResponse:
         index_file = cfg.frontend_dir / "index.html"
@@ -696,6 +702,49 @@ def create_app(
                 "<p>请生成 <code>frontend/index.html</code> 后刷新页面。</p>"
                 "</body></html>"
             )
+        )
+
+    @app.get("/analysis", response_class=HTMLResponse)
+    @app.get("/analysis.html", response_class=HTMLResponse)
+    def serve_analysis_page() -> HTMLResponse:
+        return _serve_frontend_html("analysis.html", "展开研判")
+
+    @app.get("/drilldown", response_class=HTMLResponse)
+    @app.get("/drilldown.html", response_class=HTMLResponse)
+    def serve_drilldown_page() -> HTMLResponse:
+        return _serve_frontend_html("drilldown.html", "定向钻取")
+
+    @app.get("/audit", response_class=HTMLResponse)
+    @app.get("/audit.html", response_class=HTMLResponse)
+    def serve_audit_page() -> HTMLResponse:
+        return _serve_frontend_html("audit.html", "信源审计")
+
+    @app.get("/brief", response_class=HTMLResponse)
+    @app.get("/brief.html", response_class=HTMLResponse)
+    def serve_brief_page() -> HTMLResponse:
+        return _serve_frontend_html("brief.html", "导出已选简报")
+
+    @app.get("/private", response_class=HTMLResponse)
+    @app.get("/private.html", response_class=HTMLResponse)
+    def serve_private_page() -> HTMLResponse:
+        return _serve_frontend_html("private.html", "上传私有信源")
+
+    @app.get("/assets/{filename}")
+    def serve_frontend_asset(filename: str) -> Response:
+        allowed_assets = {
+            "common.css": "text/css; charset=utf-8",
+            "common.js": "application/javascript; charset=utf-8",
+        }
+        media_type = allowed_assets.get(filename)
+        if not media_type:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        asset_path = cfg.frontend_dir / filename
+        if not asset_path.exists():
+            raise HTTPException(status_code=404, detail="Asset not found")
+        return Response(
+            content=asset_path.read_text(encoding="utf-8"),
+            media_type=media_type,
+            headers={"Cache-Control": "no-cache"},
         )
 
     # -----------------------------------------------------------------------
@@ -759,14 +808,42 @@ def create_app(
 
         search_provider = getattr(llm, "search_provider_name", "gemini_grounding")
 
-        # Resolve daily-job refreshed event IDs (for first-screen 6-card focus) & updated event IDs (for filter pinning)
-        has_explicit_daily = "last_daily_refreshed_event_ids" in state
-        if has_explicit_daily:
-            daily_refreshed_ids = [
-                str(eid)
-                for eid in (state.get("last_daily_refreshed_event_ids") or [])
-                if str(eid) in active_by_id
-            ]
+        # Resolve daily-job refreshed batches (primary active batch + prior-day carryover batches)
+        # & updated event IDs (for filtered-view pinning)
+        server_today = today_utc().isoformat()
+        daily_batches: list[dict[str, Any]] = []
+        raw_batches = state.get("daily_refresh_batches")
+        if isinstance(raw_batches, list):
+            by_date: dict[str, list[str]] = {}
+            for entry in raw_batches:
+                if not isinstance(entry, dict):
+                    continue
+                d = str(entry.get("date") or "")[:10]
+                ids = [
+                    str(eid)
+                    for eid in (entry.get("event_ids") or [])
+                    if str(eid) in active_by_id
+                ]
+                if len(d) == 10 and ids:
+                    by_date[d] = list(dict.fromkeys(by_date.get(d, []) + ids))
+            for d in sorted(by_date.keys(), reverse=True):
+                daily_batches.append({"date": d, "event_ids": by_date[d]})
+        elif "last_daily_refreshed_event_ids" in state:
+            legacy_ids = list(
+                dict.fromkeys(
+                    str(eid)
+                    for eid in (state.get("last_daily_refreshed_event_ids") or [])
+                    if str(eid) in active_by_id
+                )
+            )
+            legacy_date = str(
+                state.get("last_daily_content_date")
+                or state.get("last_daily_run_at")
+                or state.get("last_run_at")
+                or server_today
+            )[:10]
+            if legacy_ids:
+                daily_batches.append({"date": legacy_date or server_today, "event_ids": legacy_ids})
         else:
             # Graceful fallback before the next daily Job writes explicit IDs: use events from latest collection/update day
             dated_pairs: list[tuple[str, str]] = []
@@ -778,9 +855,29 @@ def create_app(
             if dated_pairs:
                 latest_day = max(ts[:10] for ts, _ in dated_pairs)
                 dated_pairs.sort(key=lambda x: x[0], reverse=True)
-                daily_refreshed_ids = [eid for ts, eid in dated_pairs if ts[:10] == latest_day]
-            else:
-                daily_refreshed_ids = []
+                fallback_ids = list(dict.fromkeys(eid for ts, eid in dated_pairs if ts[:10] == latest_day))
+                if fallback_ids:
+                    daily_batches.append({"date": latest_day, "event_ids": fallback_ids})
+
+        if daily_batches:
+            daily_refreshed_ids = list(daily_batches[0]["event_ids"])
+            daily_content_date = str(daily_batches[0]["date"])
+            has_today_daily_refresh = daily_content_date == server_today
+            primary_set = set(daily_refreshed_ids)
+            carryover_daily_ids: list[str] = []
+            carryover_daily_dates: dict[str, str] = {}
+            for b in daily_batches[1:]:
+                b_date = str(b.get("date") or "")[:10]
+                for eid in (b.get("event_ids") or []):
+                    if eid not in primary_set and eid not in carryover_daily_dates:
+                        carryover_daily_ids.append(eid)
+                        carryover_daily_dates[eid] = b_date
+        else:
+            daily_refreshed_ids = []
+            daily_content_date = ""
+            has_today_daily_refresh = False
+            carryover_daily_ids = []
+            carryover_daily_dates = {}
 
         recent_refreshed_ids = [
             str(eid)
@@ -807,8 +904,13 @@ def create_app(
             },
             "state": state,
             "daily_refresh_meta": {
+                "server_date": server_today,
                 "last_daily_run_at": state.get("last_daily_run_at") or state.get("last_run_at"),
+                "daily_content_date": daily_content_date,
+                "has_today_daily_refresh": has_today_daily_refresh,
                 "daily_refreshed_event_ids": daily_refreshed_ids,
+                "carryover_daily_event_ids": carryover_daily_ids,
+                "carryover_daily_dates": carryover_daily_dates,
                 "updated_event_ids": updated_event_ids,
                 "page_size": 6,
             },
@@ -951,11 +1053,33 @@ def create_app(
     # 3. Event Markdown & Snapshot Audit
     # -----------------------------------------------------------------------
 
+    @app.get("/api/events/{event_id}")
+    def get_event_detail(event_id: str) -> dict[str, Any]:
+        event = archive.find_event_by_id(event_id)
+        if not event:
+            raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
+        return {
+            "event_id": event_id,
+            "event": event,
+            "dimensions": load_dimensions(cfg),
+            "storage_backend": archive.storage.backend_name,
+        }
+
+    @app.get("/api/events/{event_id}/analysis")
+    def get_event_adaptive_analysis(event_id: str, force: bool = False) -> dict[str, Any]:
+        from .event_analysis import build_event_analysis
+
+        payload = build_event_analysis(archive, llm, cfg, event_id, force_refresh=force)
+        if not payload:
+            raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
+        return payload
+
     @app.get("/api/events/{event_id}/markdown")
     def get_event_markdown(event_id: str) -> dict[str, Any]:
         doc = archive.get_event_markdown_and_snapshot(event_id)
         if not doc:
             raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
+        doc["storage_backend"] = archive.storage.backend_name
         return doc
 
     def _bg_finalize_archived_events(

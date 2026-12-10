@@ -374,6 +374,62 @@ def compute_lookback_hours(state: dict[str, Any], now: datetime | None = None, m
         return min(48, max_hours)
 
 
+def update_daily_refresh_batches(
+    prev_state: dict[str, Any],
+    run_date: str,
+    run_touched_ids: list[str],
+    max_batches: int = 14,
+    max_ids_per_batch: int = 50,
+) -> tuple[list[dict[str, Any]], list[str], str]:
+    """Maintain chronological non-empty daily refresh batches (newest date first).
+
+    - When ``run_touched_ids`` is non-empty on ``run_date``, merge them into ``run_date``'s
+      batch (preserving earlier runs on the same day, newest IDs first).
+    - When ``run_touched_ids`` is empty, preserve prior batches untouched so previous
+      daily-refreshed pins remain intact when today has no new refreshed content.
+    """
+    batches_by_date: dict[str, list[str]] = {}
+    raw_batches = prev_state.get("daily_refresh_batches")
+    if isinstance(raw_batches, list) and raw_batches:
+        for entry in raw_batches:
+            if not isinstance(entry, dict):
+                continue
+            d = str(entry.get("date") or "")[:10]
+            ids = list(dict.fromkeys(str(eid) for eid in (entry.get("event_ids") or []) if eid))
+            if len(d) == 10 and ids:
+                existing = batches_by_date.get(d, [])
+                batches_by_date[d] = list(dict.fromkeys(existing + ids))[:max_ids_per_batch]
+    else:
+        prev_ids = list(
+            dict.fromkeys(
+                str(eid) for eid in (prev_state.get("last_daily_refreshed_event_ids") or []) if eid
+            )
+        )
+        prev_date = str(
+            prev_state.get("last_daily_content_date")
+            or prev_state.get("last_daily_run_at")
+            or prev_state.get("last_run_at")
+            or ""
+        )[:10]
+        if len(prev_date) == 10 and prev_ids:
+            batches_by_date[prev_date] = prev_ids[:max_ids_per_batch]
+
+    cleaned_touched = list(dict.fromkeys(str(eid) for eid in (run_touched_ids or []) if eid))
+    if len(run_date) == 10 and cleaned_touched:
+        existing_today = batches_by_date.get(run_date, [])
+        batches_by_date[run_date] = list(dict.fromkeys(cleaned_touched + existing_today))[:max_ids_per_batch]
+
+    sorted_dates = sorted(batches_by_date.keys(), reverse=True)[:max_batches]
+    batches = [
+        {"date": d, "event_ids": batches_by_date[d][:max_ids_per_batch]}
+        for d in sorted_dates
+        if batches_by_date[d]
+    ]
+    if batches:
+        return batches, list(batches[0]["event_ids"]), str(batches[0]["date"])
+    return [], [], ""
+
+
 # ---------------------------------------------------------------------------
 # Source Classification & Webpage Content Extraction (Cloud Raw + trafilatura)
 # ---------------------------------------------------------------------------
@@ -2259,26 +2315,20 @@ class IntelCollector:
                     if ev.get("event_id")
                 )
             )
-            prev_daily_date = str(state.get("last_daily_run_at") or "")[:10]
-            prev_daily_ids = [str(eid) for eid in (state.get("last_daily_refreshed_event_ids") or []) if eid]
-            if target_bu == "ALL":
-                daily_refreshed_ids = (
-                    run_touched_ids
-                    if (run_touched_ids or prev_daily_date != now_iso[:10])
-                    else prev_daily_ids
-                )
-            else:
-                daily_refreshed_ids = (
-                    list(dict.fromkeys(run_touched_ids + prev_daily_ids))
-                    if prev_daily_date == now_iso[:10]
-                    else run_touched_ids
-                )
+            run_date = ref_date.isoformat() if ref_date else now_iso[:10]
+            daily_refresh_batches, daily_refreshed_ids, daily_content_date = update_daily_refresh_batches(
+                state,
+                run_date=run_date,
+                run_touched_ids=run_touched_ids,
+            )
             new_state = {
                 "last_run_at": now_iso,
                 "last_mode": "daily",
                 "last_bu_filter": target_bu,
                 "last_daily_run_at": now_iso,
+                "last_daily_content_date": daily_content_date,
                 "last_daily_refreshed_event_ids": daily_refreshed_ids[:50],
+                "daily_refresh_batches": daily_refresh_batches,
                 "last_refreshed_event_ids": run_touched_ids[:50],
                 "last_search_provider": getattr(self.llm, "search_provider_name", "unknown"),
                 "last_window_hours": window_hours,
@@ -2316,6 +2366,7 @@ class IntelCollector:
                 "elapsed_seconds": elapsed_seconds,
                 "budget_exhausted": budget_exhausted,
                 "serpapi_usage": serpapi_usage,
+                "daily_content_date": daily_content_date,
                 "daily_refreshed_event_ids": daily_refreshed_ids[:50],
                 "errors": errors,
                 "state": new_state,

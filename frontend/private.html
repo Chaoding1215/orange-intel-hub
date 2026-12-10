@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>上传私有信源审查台 · Orange Intel Hub</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/assets/common.css" />
+  <style>
+    .priv-upload-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.5fr;
+      gap: 16px;
+    }
+    .drop-zone {
+      border: 2px dashed var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 20px 16px;
+      text-align: center;
+      background: #F8FAFC;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .drop-zone.dragover { border-color: var(--orange); background: var(--orange-soft); }
+    .conflict-compare {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .conflict-col-local {
+      background: #FFFBEB;
+      border: 1px solid #FDE68A;
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-size: 12.2px;
+    }
+    .conflict-col-web {
+      background: #EFF6FF;
+      border: 1px solid #BFDBFE;
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-size: 12.2px;
+    }
+    .inspect-item-card {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow-xs);
+    }
+    .inspect-item-card.verdict-DUPLICATE { border-left: 4px solid #64748B; }
+    .inspect-item-card.verdict-CONFLICT { border-left: 4px solid var(--crimson); }
+    .inspect-item-card.verdict-VERIFIED_OR_EXCLUSIVE { border-left: 4px solid var(--emerald); }
+    .commit-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 14px 18px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      position: sticky;
+      bottom: 14px;
+      box-shadow: var(--shadow-md);
+    }
+    .commit-success-banner {
+      background: #ECFDF5;
+      border: 1px solid #A7F3D0;
+      border-left: 4px solid var(--emerald);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      margin-bottom: 14px;
+      display: none;
+    }
+    @media (max-width: 820px) {
+      .priv-upload-grid, .conflict-compare { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="subpage-header">
+    <div class="subpage-header-inner">
+      <div class="subpage-brand-group">
+        <a href="/" class="brand-mark" title="返回实时情报看板">O</a>
+        <div class="subpage-title-block">
+          <h1>🛡️ 本地私有信息上传审查台</h1>
+          <div class="subpage-subtitle">PRIVATE_LOCAL 入库前串行三步检验：本地历史库余弦查重 → 实时联网权威复核 → 冲突点并列研判</div>
+        </div>
+      </div>
+      <div class="subpage-nav-actions">
+        <a href="/" class="btn btn-sm btn-dark-ghost">← 返回情报看板</a>
+        <button type="button" class="btn btn-sm btn-dark-ghost" onclick="resetWorkbench()">↺ 重置表单</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="subpage-main">
+    <div id="commit-success-banner" class="commit-success-banner"></div>
+
+    <section class="panel-card">
+      <div class="panel-card-head">
+        <div class="panel-card-title">📤 上传文件或粘贴私有情报文本</div>
+        <span style="font-size:11.5px;color:var(--text-muted)">支持 .txt / .md / .json / .pdf（财报、监管 PDF 自动解析）</span>
+      </div>
+
+      <div class="priv-upload-grid">
+        <div>
+          <div class="drop-zone" id="private-drop-zone" onclick="document.getElementById('private-file-input').click()">
+            <input type="file" id="private-file-input" accept=".txt,.md,.json,.pdf" style="display:none" onchange="handlePrivateFileSelected(this.files[0])" />
+            <div style="font-size:26px;margin-bottom:5px">📂</div>
+            <div style="font-weight:700;font-size:13.5px">拖拽或点击选择本地文件</div>
+            <div style="font-size:11.5px;color:var(--text-muted);margin-top:3px">支持 <code>.txt</code> / <code>.md</code> / <code>.json</code> / <code>.pdf</code></div>
+            <div id="private-file-name" style="margin-top:8px;font-size:12px;color:var(--orange-dark);font-weight:700"></div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px">
+            <div>
+              <div class="filter-label">信源标签</div>
+              <input type="text" id="private-source-label" class="input" value="内部访谈/区域周报" />
+            </div>
+            <div>
+              <div class="filter-label">默认归属板块</div>
+              <select id="private-default-bu" class="select">
+                <option value="GROUP">GROUP · 集团整体</option>
+                <option value="FRANCE">FRANCE · 法国</option>
+                <option value="EUROPE">EUROPE · 欧洲</option>
+                <option value="OMEA">OMEA · 中东与非洲</option>
+                <option value="OB" selected>OB · 企业业务</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="filter-label">或直接粘贴多条私有情报文本（按标题 <code>##</code>、<code>---</code> 或空行自动拆分）</div>
+          <textarea id="private-paste-text" class="textarea" rows="8" placeholder="示例：&#10;## Orange Business 欧洲主权云客户沟通纪要&#10;客户透露 Bleu 主权云将于 2027 Q1 在法国完成第二批金融客户迁移..."></textarea>
+        </div>
+      </div>
+
+      <div style="margin-top:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <button type="button" class="btn btn-orange" id="btn-inspect-private" onclick="runPrivateInspection()">🛡️ 执行入库前全面检查</button>
+        <span id="private-inspect-hint" style="font-size:12px;color:var(--text-muted)">串行执行：本地库查重 → 联网检索复核 → 冲突点并列对比，再由人工逐条裁决入库</span>
+      </div>
+
+      <div class="step-indicator" id="private-step-indicator">
+        <div class="step-pill" id="priv-step-1">① 本地历史库余弦查重</div>
+        <div class="step-pill" id="priv-step-2">② 实时联网权威复核</div>
+        <div class="step-pill" id="priv-step-3">③ 冲突点并列研判</div>
+      </div>
+    </section>
+
+    <section id="private-inspect-results"></section>
+
+    <div class="commit-bar" id="private-commit-bar" style="display:none">
+      <span id="private-commit-summary" style="font-size:13px;font-weight:700;color:var(--text-secondary)">待提交：0 条</span>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn btn-outline" onclick="resetWorkbench()">清空重来</button>
+        <button type="button" class="btn btn-emerald" id="btn-commit-private" onclick="commitPrivateDecisions()" disabled>📥 按逐条裁决提交入库</button>
+      </div>
+    </div>
+  </main>
+
+  <div class="toast-stack" id="toast-stack"></div>
+
+  <script src="/assets/common.js"></script>
+  <script>
+    const {
+      esc, apiFetch, showToast, markDashboardDirty, buildAnalysisUrl, buildAuditUrl,
+    } = window.OIH;
+
+    const STATE = {
+      file: null,
+      inspectedItems: [],
+    };
+
+    function handlePrivateFileSelected(file) {
+      if (!file) return;
+      STATE.file = file;
+      document.getElementById("private-file-name").textContent = `已选择文件: ${file.name} (${Math.ceil(file.size / 1024)} KB)`;
+    }
+
+    const dropZone = document.getElementById("private-drop-zone");
+    dropZone.addEventListener("dragover", e => { e.preventDefault(); dropZone.classList.add("dragover"); });
+    dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+    dropZone.addEventListener("drop", e => {
+      e.preventDefault();
+      dropZone.classList.remove("dragover");
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) handlePrivateFileSelected(e.dataTransfer.files[0]);
+    });
+
+    function setPrivateStepState(stage) {
+      const ids = ["priv-step-1", "priv-step-2", "priv-step-3"];
+      ids.forEach((id, idx) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.className = "step-pill";
+        if (stage === 4) el.classList.add("done");
+        else if (idx + 1 < stage) el.classList.add("done");
+        else if (idx + 1 === stage) el.classList.add("running");
+      });
+    }
+
+    function resetWorkbench() {
+      STATE.file = null;
+      STATE.inspectedItems = [];
+      document.getElementById("private-file-input").value = "";
+      document.getElementById("private-file-name").textContent = "";
+      document.getElementById("private-paste-text").value = "";
+      document.getElementById("private-inspect-results").innerHTML = "";
+      document.getElementById("private-commit-bar").style.display = "none";
+      document.getElementById("commit-success-banner").style.display = "none";
+      setPrivateStepState(0);
+    }
+
+    async function runPrivateInspection() {
+      const text = document.getElementById("private-paste-text").value.trim();
+      const sourceLabel = document.getElementById("private-source-label").value.trim() || "本地私有信源";
+      const defaultBu = document.getElementById("private-default-bu").value;
+      if (!STATE.file && !text) {
+        return showToast("请上传 .txt/.md/.json/.pdf 文件或粘贴文本", "error");
+      }
+
+      const btn = document.getElementById("btn-inspect-private");
+      btn.disabled = true;
+      btn.textContent = "⏳ 正在串行执行三步全面检查...";
+      document.getElementById("commit-success-banner").style.display = "none";
+      setPrivateStepState(1);
+      const t1 = setTimeout(() => setPrivateStepState(2), 500);
+      const t2 = setTimeout(() => setPrivateStepState(3), 1100);
+
+      try {
+        let res;
+        if (STATE.file) {
+          const fd = new FormData();
+          fd.append("file", STATE.file);
+          if (text) fd.append("text", text);
+          fd.append("source_label", sourceLabel);
+          fd.append("primary_bu", defaultBu);
+          res = await apiFetch("/api/private-source/inspect", { method: "POST", body: fd });
+        } else {
+          res = await apiFetch("/api/private-source/inspect", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text, source_label: sourceLabel, primary_bu: defaultBu }),
+          });
+        }
+        clearTimeout(t1);
+        clearTimeout(t2);
+        setPrivateStepState(4);
+        STATE.inspectedItems = (res.items || []).map(it => ({
+          ...it,
+          user_decision: it.recommended_decision || "approve",
+        }));
+        renderPrivateInspectionResults();
+      } catch (err) {
+        clearTimeout(t1);
+        clearTimeout(t2);
+        setPrivateStepState(0);
+        showToast(`检查失败: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🛡️ 执行入库前全面检查";
+      }
+    }
+
+    function renderPrivateInspectionResults() {
+      const container = document.getElementById("private-inspect-results");
+      const commitBar = document.getElementById("private-commit-bar");
+      const items = STATE.inspectedItems;
+      if (!items.length) {
+        container.innerHTML = `<div class="empty-state">未解析出有效情报条目。</div>`;
+        commitBar.style.display = "none";
+        return;
+      }
+
+      container.innerHTML = items.map((it, idx) => {
+        const dupInfo = it.step1_local_dedup || {};
+        const webInfo = it.step2_web_verification || {};
+        const confInfo = it.step3_conflict_analysis || {};
+
+        const verdictBadge = it.verdict === "DUPLICATE"
+          ? `<span class="badge" style="background:#E2E8F0;color:#334155">⛔ 重复建议剔除 (本地相似度 ${Math.round((dupInfo.max_similarity || 0) * 100)}%)</span>`
+          : it.verdict === "CONFLICT"
+            ? `<span class="badge" style="background:#FEE2E2;color:#B91C1C">⚠️ 存在明显冲突 · 请人工核对</span>`
+            : `<span class="badge badge-active">✅ 验证通过 / 独家信息</span>`;
+
+        const dupMatches = (dupInfo.matches || []).slice(0, 2).map(m => `
+          <div style="font-size:12px;color:#475569;margin-top:3px">
+            • 相似度 <strong>${Math.round(m.similarity * 100)}%</strong>: [${esc(m.published_date)}][${esc(m.primary_bu)}] ${esc(m.title)}
+          </div>
+        `).join("");
+
+        const conflictsHtml = (confInfo.conflicts || []).map(cf => `
+          <div class="conflict-compare">
+            <div class="conflict-col-local">
+              <div style="font-weight:700;color:#92400E;margin-bottom:3px">📝 本地私有表述（${esc(cf.aspect)}）</div>
+              <div>${esc(cf.local_claim)}</div>
+            </div>
+            <div class="conflict-col-web">
+              <div style="font-weight:700;color:#1E40AF;margin-bottom:3px">🌐 联网权威信源</div>
+              <div>${esc(cf.web_evidence)}</div>
+              ${cf.web_url ? `<div style="margin-top:4px"><a href="${esc(cf.web_url)}" target="_blank" rel="noopener noreferrer">↗ ${esc(cf.web_source_name || cf.web_url)}</a></div>` : ""}
+            </div>
+          </div>
+        `).join("");
+
+        const webLinks = (webInfo.sources || []).map(ws => `
+          <a href="${esc(ws.url)}" target="_blank" rel="noopener noreferrer" class="kw-chip" style="color:var(--cobalt)">↗ ${esc(ws.source_name)}: ${esc((ws.title || "").slice(0, 42))}</a>
+        `).join("");
+
+        return `
+          <div class="inspect-item-card verdict-${esc(it.verdict)}">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span class="badge badge-bu-${esc(it.primary_bu)}">${esc(it.primary_bu)}</span>
+                ${verdictBadge}
+                <strong style="font-size:14px">#${idx + 1} ${esc(it.title)}</strong>
+              </div>
+              <select class="select" style="width:auto;font-weight:700" onchange="setPrivateItemDecision(${idx}, this.value)">
+                <option value="approve" ${it.user_decision === "approve" ? "selected" : ""}>✅ 放行入库 (PRIVATE_LOCAL)</option>
+                <option value="unverified" ${it.user_decision === "unverified" ? "selected" : ""}>🟡 标为内部待核实入库</option>
+                <option value="discard" ${it.user_decision === "discard" ? "selected" : ""}>🗑️ 放弃剔除</option>
+              </select>
+            </div>
+            <div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:8px">${esc(confInfo.note || "")}</div>
+            ${dupMatches ? `<div style="background:#F8FAFC;padding:8px 10px;border-radius:6px;margin-bottom:8px"><strong style="font-size:11.5px">本地库相似条目：</strong>${dupMatches}</div>` : ""}
+            ${conflictsHtml}
+            ${webLinks ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span style="font-size:11.5px;color:var(--text-muted)">联网复核信源：</span>${webLinks}</div>` : ""}
+          </div>
+        `;
+      }).join("");
+
+      commitBar.style.display = "flex";
+      updatePrivateCommitSummary();
+    }
+
+    function setPrivateItemDecision(idx, val) {
+      if (STATE.inspectedItems[idx]) {
+        STATE.inspectedItems[idx].user_decision = val;
+        updatePrivateCommitSummary();
+      }
+    }
+
+    function updatePrivateCommitSummary() {
+      const items = STATE.inspectedItems;
+      const app = items.filter(x => x.user_decision === "approve").length;
+      const unv = items.filter(x => x.user_decision === "unverified").length;
+      const dis = items.filter(x => x.user_decision === "discard").length;
+      document.getElementById("private-commit-summary").textContent =
+        `待提交：放行 ${app} 条 · 内部待核实 ${unv} 条 · 放弃 ${dis} 条`;
+      document.getElementById("btn-commit-private").disabled = (app + unv) === 0;
+    }
+
+    async function commitPrivateDecisions() {
+      const btn = document.getElementById("btn-commit-private");
+      btn.disabled = true;
+      btn.textContent = "⏳ 正在写入归档库...";
+      const payloadItems = STATE.inspectedItems.map(it => ({
+        decision: it.user_decision,
+        title: it.title,
+        content: it.content,
+        summary_points: it.summary_points || [],
+        primary_bu: it.primary_bu || "GROUP",
+        dimensions: it.dimensions || [],
+        importance: it.importance || 3,
+        published_date: it.published_date,
+        source_name: it.source_name || "本地私有信源",
+        evidence_quote: it.evidence_quote || "",
+        conflict_note: it.step3_conflict_analysis ? it.step3_conflict_analysis.note : "",
+      }));
+
+      try {
+        const res = await apiFetch("/api/private-source/commit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: payloadItems }),
+        });
+        markDashboardDirty();
+        const committedIds = res.committed_event_ids || [];
+        const banner = document.getElementById("commit-success-banner");
+        const linksHtml = committedIds.map(eid => `
+          <a class="btn btn-xs btn-outline" href="${esc(buildAnalysisUrl(eid))}">🔎 研判 ${esc(eid)}</a>
+          <a class="btn btn-xs btn-outline" href="${esc(buildAuditUrl(eid))}">📄 审计 ${esc(eid)}</a>
+        `).join("");
+        banner.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <div>
+              <strong style="color:#065F46">✅ 私有信源入库完成：已入库 ${res.committed_count || 0} 条，剔除 ${res.discarded_count || 0} 条</strong>
+              <div style="font-size:12px;color:#047857;margin-top:3px">已通知主看板刷新活跃情报，可直接返回查看或点击下方链接审阅新入库卡片。</div>
+            </div>
+            <a href="/" class="btn btn-sm btn-emerald">← 返回情报看板查看</a>
+          </div>
+          ${linksHtml ? `<div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap">${linksHtml}</div>` : ""}
+        `;
+        banner.style.display = "block";
+        STATE.inspectedItems = [];
+        document.getElementById("private-inspect-results").innerHTML = "";
+        document.getElementById("private-commit-bar").style.display = "none";
+        showToast(`私有信源入库完成：已入库 ${res.committed_count} 条，剔除 ${res.discarded_count} 条`, "success");
+      } catch (err) {
+        showToast(`入库失败: ${err.message}`, "error");
+        updatePrivateCommitSummary();
+      } finally {
+        btn.textContent = "📥 按逐条裁决提交入库";
+      }
+    }
+  </script>
+</body>
+</html>
