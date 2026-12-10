@@ -1,18 +1,13 @@
 {
-  "active_milestone": "PR #27 已合入 staging（同 Tab 跳转、全 5 个独立子页 BFCache/sessionStorage 秒回看板、展开研判 v3 关键词短语战略研判/阈值图谱模式/去除超集翻译/详细页隐藏战略研判、每日定时任务新闻要点预生成）；待在 Staging Cloud Run 验证后由用户确认再合入 main",
-  "staging_ahead_of_main_summary": [
-    "PR #26：定时刷新置顶按日保持（次日已读替换、无新刷新保持不变、未读仅在当日刷新不足6张时补位）+ 5 大核心功能迁至独立 HTML 页面与统一标准配色",
-    "PR #27：全 5 个独立子页统一同 Tab 跳转、消除展开研判「未找到情报」闪现、BFCache + sessionStorage 看板秒回与原位状态恢复",
-    "PR #27：展开研判 v3（新闻页底部战略研判改为关键词短语胶囊；详细页放弃超集翻译且隐藏战略研判，按信源数自动切换 >=4 源图谱 / 2-3 源精简对照 / 1 源事实拆解，支持 DETAIL_GRAPH_MIN_SOURCES 配置；每日定时任务 STEP 3.8 与 --task pregenerate-news 预生成新闻要点缓存）"
-  ],
+  "active_milestone": "PR #28（含 PR #26 + PR #27）已合入 main 触发生产 Cloud Build 发布：定时刷新按日置顶、5 大核心功能独立 HTML 页面解耦与同 Tab 秒回看板、展开研判 v3（关键词短语战略研判 / 阈值图谱模式 / 详细页隐藏战略研判 / 每日定时任务新闻要点预生成）均已对齐生产",
+  "staging_ahead_of_main_summary": [],
   "pending_next_steps": [
-    "在 Staging 环境验证 PR #26 + PR #27（同 Tab 跳转与看板秒回、新闻关键词短语战略研判、详细页 1/2-3/>=4 源三档对照与图谱、定时任务 news_pregen 缓存命中）",
-    "确认 DETAIL_GRAPH_MIN_SOURCES 默认阈值 4 是否符合预期（如需严格 >5 可设为 6）",
-    "验证通过并获用户明确确认后，将 staging 合入 main 发布生产",
+    "确认生产 Cloud Run 最新 Revision 构建部署完成并运行正常",
+    "如需将详细页图谱阈值调整为严格 >5（默认 >=4），可在 Cloud Run 环境变量配置 DETAIL_GRAPH_MIN_SOURCES=6",
     "后续独立规划并实现全站样式与配色主题功能模块"
   ],
   "production_state": {
-    "cloud_run_revision": "PR #21 merged to main (adfb6ab, 2026-12-08 15:30 UTC; prev: orange-intel-hub-00006-rjt)",
+    "cloud_run_revision": "PR #28 merged to main (4718167, 2026-12-10; includes PR #26 + PR #27)",
     "models": "fast=gemini-4-hydrogen / deep=gemini-4-neon",
     "search_provider": "tavily+brave+serpapi (serpapi_enabled=true, monthly_budget=240)",
     "drive_state": "50 active cards, 102 unique active URLs, (50, 3072) aligned embeddings, 0 lingering locks (last synced 2026-12-08)"
