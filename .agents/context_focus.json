@@ -1,9 +1,14 @@
 {
-  "active_milestone": "PR #21 已将 staging（PR #17–#20：看板全链路交互提速、非阻塞异步任务进度条与环境/快照体系）正式合入 main 发布；当前 main 与 staging 已同步，待开展下一阶段需求",
-  "staging_ahead_of_main_summary": [],
+  "active_milestone": "PR #26 已合入 staging（定时刷新按日置顶与次日已读替换/未读补位、5大核心功能独立HTML页面解耦、展开研判双模式内容引擎与统一全站配色）；待在 Staging Cloud Run 验证后由用户确认再合入 main",
+  "staging_ahead_of_main_summary": [
+    "PR #26：定时刷新置顶按日保持，次日已读替换、无新刷新保持不变、未读仅在当日刷新不足6张时补位",
+    "PR #26：展开研判/定向钻取/信源审计/导出已选简报/上传私有信源 5 大功能迁至独立 HTML 页面 + 公共 common.css/common.js",
+    "PR #26：展开研判页重构（新闻一屏动态要点 + 详细多信源收敛分叉对比图谱/超集信源中文全文翻译 + 战略研判置底 + 统一标准配色）"
+  ],
   "pending_next_steps": [
-    "确认生产环境 Cloud Run 最新部署（PR #21 / adfb6ab）运行正常",
-    "保持开发分支在 dev（dev → staging → main），等待下一阶段功能开发或优化任务"
+    "在 Staging 环境验证 PR #26 各项功能（定时刷新次日补位、5个独立子页路由、展开研判新闻/详细双模式与多源对比图谱）",
+    "验证通过并获用户明确确认后，将 staging 合入 main 发布生产",
+    "后续独立规划并实现全站样式与配色主题功能模块"
   ],
   "production_state": {
     "cloud_run_revision": "PR #21 merged to main (adfb6ab, 2026-12-08 15:30 UTC; prev: orange-intel-hub-00006-rjt)",

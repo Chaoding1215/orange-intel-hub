@@ -32,14 +32,14 @@
   <header class="subpage-header">
     <div class="subpage-header-inner">
       <div class="subpage-brand-group">
-        <a href="/" class="brand-mark" title="返回实时情报看板">O</a>
+        <a href="/" class="brand-mark" onclick="return OIH.goBackToDashboard(event)" title="返回实时情报看板">O</a>
         <div class="subpage-title-block">
           <h1 id="brief-page-title">📑 Markdown 专题简报工作台</h1>
           <div class="subpage-subtitle" id="brief-page-sub">支持所选实时/历史/聚类情报一键合成结构化高管简报，100% 保留原始信源链接</div>
         </div>
       </div>
       <div class="subpage-nav-actions">
-        <a href="/" class="btn btn-sm btn-dark-ghost">← 返回情报看板</a>
+        <a href="/" class="btn btn-sm btn-dark-ghost" onclick="return OIH.goBackToDashboard(event)">← 返回情报看板</a>
         <button type="button" class="btn btn-sm btn-dark-ghost" id="btn-copy-brief" onclick="copyBrief()" disabled>📋 复制 Markdown</button>
         <button type="button" class="btn btn-sm btn-orange" id="btn-dl-brief" onclick="downloadBrief()" disabled>⬇️ 下载 .md 文件</button>
       </div>
@@ -145,7 +145,7 @@
     async function generateBrief() {
       if (!STATE.eventIds.length) {
         document.getElementById("brief-rich-view").innerHTML =
-          `<div class="empty-state">尚未传入已选情报列表。请先在情报看板、历史归档或专题聚类中勾选情报后点击「导出已选简报」。<div style="margin-top:12px"><a href="/" class="btn btn-orange">← 返回情报看板</a></div></div>`;
+          `<div class="empty-state">尚未传入已选情报列表。请先在情报看板、历史归档或专题聚类中勾选情报后点击「导出已选简报」。<div style="margin-top:12px"><a href="/" class="btn btn-orange" onclick="return OIH.goBackToDashboard(event)">← 返回情报看板</a></div></div>`;
         return;
       }
 

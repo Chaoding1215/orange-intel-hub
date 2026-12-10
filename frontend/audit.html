@@ -37,16 +37,16 @@
   <header class="subpage-header">
     <div class="subpage-header-inner">
       <div class="subpage-brand-group">
-        <a href="/" class="brand-mark" title="返回实时情报看板">O</a>
+        <a href="/" class="brand-mark" onclick="return OIH.goBackToDashboard(event)" title="返回实时情报看板">O</a>
         <div class="subpage-title-block">
           <h1 id="audit-title">📄 信源审计与 YAML / Markdown 快照</h1>
           <div class="subpage-subtitle" id="audit-sub">100% 真实信源溯源 · YAML Frontmatter · 归档 Markdown 与原文快照</div>
         </div>
       </div>
       <div class="subpage-nav-actions">
-        <a href="/" class="btn btn-sm btn-dark-ghost">← 返回情报看板</a>
-        <a id="nav-analysis-link" href="/analysis" class="btn btn-sm btn-dark-ghost" style="display:none">🔎 展开研判</a>
-        <a id="nav-drilldown-link" href="/drilldown" class="btn btn-sm btn-orange" style="display:none">🔬 定向钻取</a>
+        <a href="/" class="btn btn-sm btn-dark-ghost" onclick="return OIH.goBackToDashboard(event)">← 返回情报看板</a>
+        <a id="nav-analysis-link" href="/analysis" class="btn btn-sm btn-dark-ghost" style="display:none" onclick="prepareCrossPageNav()">🔎 展开研判</a>
+        <a id="nav-drilldown-link" href="/drilldown" class="btn btn-sm btn-orange" style="display:none" onclick="prepareCrossPageNav()">🔬 定向钻取</a>
         <button type="button" class="btn btn-sm btn-dark-ghost" id="btn-copy-code" onclick="copyCurrentCode()" disabled>📋 复制当前源码</button>
         <button type="button" class="btn btn-sm btn-dark-ghost" id="btn-download-md" onclick="downloadCurrentMd()" disabled>⬇️ 下载 .md</button>
       </div>
@@ -66,6 +66,7 @@
     const {
       esc, apiFetch, showToast, copyText, downloadTextFile, renderMarkdownRich,
       markEventReadLocal, getCachedEventPreview, cacheEventPreview,
+      getCachedAuditDoc, cacheAuditDoc,
       buildAnalysisUrl, buildAuditUrl, buildDrilldownUrl,
     } = window.OIH;
 
@@ -80,6 +81,10 @@
       currentCode: "",
       storageBackend: "local",
     };
+
+    function prepareCrossPageNav() {
+      if (STATE.event) cacheEventPreview(STATE.event);
+    }
 
     function buildSourcesRows(ev, sourcesList) {
       const roleLabelMap = { PRIMARY: "主信源", CORROBORATING: "同事件印证", CROSS_REFERENCE: "跨卡片交叉引用" };
@@ -111,7 +116,7 @@
                 ${s.original_url && s.original_url.startsWith("http")
                   ? `<a href="${esc(s.original_url)}" target="_blank" rel="noopener noreferrer">打开原始链接 ↗</a>`
                   : `<code>${esc(s.original_url || "private")}</code>`}
-                <a class="btn btn-xs btn-drilldown" href="${esc(buildDrilldownUrl(ev.event_id, s.source_id || ""))}">🔬 钻取此信源</a>
+                <a class="btn btn-xs btn-drilldown" href="${esc(buildDrilldownUrl(ev.event_id, s.source_id || ""))}" onclick="prepareCrossPageNav()">🔬 钻取此信源</a>
               </div>
             </td>
           </tr>
@@ -215,13 +220,42 @@
       ddLink.style.display = "inline-flex";
     }
 
+    function applyAuditDoc(doc, cachedPreview = null) {
+      STATE.storageBackend = doc.storage_backend || "local";
+      const ev = doc.event || cachedPreview || { event_id: EVENT_ID };
+      STATE.event = ev;
+      STATE.md = doc.markdown || "";
+      STATE.snap = doc.snapshot || "（该事件暂无独立网页快照文件）";
+      cacheEventPreview(ev);
+      updateHeader(ev, doc.markdown_path || "");
+
+      const sourcesList = doc.sources_enriched || ev.sources || [];
+      if (document.getElementById("audit-sources-tbody") && document.getElementById("audit-rich-view")) {
+        document.getElementById("audit-sources-tbody").innerHTML = buildSourcesRows(ev, sourcesList);
+      } else {
+        renderShell(ev, sourcesList, "");
+      }
+      document.getElementById("btn-copy-code").disabled = false;
+      document.getElementById("btn-download-md").disabled = false;
+      switchAuditTab(STATE.activeTab);
+    }
+
     async function init() {
       if (!EVENT_ID) {
         document.getElementById("audit-body").innerHTML =
-          `<div class="empty-state">缺少 <code>event_id</code> 参数，请从看板选择情报卡片进入信源审计。<div style="margin-top:12px"><a href="/" class="btn btn-orange">← 返回情报看板</a></div></div>`;
+          `<div class="empty-state">缺少 <code>event_id</code> 参数，请从看板选择情报卡片进入信源审计。<div style="margin-top:12px"><a href="/" class="btn btn-orange" onclick="return OIH.goBackToDashboard(event)">← 返回情报看板</a></div></div>`;
         return;
       }
       markEventReadLocal(EVENT_ID);
+
+      // 1. Instant 0ms hydrate from cached audit doc if previously viewed
+      const cachedDoc = getCachedAuditDoc(EVENT_ID);
+      if (cachedDoc) {
+        applyAuditDoc(cachedDoc);
+        return;
+      }
+
+      // 2. Instant 0ms preview hydrate from dashboard sessionStorage
       const cached = getCachedEventPreview(EVENT_ID);
       if (cached) {
         STATE.event = cached;
@@ -234,30 +268,15 @@
 
       try {
         const doc = await apiFetch(`/api/events/${encodeURIComponent(EVENT_ID)}/markdown`);
-        STATE.storageBackend = doc.storage_backend || "local";
-        const ev = doc.event || cached || { event_id: EVENT_ID };
-        STATE.event = ev;
-        STATE.md = doc.markdown || "";
-        STATE.snap = doc.snapshot || "（该事件暂无独立网页快照文件）";
-        cacheEventPreview(ev);
-        updateHeader(ev, doc.markdown_path || "");
-
-        const sourcesList = doc.sources_enriched || ev.sources || [];
-        if (cached && document.getElementById("audit-sources-tbody")) {
-          document.getElementById("audit-sources-tbody").innerHTML = buildSourcesRows(ev, sourcesList);
-        } else {
-          renderShell(ev, sourcesList, "");
-        }
-        document.getElementById("btn-copy-code").disabled = false;
-        document.getElementById("btn-download-md").disabled = false;
-        switchAuditTab(STATE.activeTab);
+        cacheAuditDoc(EVENT_ID, doc);
+        applyAuditDoc(doc, cached);
       } catch (err) {
         const richEl = document.getElementById("audit-rich-view");
         if (cached && richEl) {
           richEl.innerHTML = `<div class="empty-state">归档原文加载失败：${esc(err.message)}</div>`;
         } else {
           document.getElementById("audit-body").innerHTML =
-            `<div class="empty-state">加载信源审计失败：${esc(err.message)}<div style="margin-top:12px"><a href="/" class="btn btn-orange">← 返回情报看板</a></div></div>`;
+            `<div class="empty-state">加载信源审计失败：${esc(err.message)}<div style="margin-top:12px"><a href="/" class="btn btn-orange" onclick="return OIH.goBackToDashboard(event)">← 返回情报看板</a></div></div>`;
         }
       }
     }

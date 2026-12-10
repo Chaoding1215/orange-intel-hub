@@ -3883,34 +3883,37 @@ def test_standalone_frontend_pages_and_event_detail_api(isolated_settings: Setti
     assert client.get("/api/events/nonexistent_evt_999").status_code == 404
 
 
-def test_event_adaptive_analysis_news_and_detail_modes(isolated_settings: Settings) -> None:
-    """Verify GET /api/events/{id}/analysis switches cleanly between MULTI_SOURCE_COMPARE and SUPERSET_TRANSLATION."""
+def test_event_adaptive_analysis_news_and_detail_modes(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify v3 analysis: keyword-phrase outlook, threshold-gated graph/list/single detail modes (no superset translation), and daily pre-generation."""
     from fastapi.testclient import TestClient
     from backend.app import create_app
+    from backend.cloud_job import run_job_task
     from backend.config_utils import today_utc
+    from backend.event_analysis import clear_analysis_mem_cache, pregenerate_news_analyses
 
+    clear_analysis_mem_cache()
     today_iso = today_utc().isoformat()
     archive = ArchiveEngine(isolated_settings)
 
-    # Event 1: Two sources with distinct differentiated details -> MULTI_SOURCE_COMPARE
+    # Event 1: 2-source event (< 4 default graph threshold) -> MULTI_SOURCE_LIST (no superset translation)
     snap_a = "snapshots/2026-12/src_a_ranco.md"
     snap_b = "snapshots/2026-12/src_b_ranco.md"
     archive.storage.write_text(
         snap_a,
         "# Expansion RANco\n\n"
         "Orange Spain and Vodafone Spain resumed talks to merge mobile access networks into a RANco controlled by Orange.\n\n"
-        "On 3.5 GHz spectrum sites, Telefonica operates 11050 towers while Orange runs 5980 and Vodafone 2870 sites across urban Spain.\n\n"
-        "Orange lost 513000 mobile lines between January and October due to aggressive pricing from Romanian rival Digi.",
+        "On 3.5 GHz spectrum sites, Telefonica operates 11050 towers while Orange runs 5980 and Vodafone 2870 sites across urban Spain.",
     )
     archive.storage.write_text(
         snap_b,
         "# Reuters RANco Financing\n\n"
         "Orange Spain and Vodafone Spain are negotiating a joint mobile RANco vehicle expected to launch in 2027.\n\n"
-        "Banking advisors indicate the deal avoids balance-sheet debt consolidation, mirroring the earlier PremiumFiber joint venture with Singapore fund GIC.\n\n"
         "Spanish antitrust regulator CNMC is expected to scrutinize wholesale spectrum remedies and minority governance safeguards.",
     )
 
-    e_diff = archive.ingest_event(
+    e_two = archive.ingest_event(
         {
             "title": "Orange 西班牙与 Vodafone 西班牙拟合建控股 RANco",
             "published_at": f"{today_iso}T08:00:00Z",
@@ -3925,7 +3928,7 @@ def test_event_adaptive_analysis_news_and_detail_modes(isolated_settings: Settin
                 "时间线：目前重启谈判，预计 2027 年落地。",
             ],
             "strategic_significance": "显著降低西班牙双网运维与铁塔租赁成本，强化对低价竞争对手 Digi 的防线。",
-            "future_impact": "2027 年若获监管放行，将重塑欧洲多国移动网络共享范式。",
+            "future_impact": "2027 年若获 CNMC 监管放行，将重塑欧洲多国移动网络共享范式。",
             "source_channel": "MAINSTREAM_MEDIA",
             "source_name": "Expansion",
             "original_url": "https://expansion.com/orange-vodafone-ranco",
@@ -3954,22 +3957,62 @@ def test_event_adaptive_analysis_news_and_detail_modes(isolated_settings: Settin
         _unit_vec(2),
     )["event_id"]
 
-    # Event 2: Source 1 is a complete superset of Source 2 -> SUPERSET_TRANSLATION
-    snap_sup = "snapshots/2026-12/src_sup.md"
-    snap_sub = "snapshots/2026-12/src_sub.md"
+    # Event 2: 4-source event (>= 4 default graph threshold) -> MULTI_SOURCE_GRAPH
+    snap_4 = []
+    for i in range(4):
+        sp = f"snapshots/2026-12/src_graph_{i}.md"
+        archive.storage.write_text(
+            sp,
+            f"# Source {i + 1}\n\n"
+            f"Orange Group Q4 2026 strategic update reported unique metric {100 + i * 25} million euros in segment {i + 1}.\n\n"
+            f"Analysts highlighted regional expansion milestone {2027 + i} across Europe and OMEA markets.",
+        )
+        snap_4.append(sp)
+
+    e_graph = archive.ingest_event(
+        {
+            "title": "Orange 集团发布 2026 年度战略更新与资本开支指引",
+            "published_at": f"{today_iso}T09:30:00Z",
+            "published_date": today_iso,
+            "primary_bu": "GROUP",
+            "dimensions": ["FINANCIAL_EARNINGS"],
+            "importance": 5,
+            "summary": "Orange 集团公布年度战略更新，上调自由现金流指引并明确欧洲光纤与 OMEA 移动增长目标。",
+            "summary_points": [
+                "现金流目标：有机现金流指引上调至 40 亿欧元以上。",
+                "区域引擎：OMEA 保持双位数营收增长，法国光纤渗透率持续提升。",
+            ],
+            "strategic_significance": "强化集团自由现金流护城河，支撑高股息与资本开支平衡。",
+            "future_impact": "2027 年估值修复窗口打开，提升欧洲电信板块配置吸引力。",
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/2026-strategy-update",
+            "snapshot_path": snap_4[0],
+            "sources": [
+                {
+                    "source_id": f"src_g_{i}",
+                    "source_name": name,
+                    "source_channel": "OFFICIAL" if i == 0 else "MAINSTREAM_MEDIA",
+                    "published_at": f"{today_iso}T09:{30 + i:02d}:00Z",
+                    "original_url": f"https://example.com/orange-strategy-{i}",
+                    "snapshot_path": snap_4[i],
+                    "role": "PRIMARY" if i == 0 else "CORROBORATING",
+                }
+                for i, name in enumerate(["Orange Newsroom", "Reuters", "Bloomberg", "Mobile World Live"])
+            ],
+        },
+        _unit_vec(7),
+    )["event_id"]
+
+    # Event 3: Single-source event -> SINGLE_SOURCE_DETAIL (no full-text translation)
+    snap_single = "snapshots/2026-12/src_single.md"
     archive.storage.write_text(
-        snap_sup,
+        snap_single,
         "# Orange Business Sovereign Cloud\n\n"
-        "Orange Business launched the Bleu sovereign cloud platform in France with Capgemini and Microsoft technology.\n\n"
-        "The platform targets SecNumCloud certification from ANSSI to serve public sector hospitals, ministries, and regulated banks.\n\n"
-        "Initial commercial migrations begin in Q1 2027 with dedicated sovereign data centers in Paris and Marseille.",
+        "Orange Business launched the Bleu sovereign cloud platform in France with Capgemini targeting SecNumCloud certification.\n\n"
+        "Initial commercial migrations begin in Q1 2027 with dedicated data centers in Paris and Marseille.",
     )
-    archive.storage.write_text(
-        snap_sub,
-        "# Brief Wire\n\n"
-        "Orange Business launched the Bleu sovereign cloud platform in France with Capgemini targeting SecNumCloud certification from ANSSI.",
-    )
-    e_sup = archive.ingest_event(
+    e_single = archive.ingest_event(
         {
             "title": "Orange Business 推进 Bleu 主权云商用落地",
             "published_at": f"{today_iso}T10:00:00Z",
@@ -3987,65 +4030,125 @@ def test_event_adaptive_analysis_news_and_detail_modes(isolated_settings: Settin
             "source_channel": "OFFICIAL",
             "source_name": "orange-business.com",
             "original_url": "https://orange-business.com/bleu-sovereign-cloud",
-            "snapshot_path": snap_sup,
-            "sources": [
-                {
-                    "source_id": "src_ob_full",
-                    "source_name": "orange-business.com",
-                    "source_channel": "OFFICIAL",
-                    "published_at": f"{today_iso}T10:00:00Z",
-                    "original_url": "https://orange-business.com/bleu-sovereign-cloud",
-                    "snapshot_path": snap_sup,
-                    "role": "PRIMARY",
-                },
-                {
-                    "source_id": "src_wire_short",
-                    "source_name": "TelecomWire",
-                    "source_channel": "MAINSTREAM_MEDIA",
-                    "published_at": f"{today_iso}T10:30:00Z",
-                    "original_url": "https://telecomwire.example/bleu-brief",
-                    "snapshot_path": snap_sub,
-                    "role": "CORROBORATING",
-                },
-            ],
+            "snapshot_path": snap_single,
+            "evidence_quote": "Bleu targets SecNumCloud certification with initial migrations in Q1 2027.",
         },
         _unit_vec(11),
     )["event_id"]
     archive.rebuild_active_feed()
 
-    app = create_app(settings=isolated_settings, llm_client=DeterministicStubLLM())
+    llm_stub = DeterministicStubLLM()
+    app = create_app(settings=isolated_settings, llm_client=llm_stub)
     client = TestClient(app)
 
-    # 1. Multi-source differentiated event -> MULTI_SOURCE_COMPARE + one-screen news + bottom strategic outlook
-    r1 = client.get(f"/api/events/{e_diff}/analysis")
-    assert r1.status_code == 200
-    a1 = r1.json()["analysis"]
-    assert a1["from_cache"] is False
-    assert a1["news"]["lead_summary"]
-    assert len(a1["news"]["bullets"]) >= 2
-    assert a1["news"]["char_count"] <= 560
-    assert a1["detail"]["detail_mode"] == "MULTI_SOURCE_COMPARE"
-    assert len(a1["detail"]["consensus_points"]) >= 1
-    assert len(a1["detail"]["source_differences"]) == 2
-    assert a1["strategic_outlook"]["strategic_significance"]
-    assert a1["strategic_outlook"]["future_impact"]
+    # 1. Pre-generate News analyses via scheduled job helper -> first API call hits cache immediately!
+    pregen = pregenerate_news_analyses(archive, llm_stub, isolated_settings, [e_two, e_graph, e_single], max_events=10)
+    assert pregen["generated"] == 3
+    assert pregen["failed"] == 0
 
-    # Cache hit on repeat call, bypassed when force=true
-    r1_cached = client.get(f"/api/events/{e_diff}/analysis")
-    assert r1_cached.status_code == 200
-    assert r1_cached.json()["analysis"]["from_cache"] is True
-    r1_forced = client.get(f"/api/events/{e_diff}/analysis?force=true")
-    assert r1_forced.status_code == 200
-    assert r1_forced.json()["analysis"]["from_cache"] is False
+    r_pregen_hit = client.get(f"/api/events/{e_two}/analysis?section=news")
+    assert r_pregen_hit.status_code == 200
+    a_news = r_pregen_hit.json()["analysis"]
+    assert a_news["from_cache"] is True
+    assert a_news["news_ready"] is True
+    assert not a_news.get("detail_ready")
+    assert a_news["news"]["lead_summary"]
+    assert len(a_news["news"]["bullets"]) >= 2
+    assert a_news["news"]["char_count"] <= 560
+    # Keyword-phrase strategic outlook items are populated and concise
+    sig_phrases = a_news["strategic_outlook"]["significance_phrases"]
+    imp_phrases = a_news["strategic_outlook"]["impact_phrases"]
+    assert len(sig_phrases) >= 1 and len(imp_phrases) >= 1
+    assert all(len(p["keyword"]) <= 8 and len(p["note"]) <= 26 for p in sig_phrases + imp_phrases)
 
-    # 2. Superset/convergent multi-source event -> SUPERSET_TRANSLATION selecting the richer superset source
-    r2 = client.get(f"/api/events/{e_sup}/analysis")
-    assert r2.status_code == 200
-    a2 = r2.json()["analysis"]
-    assert a2["detail"]["detail_mode"] == "SUPERSET_TRANSLATION"
-    assert a2["detail"]["superset_source_name"] == "orange-business.com"
-    assert len(a2["detail"]["translation_paragraphs"]) >= 2
-    assert a2["detail"]["paragraph_count"] == len(a2["detail"]["translation_paragraphs"])
+    # 2. Detail mode for 2-source event (< 4 threshold) -> MULTI_SOURCE_LIST (no superset translation)
+    r_two_detail = client.get(f"/api/events/{e_two}/analysis?section=detail")
+    assert r_two_detail.status_code == 200
+    d_two = r_two_detail.json()["analysis"]["detail"]
+    assert d_two["detail_mode"] == "MULTI_SOURCE_LIST"
+    assert d_two["graph_min_sources"] == 4
+    assert "translation_paragraphs" not in d_two
+    assert len(d_two["consensus_points"]) >= 1
+    assert len(d_two["source_differences"]) == 2
+
+    # 3. Detail mode for 4-source event (>= 4 threshold) -> MULTI_SOURCE_GRAPH
+    r_graph = client.get(f"/api/events/{e_graph}/analysis?section=detail")
+    assert r_graph.status_code == 200
+    d_graph = r_graph.json()["analysis"]["detail"]
+    assert d_graph["detail_mode"] == "MULTI_SOURCE_GRAPH"
+    assert d_graph["source_count"] == 4
+    assert len(d_graph["source_differences"]) == 4
+
+    # Env override DETAIL_GRAPH_MIN_SOURCES=6 switches 4-source event back to MULTI_SOURCE_LIST
+    monkeypatch.setenv("DETAIL_GRAPH_MIN_SOURCES", "6")
+    r_graph_thresh6 = client.get(f"/api/events/{e_graph}/analysis?section=detail")
+    assert r_graph_thresh6.status_code == 200
+    assert r_graph_thresh6.json()["analysis"]["detail"]["detail_mode"] == "MULTI_SOURCE_LIST"
+    assert r_graph_thresh6.json()["analysis"]["detail"]["graph_min_sources"] == 6
+    monkeypatch.delenv("DETAIL_GRAPH_MIN_SOURCES", raising=False)
+
+    # 4. Detail mode for 1-source event -> SINGLE_SOURCE_DETAIL (no superset translation)
+    r_single = client.get(f"/api/events/{e_single}/analysis?section=detail")
+    assert r_single.status_code == 200
+    d_single = r_single.json()["analysis"]["detail"]
+    assert d_single["detail_mode"] == "SINGLE_SOURCE_DETAIL"
+    assert "translation_paragraphs" not in d_single
+    assert len(d_single["source_differences"]) == 1
+    assert len(d_single["source_differences"][0]["unique_points"]) >= 1
+
+    # 5. Cloud Run Job task `pregenerate-news` is idempotent (hits cache on already pre-generated events)
+    job_res = run_job_task("pregenerate-news", settings=isolated_settings, llm_client=llm_stub)
+    assert job_res["status"] == "ok"
+    assert job_res["news_pregen"]["cache_hits"] == 3
+    assert job_res["news_pregen"]["generated"] == 0
 
 
+def test_same_tab_navigation_and_instant_return_wiring() -> None:
+    """Verify all 5 standalone pages use same-tab navigation, BFCache/sessionStorage instant return, and v3 analysis UI rules."""
+    frontend_dir = DEFAULT_BASE_DIR / "frontend"
+    common_js = (frontend_dir / "common.js").read_text(encoding="utf-8")
+    index_html = (frontend_dir / "index.html").read_text(encoding="utf-8")
+    analysis_html = (frontend_dir / "analysis.html").read_text(encoding="utf-8")
+
+    # common.js defaults to same-tab navigation (newTab = false) and exposes cache/back helpers
+    for fn in ("openAnalysisPage", "openAuditPage", "openDrilldownPage", "openBriefPage", "openPrivatePage"):
+        assert f"{fn}(" in common_js
+        assert "newTab = true" not in common_js
+    for helper in (
+        "goBackToDashboard",
+        "saveDashboardCache",
+        "loadDashboardCache",
+        "saveNavState",
+        "loadNavState",
+        "cacheAnalysisResult",
+        "getCachedAnalysisResult",
+        "cacheAuditDoc",
+        "getCachedAuditDoc",
+    ):
+        assert helper in common_js
+
+    # index.html never passes newTab=true for standalone pages, and wires boot cache + pageshow sync
+    assert "openAnalysisPage(eventId, ev, false)" in index_html
+    assert "openAuditPage(eventId, ev, false)" in index_html
+    assert 'openDrilldownPage(eventId || "", presetSourceId || "", presetDrilldownId || "", ev, false)' in index_html
+    assert "openPrivatePage(false)" in index_html
+    assert "openBriefPage(" in index_html
+    assert ", true)" not in "\n".join(
+        ln for ln in index_html.splitlines() if "window.OIH.open" in ln
+    )
+    assert "bootDashboard()" in index_html
+    assert 'addEventListener("pageshow"' in index_html
+
+    # All 5 standalone pages wire OIH.goBackToDashboard for instant return
+    for fname in ("analysis.html", "audit.html", "drilldown.html", "brief.html", "private.html"):
+        html = (frontend_dir / fname).read_text(encoding="utf-8")
+        assert "OIH.goBackToDashboard(event)" in html, f"{fname} missing OIH.goBackToDashboard(event)"
+
+    # analysis.html v3 UI guarantees: no superset translation, keyword-phrase outlook only on News tab
+    assert "SUPERSET_TRANSLATION" not in analysis_html
+    assert "MULTI_SOURCE_GRAPH" in analysis_html
+    assert "MULTI_SOURCE_LIST" in analysis_html
+    assert "SINGLE_SOURCE_DETAIL" in analysis_html
+    assert "outlook-kw-pill" in analysis_html
+    assert 'if (STATE.activeTab !== "news") return "";' in analysis_html
 

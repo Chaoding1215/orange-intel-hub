@@ -1066,10 +1066,21 @@ def create_app(
         }
 
     @app.get("/api/events/{event_id}/analysis")
-    def get_event_adaptive_analysis(event_id: str, force: bool = False) -> dict[str, Any]:
+    def get_event_adaptive_analysis(
+        event_id: str,
+        section: str = "all",
+        force: bool = False,
+    ) -> dict[str, Any]:
         from .event_analysis import build_event_analysis
 
-        payload = build_event_analysis(archive, llm, cfg, event_id, force_refresh=force)
+        payload = build_event_analysis(
+            archive,
+            llm,
+            cfg,
+            event_id,
+            section=section,
+            force_refresh=force,
+        )
         if not payload:
             raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
         return payload

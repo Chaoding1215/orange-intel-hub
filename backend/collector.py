@@ -2321,6 +2321,40 @@ class IntelCollector:
                 run_date=run_date,
                 run_touched_ids=run_touched_ids,
             )
+
+            # STEP 3.8: Pre-generate News tab bullets & keyword-phrase outlook for touched/pinned events
+            news_pregen: dict[str, Any] = {
+                "attempted": 0,
+                "generated": 0,
+                "cache_hits": 0,
+                "failed": 0,
+                "skipped_budget": 0,
+                "elapsed_seconds": 0.0,
+            }
+            active_top_ids = [
+                str(ev.get("event_id") or "")
+                for ev in (active_payload.get("events") or [])[:12]
+                if ev.get("event_id")
+            ]
+            pregen_targets = list(dict.fromkeys([*run_touched_ids, *daily_refreshed_ids[:12], *active_top_ids]))
+            if pregen_targets and (_remaining_budget() > 15.0 or not getattr(self.llm, "has_gemini_key", False)):
+                try:
+                    from .event_analysis import pregenerate_news_analyses
+
+                    news_pregen = pregenerate_news_analyses(
+                        self.archive,
+                        self.llm,
+                        self.settings,
+                        pregen_targets,
+                        max_events=12,
+                        max_workers=3,
+                        budget_seconds=min(90.0, max(15.0, _remaining_budget() - 10.0)),
+                    )
+                except Exception as exc:
+                    logger.warning("Daily news analysis pre-generation failed: %s", exc)
+                    errors.append(f"news_pregen:{exc}")
+
+            elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
             new_state = {
                 "last_run_at": now_iso,
                 "last_mode": "daily",
@@ -2330,6 +2364,7 @@ class IntelCollector:
                 "last_daily_refreshed_event_ids": daily_refreshed_ids[:50],
                 "daily_refresh_batches": daily_refresh_batches,
                 "last_refreshed_event_ids": run_touched_ids[:50],
+                "last_news_pregen": news_pregen,
                 "last_search_provider": getattr(self.llm, "search_provider_name", "unknown"),
                 "last_window_hours": window_hours,
                 "last_new_events_count": len(inserted_events),
@@ -2362,6 +2397,7 @@ class IntelCollector:
                 "watchlist_hits": watchlist_hits,
                 "expired_watchlist_ids": expired_ids,
                 "auto_archive": auto_arc,
+                "news_pregen": news_pregen,
                 "total_active_30d": active_payload["total"],
                 "elapsed_seconds": elapsed_seconds,
                 "budget_exhausted": budget_exhausted,

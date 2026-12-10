@@ -139,8 +139,34 @@ def run_job_task(
             "followup_hits_count": daily.get("followup_hits_count", 0),
             "watchlist_hits": len(daily.get("watchlist_hits") or []),
             "auto_archive": daily.get("auto_archive"),
+            "news_pregen": daily.get("news_pregen"),
             "total_active_30d": daily.get("total_active_30d", 0),
             "error_count": len(daily.get("errors") or []),
+        }
+    elif task == "pregenerate-news":
+        from .event_analysis import pregenerate_news_analyses
+
+        llm = llm_client or LLMSearchClient(cfg)
+        feed, _ = archive.load_active_feed(include_embeddings=False)
+        event_ids = [
+            str(ev.get("event_id") or "")
+            for ev in (feed.get("events") or [])
+            if ev.get("event_id")
+        ]
+        pregen = pregenerate_news_analyses(
+            archive,
+            llm,
+            cfg,
+            event_ids,
+            max_events=24,
+            max_workers=3,
+            budget_seconds=180.0,
+        )
+        result = {
+            "status": "ok",
+            "task": "pregenerate-news",
+            "storage": storage_desc,
+            "news_pregen": pregen,
         }
     else:
         raise ValueError(f"Unsupported Cloud Run Job task: {task}")
@@ -153,11 +179,12 @@ def run_job_task(
 def main(argv: list[str] | None = None) -> int:
     _configure_logging()
     default_task = (os.getenv("JOB_TASK") or "daily").strip().lower()
+    valid_tasks = ("daily", "monthly-cluster", "auto-archive", "sync-config", "pregenerate-news", "healthcheck")
     parser = argparse.ArgumentParser(description="Orange Group Intelligence Hub Cloud Run Job Runner")
     parser.add_argument(
         "--task",
-        choices=["daily", "monthly-cluster", "auto-archive", "sync-config", "healthcheck"],
-        default=default_task if default_task in ("daily", "monthly-cluster", "auto-archive", "sync-config", "healthcheck") else "daily",
+        choices=list(valid_tasks),
+        default=default_task if default_task in valid_tasks else "daily",
         help="Job task to execute (overrides JOB_TASK env var)",
     )
     parser.add_argument("--bu", default=os.getenv("JOB_BU", "ALL"), help="BU filter for daily task")
