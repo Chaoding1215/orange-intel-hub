@@ -3,8 +3,13 @@
 
   const PREFS_KEY = "orange_intel_prefs_v1";
   const PREVIEW_CACHE_PREFIX = "oih_event_preview_";
+  const ANALYSIS_CACHE_PREFIX = "oih_analysis_cache_v3_";
+  const AUDIT_CACHE_PREFIX = "oih_audit_doc_v1_";
+  const DASHBOARD_CACHE_KEY = "oih_dashboard_cache_v1";
+  const NAV_STATE_KEY = "oih_dashboard_nav_state_v1";
   const BRIEF_DRAFT_PREFIX = "oih_brief_draft_";
   const DASHBOARD_DIRTY_KEY = "oih_dashboard_dirty_at";
+  const SUBPAGE_CACHE_TTL_MS = 10 * 60 * 1000;
 
   const BU_LABELS = {
     ALL: "全部板块",
@@ -176,13 +181,38 @@
     return isStarred;
   }
 
+  function _safeSessionSet(key, value) {
+    const serialized = typeof value === "string" ? value : JSON.stringify(value);
+    try {
+      sessionStorage.setItem(key, serialized);
+      return true;
+    } catch {
+      // Prune older subpage caches if storage quota is tight, then retry once
+      try {
+        const removable = [];
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const k = sessionStorage.key(i);
+          if (!k || k === key || k === DASHBOARD_CACHE_KEY || k === NAV_STATE_KEY) continue;
+          if (
+            k.startsWith(ANALYSIS_CACHE_PREFIX) ||
+            k.startsWith(AUDIT_CACHE_PREFIX) ||
+            k.startsWith(PREVIEW_CACHE_PREFIX)
+          ) {
+            removable.push(k);
+          }
+        }
+        removable.forEach(k => sessionStorage.removeItem(k));
+        sessionStorage.setItem(key, serialized);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
   function cacheEventPreview(ev) {
     if (!ev || !ev.event_id) return;
-    try {
-      sessionStorage.setItem(PREVIEW_CACHE_PREFIX + ev.event_id, JSON.stringify(ev));
-    } catch {
-      // ignore quota errors
-    }
+    _safeSessionSet(PREVIEW_CACHE_PREFIX + ev.event_id, ev);
   }
 
   function getCachedEventPreview(eventId) {
@@ -190,6 +220,95 @@
     try {
       const raw = sessionStorage.getItem(PREVIEW_CACHE_PREFIX + eventId);
       return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveDashboardCache(dashboard) {
+    if (!dashboard || typeof dashboard !== "object") return;
+    let dirtyAt = "";
+    try { dirtyAt = localStorage.getItem(DASHBOARD_DIRTY_KEY) || ""; } catch {}
+    _safeSessionSet(DASHBOARD_CACHE_KEY, {
+      savedAt: Date.now(),
+      dirtyAt,
+      data: dashboard,
+    });
+  }
+
+  function loadDashboardCache() {
+    try {
+      const raw = sessionStorage.getItem(DASHBOARD_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.data || typeof parsed.data !== "object") return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveNavState(state) {
+    if (!state || typeof state !== "object") return;
+    _safeSessionSet(NAV_STATE_KEY, { savedAt: Date.now(), ...state });
+  }
+
+  function loadNavState() {
+    try {
+      const raw = sessionStorage.getItem(NAV_STATE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function cacheAnalysisResult(eventId, payload) {
+    if (!eventId || !payload) return;
+    _safeSessionSet(ANALYSIS_CACHE_PREFIX + eventId, {
+      savedAt: Date.now(),
+      data: payload,
+    });
+  }
+
+  function getCachedAnalysisResult(eventId) {
+    if (!eventId) return null;
+    try {
+      const raw = sessionStorage.getItem(ANALYSIS_CACHE_PREFIX + eventId);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.data) return null;
+      if (Date.now() - Number(parsed.savedAt || 0) > SUBPAGE_CACHE_TTL_MS) {
+        sessionStorage.removeItem(ANALYSIS_CACHE_PREFIX + eventId);
+        return null;
+      }
+      return parsed.data;
+    } catch {
+      return null;
+    }
+  }
+
+  function cacheAuditDoc(eventId, doc) {
+    if (!eventId || !doc) return;
+    _safeSessionSet(AUDIT_CACHE_PREFIX + eventId, {
+      savedAt: Date.now(),
+      data: doc,
+    });
+  }
+
+  function getCachedAuditDoc(eventId) {
+    if (!eventId) return null;
+    try {
+      const raw = sessionStorage.getItem(AUDIT_CACHE_PREFIX + eventId);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.data) return null;
+      if (Date.now() - Number(parsed.savedAt || 0) > SUBPAGE_CACHE_TTL_MS) {
+        sessionStorage.removeItem(AUDIT_CACHE_PREFIX + eventId);
+        return null;
+      }
+      return parsed.data;
     } catch {
       return null;
     }
@@ -230,12 +349,34 @@
     }
   }
 
-  function _openUrl(url, newTab = true) {
+  function _openUrl(url, newTab = false) {
     if (newTab) {
       const win = window.open(url, "_blank", "noopener");
       if (win) return;
     }
     window.location.href = url;
+  }
+
+  function goBackToDashboard(evt) {
+    if (evt && (evt.metaKey || evt.ctrlKey || evt.shiftKey || evt.altKey || evt.button === 1)) {
+      return true;
+    }
+    if (evt && typeof evt.preventDefault === "function") {
+      evt.preventDefault();
+    }
+    try {
+      if (document.referrer && window.history.length > 1) {
+        const refUrl = new URL(document.referrer);
+        if (refUrl.origin === window.location.origin && (refUrl.pathname === "/" || refUrl.pathname === "/index.html")) {
+          window.history.back();
+          return false;
+        }
+      }
+    } catch {
+      // fallback to direct same-tab navigation
+    }
+    window.location.href = "/";
+    return false;
   }
 
   function buildAnalysisUrl(eventId) {
@@ -267,25 +408,25 @@
     return `/brief?${params.toString()}`;
   }
 
-  function openAnalysisPage(eventId, evPreview = null, newTab = true) {
+  function openAnalysisPage(eventId, evPreview = null, newTab = false) {
     if (evPreview) cacheEventPreview(evPreview);
     markEventReadLocal(eventId);
     _openUrl(buildAnalysisUrl(eventId), newTab);
   }
 
-  function openAuditPage(eventId, evPreview = null, newTab = true) {
+  function openAuditPage(eventId, evPreview = null, newTab = false) {
     if (evPreview) cacheEventPreview(evPreview);
     markEventReadLocal(eventId);
     _openUrl(buildAuditUrl(eventId), newTab);
   }
 
-  function openDrilldownPage(eventId, sourceId = "", drilldownId = "", evPreview = null, newTab = true) {
+  function openDrilldownPage(eventId, sourceId = "", drilldownId = "", evPreview = null, newTab = false) {
     if (evPreview) cacheEventPreview(evPreview);
     if (eventId) markEventReadLocal(eventId);
     _openUrl(buildDrilldownUrl(eventId, sourceId, drilldownId), newTab);
   }
 
-  function openBriefPage(eventIds, briefTitle = "", newTab = true) {
+  function openBriefPage(eventIds, briefTitle = "", newTab = false) {
     if (!eventIds || !eventIds.length) {
       showToast("请先勾选至少一条情报", "error");
       return;
@@ -293,7 +434,7 @@
     _openUrl(buildBriefUrl(eventIds, briefTitle), newTab);
   }
 
-  function openPrivatePage(newTab = true) {
+  function openPrivatePage(newTab = false) {
     _openUrl("/private", newTab);
   }
 
@@ -401,6 +542,8 @@
   global.OIH = {
     PREFS_KEY,
     DASHBOARD_DIRTY_KEY,
+    DASHBOARD_CACHE_KEY,
+    NAV_STATE_KEY,
     BU_LABELS,
     CHANNEL_LABELS,
     esc,
@@ -420,9 +563,18 @@
     toggleStarLocal,
     cacheEventPreview,
     getCachedEventPreview,
+    saveDashboardCache,
+    loadDashboardCache,
+    saveNavState,
+    loadNavState,
+    cacheAnalysisResult,
+    getCachedAnalysisResult,
+    cacheAuditDoc,
+    getCachedAuditDoc,
     saveBriefDraft,
     loadBriefDraft,
     markDashboardDirty,
+    goBackToDashboard,
     buildAnalysisUrl,
     buildAuditUrl,
     buildDrilldownUrl,

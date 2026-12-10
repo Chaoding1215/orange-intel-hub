@@ -209,16 +209,16 @@
   <header class="subpage-header">
     <div class="subpage-header-inner">
       <div class="subpage-brand-group">
-        <a href="/" class="brand-mark" title="返回实时情报看板">O</a>
+        <a href="/" class="brand-mark" onclick="return OIH.goBackToDashboard(event)" title="返回实时情报看板">O</a>
         <div class="subpage-title-block">
           <h1>🔬 活跃信源定向钻取工作台</h1>
           <div class="subpage-subtitle" id="dd-head-sub">关键实体观点 · 一年时间线演进 · 共识/冲突归因 · 100% 真实信源溯源</div>
         </div>
       </div>
       <div class="subpage-nav-actions">
-        <a href="/" class="btn btn-sm btn-dark-ghost">← 返回情报看板</a>
-        <a id="nav-analysis-link" href="/analysis" class="btn btn-sm btn-dark-ghost" style="display:none">🔎 展开研判</a>
-        <a id="nav-audit-link" href="/audit" class="btn btn-sm btn-dark-ghost" style="display:none">📄 信源审计</a>
+        <a href="/" class="btn btn-sm btn-dark-ghost" onclick="return OIH.goBackToDashboard(event)">← 返回情报看板</a>
+        <a id="nav-analysis-link" href="/analysis" class="btn btn-sm btn-dark-ghost" style="display:none" onclick="prepareCrossPageNav()">🔎 展开研判</a>
+        <a id="nav-audit-link" href="/audit" class="btn btn-sm btn-dark-ghost" style="display:none" onclick="prepareCrossPageNav()">📄 信源审计</a>
         <button type="button" class="btn btn-sm btn-dark-ghost" id="btn-dd-toggle-md" style="display:none" onclick="toggleDrilldownMarkdownView()">📝 查看 Markdown 报告</button>
         <button type="button" class="btn btn-sm btn-dark-ghost" id="btn-dd-copy-md" style="display:none" onclick="copyDrilldownMarkdown()">📋 复制报告</button>
         <button type="button" class="btn btn-sm btn-orange" id="btn-dd-dl-md" style="display:none" onclick="downloadDrilldownMarkdown()">⬇️ 下载 .md</button>
@@ -230,7 +230,7 @@
     <div id="dd-no-event-panel" class="panel-card" style="display:none">
       <div class="panel-card-head">
         <div class="panel-card-title">📂 最近历史定向钻取报告</div>
-        <a href="/" class="btn btn-sm btn-orange">前往看板选择情报卡片 →</a>
+        <a href="/" class="btn btn-sm btn-orange" onclick="return OIH.goBackToDashboard(event)">前往看板选择情报卡片 →</a>
       </div>
       <div id="dd-global-history-list"><span class="spinner"></span> 正在加载历史钻取记录...</div>
     </div>
@@ -946,6 +946,10 @@
       }
     }
 
+    function prepareCrossPageNav() {
+      if (STATE.event) cacheEventPreview(STATE.event);
+    }
+
     async function init() {
       if (!STATE.eventId && !STATE.presetDrilldownId) {
         document.getElementById("dd-workbench").style.display = "none";
@@ -965,17 +969,19 @@
           </div>
         `;
 
-        try {
-          const res = await apiFetch(`/api/events/${encodeURIComponent(STATE.eventId)}`);
-          cacheEventPreview(res.event);
-          populateEventBanner(res.event);
-        } catch (err) {
-          if (!cached) {
-            document.getElementById("dd-target-title").textContent = STATE.eventId;
-            document.getElementById("dd-target-meta").textContent = `加载情报详情失败：${err.message}`;
-          }
-        }
-        await refreshDrilldownHistorySelect(STATE.eventId, STATE.presetDrilldownId);
+        const evPromise = apiFetch(`/api/events/${encodeURIComponent(STATE.eventId)}`)
+          .then(res => {
+            cacheEventPreview(res.event);
+            populateEventBanner(res.event);
+          })
+          .catch(err => {
+            if (!cached) {
+              document.getElementById("dd-target-title").textContent = STATE.eventId;
+              document.getElementById("dd-target-meta").textContent = `加载情报详情失败：${err.message}`;
+            }
+          });
+        const histPromise = refreshDrilldownHistorySelect(STATE.eventId, STATE.presetDrilldownId);
+        await Promise.all([evPromise, histPromise]);
       }
 
       if (STATE.presetDrilldownId) {

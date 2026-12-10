@@ -87,14 +87,14 @@
   <header class="subpage-header">
     <div class="subpage-header-inner">
       <div class="subpage-brand-group">
-        <a href="/" class="brand-mark" title="返回实时情报看板">O</a>
+        <a href="/" class="brand-mark" onclick="return OIH.goBackToDashboard(event)" title="返回实时情报看板">O</a>
         <div class="subpage-title-block">
           <h1>🛡️ 本地私有信息上传审查台</h1>
           <div class="subpage-subtitle">PRIVATE_LOCAL 入库前串行三步检验：本地历史库余弦查重 → 实时联网权威复核 → 冲突点并列研判</div>
         </div>
       </div>
       <div class="subpage-nav-actions">
-        <a href="/" class="btn btn-sm btn-dark-ghost">← 返回情报看板</a>
+        <a href="/" class="btn btn-sm btn-dark-ghost" onclick="return OIH.goBackToDashboard(event)">← 返回情报看板</a>
         <button type="button" class="btn btn-sm btn-dark-ghost" onclick="resetWorkbench()">↺ 重置表单</button>
       </div>
     </div>
@@ -394,7 +394,7 @@
               <strong style="color:#065F46">✅ 私有信源入库完成：已入库 ${res.committed_count || 0} 条，剔除 ${res.discarded_count || 0} 条</strong>
               <div style="font-size:12px;color:#047857;margin-top:3px">已通知主看板刷新活跃情报，可直接返回查看或点击下方链接审阅新入库卡片。</div>
             </div>
-            <a href="/" class="btn btn-sm btn-emerald">← 返回情报看板查看</a>
+            <a href="/" class="btn btn-sm btn-emerald" onclick="return OIH.goBackToDashboard(event)">← 返回情报看板查看</a>
           </div>
           ${linksHtml ? `<div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap">${linksHtml}</div>` : ""}
         `;

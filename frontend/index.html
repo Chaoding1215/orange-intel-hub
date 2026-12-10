@@ -3245,26 +3245,49 @@
     // =========================================================================
     // Load Dashboard & Render All Core Sections
     // =========================================================================
-    async function loadDashboard() {
+    function renderDashboardData({ preserveRandomOrder = false, preservePage = false } = {}) {
+      if (!APP.dashboard) return;
+      const meta = (APP.dashboard && APP.dashboard.daily_refresh_meta) || {};
+      if (meta.page_size && Number(meta.page_size) > 0) {
+        APP.livePageSize = Number(meta.page_size);
+      }
+      const events = (APP.dashboard && APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
+      if (!preserveRandomOrder || !APP.liveRandomOrder.length) {
+        buildLiveRandomOrder(events);
+      } else {
+        const known = new Set(APP.liveRandomOrder);
+        const extras = events.map(e => e.event_id).filter(id => id && !known.has(id));
+        if (extras.length) APP.liveRandomOrder = [...extras, ...APP.liveRandomOrder];
+      }
+      renderHeaderAndKpis();
+      renderMarquee();
+      renderWatchlistPanel();
+      renderAnalyticsStrip();
+      renderBuTabs();
+      renderDimensionFilters();
+      renderLiveFeed(preservePage);
+      renderArchivedWatchlist();
+      renderClusterView();
+      syncStickySidebarTop();
+    }
+
+    async function loadDashboard({ silent = false, preserveViewState = false } = {}) {
       try {
         APP.dashboard = await apiFetch("/api/dashboard");
-        const meta = (APP.dashboard && APP.dashboard.daily_refresh_meta) || {};
-        if (meta.page_size && Number(meta.page_size) > 0) {
-          APP.livePageSize = Number(meta.page_size);
+        if (window.OIH && typeof window.OIH.saveDashboardCache === "function") {
+          window.OIH.saveDashboardCache(APP.dashboard);
         }
-        buildLiveRandomOrder((APP.dashboard && APP.dashboard.active_30d && APP.dashboard.active_30d.events) || []);
-        renderHeaderAndKpis();
-        renderMarquee();
-        renderWatchlistPanel();
-        renderAnalyticsStrip();
-        renderBuTabs();
-        renderDimensionFilters();
-        renderLiveFeed();
-        renderArchivedWatchlist();
-        renderClusterView();
-        syncStickySidebarTop();
+        try {
+          _lastSeenDirtyAt = localStorage.getItem(window.OIH.DASHBOARD_DIRTY_KEY) || "";
+        } catch {}
+        renderDashboardData({
+          preserveRandomOrder: preserveViewState,
+          preservePage: preserveViewState,
+        });
       } catch (err) {
-        showToast(`加载看板数据失败: ${err.message}`, "error");
+        if (!silent || !APP.dashboard) {
+          showToast(`加载看板数据失败: ${err.message}`, "error");
+        }
       }
     }
 
@@ -4597,7 +4620,8 @@
 
     function exportBriefByIds(ids, customTitle = null) {
       if (!ids || !ids.length) return showToast("请先勾选至少一条情报", "error");
-      window.OIH.openBriefPage(ids, customTitle || `Orange 实时情报简报 (${new Date().toISOString().slice(0, 10)})`, true);
+      saveDashboardNavState();
+      window.OIH.openBriefPage(ids, customTitle || `Orange 实时情报简报 (${new Date().toISOString().slice(0, 10)})`, false);
     }
 
     function exportLiveSelectedBrief() {
@@ -5092,8 +5116,8 @@
       });
       if (!keepPage && filterSig !== APP.liveFilterSignature) {
         APP.livePage = 1;
-        APP.liveFilterSignature = filterSig;
       }
+      APP.liveFilterSignature = filterSig;
 
       const activeSubObj = APP.selectedSubUnit
         ? findSubUnitConfig(APP.selectedSubUnit, APP.selectedBU !== "ALL" ? APP.selectedBU : null)
@@ -6233,7 +6257,8 @@
     function exportSelectedBrief() {
       const ids = [...APP.archiveSelectedIds];
       if (!ids.length) return showToast("请先勾选至少一条历史情报", "error");
-      window.OIH.openBriefPage(ids, `Orange 历史归档专题简报 (${new Date().toISOString().slice(0, 10)})`, true);
+      saveDashboardNavState();
+      window.OIH.openBriefPage(ids, `Orange 历史归档专题简报 (${new Date().toISOString().slice(0, 10)})`, false);
     }
 
     function renderArchivedWatchlist() {
@@ -6645,8 +6670,11 @@
     }
 
     // =========================================================================
-    // Standalone Feature Page Navigators (Analysis / Drilldown / Audit / Brief / Private)
+    // Standalone Feature Page Navigators (Same-Tab + Instant Return Cache)
     // =========================================================================
+    const DASHBOARD_CACHE_FRESH_MS = 60 * 1000;
+    const NAV_STATE_TTL_MS = 30 * 60 * 1000;
+
     function findEventInClientState(eventId) {
       const liveEvents = (APP.dashboard && APP.dashboard.active_30d && APP.dashboard.active_30d.events) || [];
       return liveEvents.find(e => e.event_id === eventId)
@@ -6654,32 +6682,117 @@
         || null;
     }
 
+    function saveDashboardNavState() {
+      try {
+        if (APP.dashboard && window.OIH && typeof window.OIH.saveDashboardCache === "function") {
+          window.OIH.saveDashboardCache(APP.dashboard);
+        }
+        if (window.OIH && typeof window.OIH.saveNavState === "function") {
+          const valOf = id => {
+            const el = document.getElementById(id);
+            return el ? el.value : "";
+          };
+          window.OIH.saveNavState({
+            activeView: APP.activeView || "live",
+            selectedBU: APP.selectedBU || "ALL",
+            selectedSubUnit: APP.selectedSubUnit || null,
+            selectedWatchlistId: APP.selectedWatchlistId || null,
+            selectedDims: [...APP.selectedDims],
+            selectedDate: APP.selectedDate || null,
+            selectedSourceKey: APP.selectedSourceKey || null,
+            selectedSourceLabel: APP.selectedSourceLabel || "",
+            onlyMultiSource: Boolean(APP.onlyMultiSource),
+            onlyPdf: Boolean(APP.onlyPdf),
+            livePage: APP.livePage || 1,
+            liveSelectedIds: [...APP.liveSelectedIds],
+            liveRandomOrder: Array.isArray(APP.liveRandomOrder) ? APP.liveRandomOrder.slice(0, 400) : [],
+            liveKeyword: valOf("live-keyword"),
+            liveReadState: valOf("live-read-state") || "all",
+            liveHeat: valOf("live-heat") || "all",
+            liveImportance: valOf("live-importance") || "1",
+            liveDensity: valOf("live-density") || "all",
+            liveChannel: valOf("live-channel") || "ALL",
+            liveSort: valOf("live-sort") || "daily_pin",
+            scrollY: window.scrollY || 0,
+          });
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    function restoreDashboardNavState() {
+      try {
+        if (!window.OIH || typeof window.OIH.loadNavState !== "function") return 0;
+        const st = window.OIH.loadNavState();
+        if (!st || Date.now() - Number(st.savedAt || 0) > NAV_STATE_TTL_MS) return 0;
+
+        APP.selectedBU = st.selectedBU || "ALL";
+        APP.selectedSubUnit = st.selectedSubUnit || null;
+        APP.selectedWatchlistId = st.selectedWatchlistId || null;
+        APP.selectedDims = new Set(Array.isArray(st.selectedDims) ? st.selectedDims : []);
+        APP.selectedDate = st.selectedDate || null;
+        APP.selectedSourceKey = st.selectedSourceKey || null;
+        APP.selectedSourceLabel = st.selectedSourceLabel || "";
+        APP.onlyMultiSource = Boolean(st.onlyMultiSource);
+        APP.onlyPdf = Boolean(st.onlyPdf);
+        APP.livePage = Math.max(1, Number(st.livePage) || 1);
+        APP.liveSelectedIds = new Set(Array.isArray(st.liveSelectedIds) ? st.liveSelectedIds : []);
+        if (Array.isArray(st.liveRandomOrder) && st.liveRandomOrder.length) {
+          APP.liveRandomOrder = st.liveRandomOrder;
+        }
+
+        const setVal = (id, val) => {
+          const el = document.getElementById(id);
+          if (el && val !== undefined && val !== null) el.value = String(val);
+        };
+        setVal("live-keyword", st.liveKeyword || "");
+        setVal("live-read-state", st.liveReadState || "all");
+        setVal("live-heat", st.liveHeat || "all");
+        setVal("live-importance", st.liveImportance || "1");
+        setVal("live-density", st.liveDensity || "all");
+        setVal("live-channel", st.liveChannel || "ALL");
+        setVal("live-sort", st.liveSort || "daily_pin");
+
+        if (st.activeView && st.activeView !== "live") {
+          switchView(st.activeView);
+        }
+        return Number(st.scrollY || 0);
+      } catch {
+        return 0;
+      }
+    }
+
     function openAnalysisPage(eventId) {
       if (!eventId) return;
       const ev = findEventInClientState(eventId);
       markEventRead(eventId, true);
-      window.OIH.openAnalysisPage(eventId, ev, true);
+      saveDashboardNavState();
+      window.OIH.openAnalysisPage(eventId, ev, false);
     }
 
     function openAuditDrawer(eventId) {
       if (!eventId) return;
       const ev = findEventInClientState(eventId);
       markEventRead(eventId, true);
-      window.OIH.openAuditPage(eventId, ev, true);
+      saveDashboardNavState();
+      window.OIH.openAuditPage(eventId, ev, false);
     }
 
     function openDrilldownModal(eventId, presetSourceId = "", presetDrilldownId = "") {
       if (!eventId && !presetDrilldownId) return;
       const ev = eventId ? findEventInClientState(eventId) : null;
       if (eventId) markEventRead(eventId, true);
-      window.OIH.openDrilldownPage(eventId || "", presetSourceId || "", presetDrilldownId || "", ev, true);
+      saveDashboardNavState();
+      window.OIH.openDrilldownPage(eventId || "", presetSourceId || "", presetDrilldownId || "", ev, false);
     }
 
     function openPrivateModal() {
-      window.OIH.openPrivatePage(true);
+      saveDashboardNavState();
+      window.OIH.openPrivatePage(false);
     }
 
-    // Cross-tab sync: reflect read/starred toggles & private-source commits made in standalone pages
+    // Cross-tab & BFCache sync: reflect read/starred toggles & private-source commits made in standalone pages
     let _lastSeenDirtyAt = "";
     try { _lastSeenDirtyAt = localStorage.getItem(window.OIH.DASHBOARD_DIRTY_KEY) || ""; } catch {}
 
@@ -6698,7 +6811,7 @@
         const dirtyAt = localStorage.getItem(window.OIH.DASHBOARD_DIRTY_KEY) || "";
         if (dirtyAt && dirtyAt !== _lastSeenDirtyAt) {
           _lastSeenDirtyAt = dirtyAt;
-          loadDashboard();
+          loadDashboard({ silent: true, preserveViewState: true });
         }
       } catch {
         // ignore storage errors
@@ -6712,6 +6825,14 @@
     });
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "visible") syncCrossTabState();
+    });
+    window.addEventListener("pageshow", function (e) {
+      if (e && e.persisted) {
+        syncCrossTabState();
+      }
+    });
+    window.addEventListener("pagehide", function () {
+      saveDashboardNavState();
     });
 
     // =========================================================================
@@ -6747,9 +6868,43 @@
       }
     });
 
-    // Boot
-    applyPrefsToUI();
-    loadDashboard().then(() => restoreRunningAsyncJobs());
+    // Boot: instant hydrate from sessionStorage cache (<20ms on return), then smart SWR refresh
+    async function bootDashboard() {
+      applyPrefsToUI();
+      const cached = window.OIH && typeof window.OIH.loadDashboardCache === "function"
+        ? window.OIH.loadDashboardCache()
+        : null;
+
+      if (cached && cached.data) {
+        APP.dashboard = cached.data;
+        const prefs = window.OIH.loadPrefs();
+        if (Array.isArray(prefs.readIds)) APP.readIds = new Set(prefs.readIds);
+        if (Array.isArray(prefs.starredIds)) APP.starredIds = new Set(prefs.starredIds);
+
+        const savedScrollY = restoreDashboardNavState();
+        renderDashboardData({ preserveRandomOrder: true, preservePage: true });
+        if (savedScrollY > 0) {
+          requestAnimationFrame(() => window.scrollTo(0, savedScrollY));
+        }
+
+        let currentDirtyAt = "";
+        try { currentDirtyAt = localStorage.getItem(window.OIH.DASHBOARD_DIRTY_KEY) || ""; } catch {}
+        const isDirty = Boolean(currentDirtyAt && currentDirtyAt !== (cached.dirtyAt || ""));
+        const ageMs = Date.now() - Number(cached.savedAt || 0);
+
+        if (isDirty || ageMs >= DASHBOARD_CACHE_FRESH_MS) {
+          loadDashboard({ silent: true, preserveViewState: true }).then(() => restoreRunningAsyncJobs());
+        } else {
+          restoreRunningAsyncJobs();
+        }
+        return;
+      }
+
+      await loadDashboard();
+      restoreRunningAsyncJobs();
+    }
+
+    bootDashboard();
   </script>
 </body>
 </html>
