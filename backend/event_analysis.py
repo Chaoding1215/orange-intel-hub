@@ -47,7 +47,7 @@ from .config_utils import (
 
 logger = logging.getLogger("orange.event_analysis")
 
-ANALYSIS_SCHEMA_VERSION = "v3"
+ANALYSIS_SCHEMA_VERSION = "v4"
 ANALYSIS_CACHE_DIR_REL = "analytics/analysis_views"
 DEFAULT_DETAIL_GRAPH_MIN_SOURCES = 4
 
@@ -96,15 +96,19 @@ def _mem_cache_put(key: str, val: dict[str, Any]) -> None:
 
 
 class NewsBulletSchema(BaseModel):
-    phrase: str = Field(description="2-8字加粗结论或议题短语（根据内容动态提炼，禁止套用固定模板）")
-    detail: str = Field(description="25-85字高信息密度事实陈述，保留关键数字、主体与时间节点")
+    phrase: str = Field(description="2-10字加粗短语结论（根据内容动态提炼，禁止套用固定模板）")
+    detail: str = Field(description="完整、高信息密度的事实展开描述，保留关键数字、主体、因果与时间节点，不强行截断")
 
 
 class NewsViewSchema(BaseModel):
-    lead_summary: str = Field(description="60-130字导语摘要，一段话交代核心事件、主体、规模与节点")
+    source_quote: str = Field(
+        default="",
+        description="对官方或主信源媒体原始观点的一句话原语种引用，末尾附“ – 出处简称”，如：AI speeds up attacks but doesn't change cybersecurity basics – Orange",
+    )
+    lead_summary: str = Field(description="导语摘要，根据内容复杂度自然决定长度，清晰交代核心事件、主体、规模与节点")
     bullets: list[NewsBulletSchema] = Field(
         default_factory=list,
-        description="4-7条灵活适配内容的要点，总字数（含导语）严格控制在280-480字以确保一屏完整呈现",
+        description="根据实际信源内容丰富度自然决定要点个数（不强行凑数、也不限制在4-5个，简讯2-3条，重磅报告/财报可展开至8-12+条）",
     )
 
 
@@ -395,31 +399,96 @@ def _normalize_strategic_phrases(
     return out
 
 
-def _trim_news_to_one_screen(
+def _short_source_attribution(event: dict[str, Any], source_docs: list[dict[str, Any]]) -> str:
+    """Derive a crisp official or media attribution name (e.g. 'Orange', 'Reuters', 'ARCEP')."""
+    primary_doc = source_docs[0] if source_docs else {}
+    raw_name = str(primary_doc.get("source_name") or event.get("source_name") or "").strip()
+    low = raw_name.lower()
+    if not raw_name:
+        return "Orange"
+    if "orange-cyberdefense" in low or "cyberdefense" in low:
+        return "Orange Cyberdefense"
+    if "orange-business" in low or low == "obs":
+        return "Orange Business"
+    if "newsroom.orange" in low or "orange.com" in low or low.startswith("orange "):
+        return "Orange"
+    if "arcep" in low:
+        return "ARCEP"
+    if "cnmc" in low:
+        return "CNMC"
+    if "reuters" in low:
+        return "Reuters"
+    if "bloomberg" in low:
+        return "Bloomberg"
+    if "expansion" in low:
+        return "Expansion"
+    if "mobileworldlive" in low:
+        return "Mobile World Live"
+    if "lightreading" in low:
+        return "Light Reading"
+    if "telecoms.com" in low:
+        return "Telecoms.com"
+    if "capacitymedia" in low:
+        return "Capacity Media"
+    # Strip bare domain suffix if it's a hostname like "example.fr"
+    if "." in raw_name and " " not in raw_name:
+        host = re.sub(r"^www\.", "", raw_name, flags=re.IGNORECASE)
+        base = host.split(".")[0]
+        return base.capitalize() if base.islower() else base
+    return raw_name
+
+
+def _normalize_source_quote(
+    raw_quote: str,
+    event: dict[str, Any],
+    source_docs: list[dict[str, Any]],
+) -> str:
+    """Format a one-sentence original-language viewpoint quote attributed to the official/media source."""
+    cand = re.sub(r"\s+", " ", str(raw_quote or "")).strip().strip('"\'“”‘’')
+    if not cand:
+        primary_doc = source_docs[0] if source_docs else {}
+        for fallback in (
+            event.get("evidence_quote"),
+            primary_doc.get("evidence_quote"),
+            event.get("title_original"),
+            primary_doc.get("title"),
+        ):
+            s = re.sub(r"\s+", " ", str(fallback or "")).strip().strip('"\'“”‘’')
+            if s:
+                cand = s
+                break
+    if not cand:
+        return ""
+
+    # Keep to a single crisp sentence if multi-sentence quote was passed
+    if len(cand) > 190:
+        first_sent = re.split(r"(?<=[.!?。！？])\s+", cand)[0].strip()
+        cand = first_sent if len(first_sent) >= 20 else cand[:187].rstrip(" ,;，；") + "…"
+
+    # Append attribution (" – <Source>") unless already present
+    if not re.search(r"\s[–—-]\s[^–—-]{2,40}$", cand):
+        attr = _short_source_attribution(event, source_docs)
+        cand = cand.rstrip(".。")
+        if attr:
+            cand = f"{cand} – {attr}"
+    return cand
+
+
+def _normalize_news_content(
     lead_summary: str,
     bullets: list[dict[str, str]],
-    max_total_chars: int = 520,
-    max_bullets: int = 7,
 ) -> tuple[str, list[dict[str, str]]]:
-    """Ensure the News tab stays compact and scannable within a single viewport."""
+    """Normalize News lead and bullets without artificial one-screen char or bullet-count caps."""
     lead = normalize_orange_terms(lead_summary or "").strip()
-    if len(lead) > 165:
-        lead = lead[:162].rstrip("，,；; ") + "…"
-
     kept: list[dict[str, str]] = []
-    budget = max_total_chars - len(lead)
-    for b in bullets[:max_bullets]:
+    for b in bullets:
+        if not isinstance(b, dict):
+            continue
         phrase = normalize_orange_terms(str(b.get("phrase") or "")).strip().rstrip("：:")
         detail = normalize_orange_terms(str(b.get("detail") or "")).strip()
         if not detail:
             continue
-        if len(detail) > 115:
-            detail = detail[:112].rstrip("，,；; ") + "…"
-        cost = len(phrase) + len(detail) + 2
-        if kept and cost > budget and len(kept) >= 3:
-            break
         kept.append({"phrase": phrase or "要点", "detail": detail})
-        budget -= cost
     return lead, kept
 
 
@@ -455,29 +524,42 @@ def _build_heuristic_news(
 
     if summary:
         lead_summary = summary
-        bullet_candidates = raw_points
+        bullet_candidates = list(raw_points)
     elif raw_points:
         lead_summary = raw_points[0]
-        bullet_candidates = raw_points[1:] or raw_points
+        bullet_candidates = list(raw_points[1:] or raw_points)
     else:
         lead_summary = str(event.get("title") or "")
         bullet_candidates = []
 
-    if len(bullet_candidates) < 3 and source_docs:
-        for sent in _split_sentences(source_docs[0].get("analysis_text") or "")[:6]:
-            if sent not in bullet_candidates and sent != lead_summary:
-                bullet_candidates.append(sent)
-            if len(bullet_candidates) >= 5:
-                break
+    if source_docs:
+        seen = {c.strip() for c in bullet_candidates}
+        existing_tokens = _substantive_tokens(" ".join([lead_summary, *bullet_candidates]))
+        if lead_summary:
+            seen.add(lead_summary.strip())
+        # Naturally expand bullets from primary snapshot sentences when they bring new facts
+        for sent in _split_sentences(source_docs[0].get("analysis_text") or "")[:14]:
+            s_clean = sent.strip()
+            if not s_clean or s_clean in seen:
+                continue
+            s_toks = _substantive_tokens(s_clean)
+            if not s_toks:
+                continue
+            novel_ratio = len(s_toks - existing_tokens) / len(s_toks)
+            if len(bullet_candidates) < 3 or novel_ratio >= 0.45:
+                seen.add(s_clean)
+                existing_tokens |= s_toks
+                bullet_candidates.append(s_clean)
 
     used_phrases: set[str] = set()
     bullets: list[dict[str, str]] = []
-    for idx, item in enumerate(bullet_candidates[:7]):
+    for idx, item in enumerate(bullet_candidates):
         phrase, detail = _derive_adaptive_phrase(item, used_phrases, idx)
         used_phrases.add(phrase)
         bullets.append({"phrase": phrase, "detail": detail})
 
-    lead_summary, bullets = _trim_news_to_one_screen(lead_summary, bullets)
+    lead_summary, bullets = _normalize_news_content(lead_summary, bullets)
+    source_quote = _normalize_source_quote("", event, source_docs)
     char_count = len(lead_summary) + sum(len(b["phrase"]) + len(b["detail"]) for b in bullets)
 
     sig_text = normalize_orange_terms((event.get("strategic_significance") or "").strip())
@@ -490,6 +572,7 @@ def _build_heuristic_news(
     }
     return (
         {
+            "source_quote": source_quote,
             "lead_summary": lead_summary,
             "bullets": bullets,
             "char_count": char_count,
@@ -639,21 +722,27 @@ def _build_llm_news(
     event: dict[str, Any],
     source_docs: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """Fast, low-token LLM call generating ONLY the one-screen News briefing + keyword-phrase outlook."""
+    """Fast LLM call generating content-driven News briefing, attributed original quote, and keyword-phrase outlook."""
     if not getattr(llm, "has_gemini_key", False):
         return None
 
     source_snippets: list[str] = []
-    for idx, doc in enumerate(source_docs[:4], start=1):
-        body = (doc.get("snapshot_text") or doc.get("analysis_text") or "").strip()[:1800]
+    for idx, doc in enumerate(source_docs[:5], start=1):
+        limit = 3400 if idx == 1 else 1800
+        body = (doc.get("snapshot_text") or doc.get("analysis_text") or "").strip()[:limit]
         source_snippets.append(f"[{idx}] {doc['source_name']} ({doc.get('published_at', '')[:10]}): {body}")
 
     existing_sig = (event.get("strategic_significance") or "").strip()
     existing_imp = (event.get("future_impact") or "").strip()
+    existing_quote = (event.get("evidence_quote") or "").strip()
+    attr_hint = _short_source_attribution(event, source_docs)
 
-    prompt = f"""请基于以下 Orange Group 情报事件及真实信源，输出精炼的「新闻」一屏研判 JSON（只保留事实，严禁杜撰）。
+    prompt = f"""请基于以下 Orange Group 情报事件及真实信源，输出「新闻」研判 JSON（100% 忠于真实信源事实，严禁杜撰）。
 
 - 标题：{event.get("title", "")}
+- 原语种标题：{event.get("title_original", "")}
+- 原文引句参考：{existing_quote}
+- 主信源出处简称：{attr_hint}
 - 核心板块：{event.get("primary_bu", "GROUP")} | 发布日期：{event.get("published_date", "")}
 - 现有摘要：{event.get("summary", "")}
 - 现有要点：{event.get("summary_points", [])}
@@ -665,17 +754,18 @@ def _build_llm_news(
 
 严格要求：
 1. 术语归一化：`MasOrange` → `Orange España`（或 `Orange 西班牙`），`OBS` → `Orange Business`，`Orange MEA` → `OMEA`。
-2. `news.lead_summary`：70-130字导语摘要，一段话交代核心事件、主体、规模与节点。
-3. `news.bullets`：4-7条要点，每条以2-8字加粗短语结论 `phrase` 起头（如「交易结构」「历史参照」「降本来源」「市场格局」「经营压力」「官方表态」「时间线」等），**必须根据信源内容灵活提炼，禁止套用固定模板**；`detail` 为30-85字高密度事实陈述。导语+全部要点总字数控制在 **300-480字**，确保一屏可读。
-4. `strategic_outlook`（仅用于新闻页底部快速扫读）：
-   - `significance_phrases`：提炼 **2-3 条**核心战略意义关键词短语，每条含 `keyword`（2-6字短标签，如「降本增效」「防线加固」「主权云壁垒」）+ `note`（6-18字极简短语，禁止写冗长句子）；
-   - `impact_phrases`：提炼 **2-3 条**未来影响与研判关键词短语，每条含 `keyword`（2-6字短标签，如「2027落地窗口」「监管变量」「范式复制」）+ `note`（6-18字极简短语）；
+2. `news.source_quote`：从官方或主信源媒体原文中选取/提炼**一句原语种（优先英文，或原文语种）的核心观点引述**，末尾以 ` – {attr_hint}`（或原文实际发声主体/媒体简称）落款。样例：`AI speeds up attacks but doesn't change cybersecurity basics – Orange`。必须真实反映原文核心观点，严禁虚构。
+3. `news.lead_summary`：一段清晰完整的导语摘要，根据内容信息量自然决定篇幅，准确交代核心事件、主体、关键规模与节点。
+4. `news.bullets`：**不再受一屏字数限制，也不再强制 4-5 条！请完全根据信源实际内容丰富度自然决定要点个数与展开长度**（简讯 2-3 条即可，深度安全报告/财报/重磅交易可充分展开至 8-12+ 条，不要为了压字数丢弃重要数据、细分指标或背景事实）。每条保持「加粗短语结论 `phrase`（2-10字，随内容灵活命名，禁止套用固定模板）+ 完整事实展开描述 `detail`」结构。
+5. `strategic_outlook`（仅用于新闻页底部快速扫读）：
+   - `significance_phrases`：提炼 **2-3 条**核心战略意义关键词短语，每条含 `keyword`（2-6字短标签）+ `note`（6-18字极简短语）；
+   - `impact_phrases`：提炼 **2-3 条**未来影响与研判关键词短语，每条含 `keyword`（2-6字短标签）+ `note`（6-18字极简短语）；
    - 同时保留极简的 `strategic_significance` 与 `future_impact` 一句话总述。
 """
 
     parsed = llm.generate_json(
         prompt,
-        system_instruction="你是 Orange Group 集团战略情报首席编辑，输出精炼、高信息密度、便于高管 5 秒扫读的中文新闻简报 JSON。",
+        system_instruction="你是 Orange Group 集团战略情报首席编辑，输出完整、高信息密度、结构灵活的中文新闻简报 JSON。",
         response_schema=NewsOnlyLLMOutput,
         deep=False,
         temperature=0.2,
@@ -683,12 +773,14 @@ def _build_llm_news(
     if not isinstance(parsed, dict):
         return None
     news_raw = parsed.get("news") or {}
-    lead_summary, bullets = _trim_news_to_one_screen(
+    lead_summary, bullets = _normalize_news_content(
         str(news_raw.get("lead_summary") or ""),
         news_raw.get("bullets") or [],
     )
     if not lead_summary or not bullets:
         return None
+
+    source_quote = _normalize_source_quote(str(news_raw.get("source_quote") or ""), event, source_docs)
 
     outlook_raw = parsed.get("strategic_outlook") or {}
     sig_text = normalize_orange_terms(
@@ -710,6 +802,7 @@ def _build_llm_news(
     char_count = len(lead_summary) + sum(len(b["phrase"]) + len(b["detail"]) for b in bullets)
     return (
         {
+            "source_quote": source_quote,
             "lead_summary": lead_summary,
             "bullets": bullets,
             "char_count": char_count,

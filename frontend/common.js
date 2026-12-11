@@ -3,7 +3,7 @@
 
   const PREFS_KEY = "orange_intel_prefs_v1";
   const PREVIEW_CACHE_PREFIX = "oih_event_preview_";
-  const ANALYSIS_CACHE_PREFIX = "oih_analysis_cache_v3_";
+  const ANALYSIS_CACHE_PREFIX = "oih_analysis_cache_v4_";
   const AUDIT_CACHE_PREFIX = "oih_audit_doc_v1_";
   const DASHBOARD_CACHE_KEY = "oih_dashboard_cache_v1";
   const NAV_STATE_KEY = "oih_dashboard_nav_state_v1";

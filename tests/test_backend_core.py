@@ -4004,34 +4004,39 @@ def test_event_adaptive_analysis_news_and_detail_modes(
         _unit_vec(7),
     )["event_id"]
 
-    # Event 3: Single-source event -> SINGLE_SOURCE_DETAIL (no full-text translation)
+    # Event 3: Rich single-source security report with multi-paragraph snapshot -> expands naturally beyond 5 bullets + official quote
     snap_single = "snapshots/2026-12/src_single.md"
     archive.storage.write_text(
         snap_single,
-        "# Orange Business Sovereign Cloud\n\n"
-        "Orange Business launched the Bleu sovereign cloud platform in France with Capgemini targeting SecNumCloud certification.\n\n"
-        "Initial commercial migrations begin in Q1 2027 with dedicated data centers in Paris and Marseille.",
+        "# Orange Cyberdefense 2027 Security Navigator\n\n"
+        "Orange Cyberdefense published its 2027 Security Navigator showing AI accelerates attack speed while cybersecurity fundamentals remain decisive.\n\n"
+        "Revenue for the first nine months rose 12.2% year-on-year to EUR 1 billion across European enterprise clients.\n\n"
+        "Ransomware extortion incidents targeting mid-sized industrial manufacturers increased by 34% across Germany, Belgium, and Nordic corridors.\n\n"
+        "Managed Detection and Response (MDR) telemetry processed 142 billion daily security signals across 18 global SOC hubs.\n\n"
+        "Post-quantum cryptography readiness audits doubled among banking and defense agencies preparing for NIS2 compliance deadlines.",
     )
+    rich_points = [
+        f"核心指标{i}：Orange Cyberdefense 在 2027 安全报告中披露第 {i} 项深度安全与营收指标，包含欧洲政企客户防护响应时长、自动化检测比例及前9个月营收增长12.2%至10亿欧元等完整细节。"
+        for i in range(1, 6)
+    ]
     e_single = archive.ingest_event(
         {
-            "title": "Orange Business 推进 Bleu 主权云商用落地",
+            "title": "Orange Cyberdefense 2027安全报告：AI加速网络攻击，前9个月营收增长12.2%至10亿欧元",
+            "title_original": "Orange Cyberdefense Security Navigator 2027",
             "published_at": f"{today_iso}T10:00:00Z",
             "published_date": today_iso,
             "primary_bu": "OB",
             "dimensions": ["STRATEGY_TECH"],
             "importance": 4,
-            "summary": "Orange Business 联合凯捷推出 Bleu 主权云平台，瞄准法国 ANSSI SecNumCloud 认证。",
-            "summary_points": [
-                "合规认证：瞄准法国 ANSSI SecNumCloud 最高级别主权云认证。",
-                "商用节奏：计划 2027 年 Q1 在巴黎与马赛启动首批迁移。",
-            ],
-            "strategic_significance": "巩固 Orange Business 在欧洲政企主权云市场的先发壁垒。",
-            "future_impact": "带动金融与医疗政企客户云迁移订单增长。",
+            "summary": "Orange Cyberdefense 发布 2027 安全报告，指出 AI 加速网络攻击但未改变安全基本面，前 9 个月营收同比增长 12.2% 至 10 亿欧元。",
+            "summary_points": rich_points,
+            "strategic_significance": "巩固 Orange Cyberdefense 在欧洲托管安全服务的领先地位。",
+            "future_impact": "带动高毛利政企安全托管与 AI 防御订单持续扩张。",
             "source_channel": "OFFICIAL",
-            "source_name": "orange-business.com",
-            "original_url": "https://orange-business.com/bleu-sovereign-cloud",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/cyberdefense-2027-security-report",
             "snapshot_path": snap_single,
-            "evidence_quote": "Bleu targets SecNumCloud certification with initial migrations in Q1 2027.",
+            "evidence_quote": "AI speeds up attacks but doesn't change cybersecurity basics.",
         },
         _unit_vec(11),
     )["event_id"]
@@ -4054,12 +4059,19 @@ def test_event_adaptive_analysis_news_and_detail_modes(
     assert not a_news.get("detail_ready")
     assert a_news["news"]["lead_summary"]
     assert len(a_news["news"]["bullets"]) >= 2
-    assert a_news["news"]["char_count"] <= 560
     # Keyword-phrase strategic outlook items are populated and concise
     sig_phrases = a_news["strategic_outlook"]["significance_phrases"]
     imp_phrases = a_news["strategic_outlook"]["impact_phrases"]
     assert len(sig_phrases) >= 1 and len(imp_phrases) >= 1
     assert all(len(p["keyword"]) <= 8 and len(p["note"]) <= 26 for p in sig_phrases + imp_phrases)
+
+    # Rich report naturally expands beyond 5 bullets without one-screen truncation + formatted official quote attribution
+    r_rich_news = client.get(f"/api/events/{e_single}/analysis?section=news")
+    assert r_rich_news.status_code == 200
+    rich_news = r_rich_news.json()["analysis"]["news"]
+    assert len(rich_news["bullets"]) >= 7
+    assert rich_news["char_count"] > 560
+    assert rich_news["source_quote"] == "AI speeds up attacks but doesn't change cybersecurity basics – Orange"
 
     # 2. Detail mode for 2-source event (< 4 threshold) -> MULTI_SOURCE_LIST (no superset translation)
     r_two_detail = client.get(f"/api/events/{e_two}/analysis?section=detail")
@@ -4104,7 +4116,7 @@ def test_event_adaptive_analysis_news_and_detail_modes(
 
 
 def test_same_tab_navigation_and_instant_return_wiring() -> None:
-    """Verify all 5 standalone pages use same-tab navigation, BFCache/sessionStorage instant return, and v3 analysis UI rules."""
+    """Verify all 5 standalone pages use same-tab navigation, BFCache/sessionStorage instant return, and v4 analysis UI rules."""
     frontend_dir = DEFAULT_BASE_DIR / "frontend"
     common_js = (frontend_dir / "common.js").read_text(encoding="utf-8")
     index_html = (frontend_dir / "index.html").read_text(encoding="utf-8")
@@ -4144,11 +4156,19 @@ def test_same_tab_navigation_and_instant_return_wiring() -> None:
         html = (frontend_dir / fname).read_text(encoding="utf-8")
         assert "OIH.goBackToDashboard(event)" in html, f"{fname} missing OIH.goBackToDashboard(event)"
 
-    # analysis.html v3 UI guarantees: no superset translation, keyword-phrase outlook only on News tab
+    # analysis.html v4 UI guarantees: no superset translation, 对照 tab, attributed quote, pure share card modal
     assert "SUPERSET_TRANSLATION" not in analysis_html
+    assert "一屏要点" not in analysis_html
     assert "MULTI_SOURCE_GRAPH" in analysis_html
     assert "MULTI_SOURCE_LIST" in analysis_html
     assert "SINGLE_SOURCE_DETAIL" in analysis_html
     assert "outlook-kw-pill" in analysis_html
     assert 'if (STATE.activeTab !== "news") return "";' in analysis_html
+    assert "switchModeTab('detail')\">对照" in analysis_html
+    assert "📤 卡片分享" in analysis_html
+    assert 'id="share-card-modal"' in analysis_html
+    assert 'id="share-card-pure"' in analysis_html
+    assert "resolveHeadlineQuote" in analysis_html
+    assert "主源链接" in analysis_html
+
 
