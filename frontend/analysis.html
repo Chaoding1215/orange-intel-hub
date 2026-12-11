@@ -805,9 +805,10 @@
           <div class="share-modal-sub">已隐藏所有功能按钮、标签与系统注释，附信息源时间、出处与主源链接，可直接截图或复制分享</div>
         </div>
         <div class="share-modal-actions">
+          <button type="button" class="btn btn-xs btn-orange" id="btn-share-screenshot" onclick="shareCardScreenshot()" title="在内存中生成 2× 高清纯净版截图并直接复制到系统剪贴板">📸 截图分享</button>
           <button type="button" class="btn btn-xs btn-outline" onclick="copyShareCardText()">📋 复制纯文本</button>
           <button type="button" class="btn btn-xs btn-outline" onclick="copyShareCardMarkdown()">📝 复制 Markdown</button>
-          <button type="button" class="btn btn-xs btn-orange" onclick="window.print()">🖨️ 打印 / 存 PDF</button>
+          <button type="button" class="btn btn-xs btn-outline" onclick="window.print()">🖨️ 打印 / 存 PDF</button>
           <button type="button" class="btn btn-xs btn-outline" onclick="closeShareCardModal()">✕ 关闭</button>
         </div>
       </div>
@@ -1614,6 +1615,539 @@
     function copyShareCardMarkdown() {
       if (!STATE.event) return;
       copyText(buildPureShareMarkdown(STATE.event, STATE.analysis), "已复制纯净版分享卡片（Markdown）");
+    }
+
+    // -------------------------------------------------------------------------
+    // Pure Native Canvas 2D HiDPI Screenshot Renderer (Zero CORS / Zero CDN)
+    // -------------------------------------------------------------------------
+    const _SHARE_SANS_FONT = '"Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif';
+    const _SHARE_MONO_FONT = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+
+    function _canvasTokenize(text) {
+      const s = String(text || "");
+      const tokens = [];
+      let i = 0;
+      while (i < s.length) {
+        const ch = s[i];
+        if (ch === "\n") {
+          tokens.push("\n");
+          i += 1;
+        } else if (/\s/.test(ch)) {
+          tokens.push(" ");
+          while (i < s.length && /\s/.test(s[i]) && s[i] !== "\n") i += 1;
+        } else if (/[A-Za-z0-9._:/?=&%#+-]/.test(ch)) {
+          let j = i + 1;
+          while (j < s.length && /[A-Za-z0-9._:/?=&%#+-]/.test(s[j])) j += 1;
+          tokens.push(s.slice(i, j));
+          i = j;
+        } else {
+          tokens.push(ch);
+          i += 1;
+        }
+      }
+      return tokens;
+    }
+
+    function _canvasWrapRichRuns(ctx, segments, maxWidth) {
+      const lines = [];
+      let curLine = [];
+      let curWidth = 0;
+
+      const pushLine = () => {
+        lines.push(curLine);
+        curLine = [];
+        curWidth = 0;
+      };
+
+      const appendPiece = (txt, font, color) => {
+        ctx.font = font;
+        const w = ctx.measureText(txt).width;
+        if (curWidth === 0 && txt === " ") return;
+        if (curWidth + w > maxWidth && curWidth > 0) {
+          pushLine();
+          if (txt === " ") return;
+        }
+        // Break overly long single token (e.g., long URL) char-by-char
+        if (curWidth === 0 && w > maxWidth) {
+          let buf = "";
+          for (const ch of txt) {
+            const next = buf + ch;
+            if (ctx.measureText(next).width > maxWidth && buf.length > 0) {
+              curLine.push({ text: buf, font, color, x: curWidth });
+              pushLine();
+              buf = ch;
+            } else {
+              buf = next;
+            }
+          }
+          if (buf) {
+            const bw = ctx.measureText(buf).width;
+            curLine.push({ text: buf, font, color, x: curWidth });
+            curWidth += bw;
+          }
+          return;
+        }
+        curLine.push({ text: txt, font, color, x: curWidth });
+        curWidth += w;
+      };
+
+      for (const seg of segments) {
+        const toks = _canvasTokenize(seg.text);
+        for (const tok of toks) {
+          if (tok === "\n") {
+            pushLine();
+          } else {
+            appendPiece(tok, seg.font, seg.color);
+          }
+        }
+      }
+      if (curLine.length || !lines.length) lines.push(curLine);
+      return lines;
+    }
+
+    function _canvasDrawRichLines(ctx, lines, startX, startY, lineHeight) {
+      let y = startY;
+      ctx.textBaseline = "top";
+      for (const line of lines) {
+        for (const run of line) {
+          ctx.font = run.font;
+          ctx.fillStyle = run.color;
+          ctx.fillText(run.text, startX + run.x, y);
+        }
+        y += lineHeight;
+      }
+      return y;
+    }
+
+    function _canvasRoundRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.arcTo(x + w, y, x + w, y + h, radius);
+      ctx.arcTo(x + w, y + h, x, y + h, radius);
+      ctx.arcTo(x, y + h, x, y, radius);
+      ctx.arcTo(x, y, x + w, y, radius);
+      ctx.closePath();
+    }
+
+    function _measureOutlookCard(ctx, title, phrases, cardWidth) {
+      const padX = 16;
+      const padY = 14;
+      const innerW = cardWidth - padX * 2;
+      const kwFont = `700 12.5px ${_SHARE_SANS_FONT}`;
+      const noteFont = `500 13.5px ${_SHARE_SANS_FONT}`;
+      const rowLayouts = [];
+      let h = padY + 24; // title height
+
+      const items = (phrases && phrases.length) ? phrases : [{ keyword: "—", note: "" }];
+      for (const it of items) {
+        const kw = String(it.keyword || "").trim();
+        const note = String(it.note || "").trim();
+        ctx.font = kwFont;
+        const pillW = Math.min(innerW, Math.ceil(ctx.measureText(kw).width) + 18);
+        const pillH = 22;
+        const noteGap = 8;
+        const noteAvail = innerW - pillW - noteGap;
+        let noteLines = [];
+        let rowH = pillH;
+        let noteInline = false;
+
+        if (note) {
+          if (noteAvail >= 110) {
+            noteLines = _canvasWrapRichRuns(ctx, [{ text: note, font: noteFont, color: "#1E293B" }], noteAvail);
+            noteInline = true;
+            rowH = Math.max(pillH, noteLines.length * 20);
+          } else {
+            noteLines = _canvasWrapRichRuns(ctx, [{ text: note, font: noteFont, color: "#1E293B" }], innerW);
+            noteInline = false;
+            rowH = pillH + 4 + noteLines.length * 20;
+          }
+        }
+        rowLayouts.push({ kw, pillW, pillH, noteLines, noteInline, noteGap, rowH });
+        h += rowH + 8;
+      }
+      h += padY - 4;
+      return { height: h, padX, padY, kwFont, title, rowLayouts };
+    }
+
+    function _drawOutlookCard(ctx, layout, x, y, width, height, palette) {
+      _canvasRoundRect(ctx, x, y, width, height, 10);
+      ctx.fillStyle = palette.bg;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = palette.border;
+      ctx.stroke();
+
+      ctx.textBaseline = "top";
+      ctx.font = `800 13px ${_SHARE_SANS_FONT}`;
+      ctx.fillStyle = palette.titleColor;
+      ctx.fillText(layout.title, x + layout.padX, y + layout.padY);
+
+      let cy = y + layout.padY + 24;
+      for (const row of layout.rowLayouts) {
+        _canvasRoundRect(ctx, x + layout.padX, cy, row.pillW, row.pillH, 11);
+        ctx.fillStyle = palette.pillBg;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = palette.pillBorder;
+        ctx.stroke();
+
+        ctx.font = layout.kwFont;
+        ctx.fillStyle = palette.pillText;
+        ctx.fillText(row.kw, x + layout.padX + 9, cy + 4);
+
+        if (row.noteLines.length) {
+          const nx = row.noteInline ? (x + layout.padX + row.pillW + row.noteGap) : (x + layout.padX);
+          const ny = row.noteInline ? (cy + 2) : (cy + row.pillH + 4);
+          for (let li = 0; li < row.noteLines.length; li++) {
+            for (const run of row.noteLines[li]) {
+              ctx.font = run.font;
+              ctx.fillStyle = palette.noteColor;
+              ctx.fillText(run.text, nx + run.x, ny + li * 20);
+            }
+          }
+        }
+        cy += row.rowH + 8;
+      }
+    }
+
+    async function renderPureShareCardToPngBlob(ev, analysis) {
+      if (document.fonts && document.fonts.ready) {
+        try { await document.fonts.ready; } catch {}
+      }
+
+      const sourcesList = STATE.sources.length
+        ? STATE.sources
+        : (ev.sources && ev.sources.length ? ev.sources : [{ source_name: ev.source_name, original_url: ev.original_url, published_at: ev.published_at || ev.published_date }]);
+      const quote = resolveHeadlineQuote(ev, analysis, sourcesList);
+      const meta = resolveShareSourceMeta(ev, sourcesList);
+
+      const CARD_W = 820;
+      const OUTER_PAD = 24;
+      const INNER_PAD_X = 36;
+      const INNER_PAD_TOP = 32;
+      const INNER_PAD_BOTTOM = 28;
+      const CONTENT_W = CARD_W - OUTER_PAD * 2 - INNER_PAD_X * 2;
+      const DPR = 2;
+
+      const measureCanvas = document.createElement("canvas");
+      const mctx = measureCanvas.getContext("2d");
+
+      const headlineFont = `800 23px ${_SHARE_SANS_FONT}`;
+      const quoteFont = `italic 400 13.5px ${_SHARE_SANS_FONT}`;
+      const eyebrowFont = `700 12.5px ${_SHARE_SANS_FONT}`;
+      const leadFont = `500 15.5px ${_SHARE_SANS_FONT}`;
+      const bulletBoldFont = `800 14.5px ${_SHARE_SANS_FONT}`;
+      const bulletRegFont = `400 14.5px ${_SHARE_SANS_FONT}`;
+      const subHeadFont = `800 14px ${_SHARE_SANS_FONT}`;
+      const metaLabelFont = `700 12.5px ${_SHARE_SANS_FONT}`;
+      const metaValFont = `400 12.5px ${_SHARE_SANS_FONT}`;
+      const urlFont = `500 11.8px ${_SHARE_MONO_FONT}`;
+
+      const headlineLines = _canvasWrapRichRuns(mctx, [{ text: ev.title || ev.event_id, font: headlineFont, color: "#0F172A" }], CONTENT_W);
+      const quoteLines = quote ? _canvasWrapRichRuns(mctx, [{ text: quote, font: quoteFont, color: "#64748B" }], CONTENT_W) : [];
+
+      const isCompareMode = Boolean(STATE.activeTab === "detail" && analysis && analysis.detail_ready && analysis.detail);
+      const blocks = [];
+
+      if (isCompareMode) {
+        const detail = analysis.detail;
+        const consensus = detail.consensus_points || [];
+        const branches = detail.source_differences || [];
+        const discrepancies = detail.discrepancies || [];
+
+        if (consensus.length) {
+          blocks.push({ type: "eyebrow", text: "多信源归一共识" });
+          consensus.forEach(cp => {
+            const segs = [
+              { text: `${String(cp.label || "共识").replace(/[：:]$/, "")}：`, font: bulletBoldFont, color: "#0F172A" },
+              { text: String(cp.statement || ""), font: bulletRegFont, color: "#334155" },
+            ];
+            blocks.push({ type: "bullet", lines: _canvasWrapRichRuns(mctx, segs, CONTENT_W - 18) });
+          });
+          blocks.push({ type: "spacer", h: 10 });
+        }
+
+        branches.forEach(br => {
+          const title = `${br.source_name || "信源"}${br.published_at ? ` · ${String(br.published_at).slice(0, 10)}` : ""}`;
+          blocks.push({ type: "subhead", text: title });
+          (br.unique_points || []).forEach(pt => {
+            const segs = [
+              { text: `${String(pt.phrase || "要点").replace(/[：:]$/, "")}：`, font: bulletBoldFont, color: "#0F172A" },
+              { text: String(pt.detail || ""), font: bulletRegFont, color: "#334155" },
+            ];
+            blocks.push({ type: "bullet", lines: _canvasWrapRichRuns(mctx, segs, CONTENT_W - 18) });
+          });
+          blocks.push({ type: "spacer", h: 8 });
+        });
+
+        if (discrepancies.length) {
+          blocks.push({ type: "divider" });
+          blocks.push({ type: "eyebrow", text: "关键口径差异" });
+          discrepancies.forEach(d => {
+            const txt = (d.items || []).map(it => `${it.source_name}称「${it.claim}」`).join("；");
+            const segs = [
+              { text: `${d.aspect || "差异"}：`, font: bulletBoldFont, color: "#991B1B" },
+              { text: txt, font: bulletRegFont, color: "#334155" },
+            ];
+            blocks.push({ type: "bullet", lines: _canvasWrapRichRuns(mctx, segs, CONTENT_W - 18) });
+          });
+        }
+      } else {
+        const { lead, bullets, sigPhrases, impPhrases } = extractShareNewsModel(ev, analysis);
+        blocks.push({ type: "eyebrow", text: "摘要" });
+        blocks.push({
+          type: "lead",
+          lines: _canvasWrapRichRuns(mctx, [{ text: lead, font: leadFont, color: "#0F172A" }], CONTENT_W),
+        });
+        bullets.forEach(b => {
+          const phrase = String(b.phrase || "").trim().replace(/[：:]$/, "");
+          const detail = String(b.detail || "").trim();
+          const segs = [];
+          if (phrase) segs.push({ text: `${phrase}：`, font: bulletBoldFont, color: "#0F172A" });
+          if (detail) segs.push({ text: detail, font: bulletRegFont, color: "#334155" });
+          if (segs.length) {
+            blocks.push({ type: "bullet", lines: _canvasWrapRichRuns(mctx, segs, CONTENT_W - 18) });
+          }
+        });
+
+        if (sigPhrases.length || impPhrases.length) {
+          const colGap = 14;
+          const colW = Math.floor((CONTENT_W - colGap) / 2);
+          const leftLayout = _measureOutlookCard(mctx, "核心战略意义", sigPhrases, colW);
+          const rightLayout = _measureOutlookCard(mctx, "未来影响与研判", impPhrases, colW);
+          const rowHeight = Math.max(leftLayout.height, rightLayout.height);
+          blocks.push({ type: "divider" });
+          blocks.push({ type: "eyebrow", text: "核心战略意义与未来影响与研判" });
+          blocks.push({ type: "outlook_grid", colW, colGap, rowHeight, leftLayout, rightLayout });
+        }
+      }
+
+      const metaValueW = CONTENT_W - 72;
+      const metaTimeLines = _canvasWrapRichRuns(mctx, [{ text: meta.sourceTime, font: metaValFont, color: "#334155" }], metaValueW);
+      const metaSrcLines = _canvasWrapRichRuns(mctx, [{ text: meta.sourceDisplay, font: metaValFont, color: "#334155" }], metaValueW);
+      const metaUrlLines = _canvasWrapRichRuns(
+        mctx,
+        [{ text: meta.primaryUrl || "—", font: urlFont, color: meta.primaryUrl && meta.primaryUrl.startsWith("http") ? "#2563EB" : "#64748B" }],
+        metaValueW
+      );
+
+      // Pass 1: Measure exact total height
+      let y = OUTER_PAD + INNER_PAD_TOP;
+      y += 22; // brand line
+      y += headlineLines.length * 32 + 6;
+      if (quoteLines.length) y += quoteLines.length * 21 + 14;
+      else y += 10;
+
+      for (const blk of blocks) {
+        if (blk.type === "eyebrow") y += 22;
+        else if (blk.type === "subhead") y += 24;
+        else if (blk.type === "lead") y += blk.lines.length * 26 + 14;
+        else if (blk.type === "bullet") y += blk.lines.length * 25 + 9;
+        else if (blk.type === "divider") y += 24;
+        else if (blk.type === "spacer") y += blk.h;
+        else if (blk.type === "outlook_grid") y += blk.rowHeight + 6;
+      }
+
+      // Source attribution footer height
+      y += 22; // top border + spacing
+      y += metaTimeLines.length * 20 + 5;
+      y += metaSrcLines.length * 20 + 5;
+      y += metaUrlLines.length * 19;
+      y += INNER_PAD_BOTTOM + OUTER_PAD;
+
+      const totalH = Math.min(Math.ceil(y), 12000);
+      const canvas = document.createElement("canvas");
+      canvas.width = CARD_W * DPR;
+      canvas.height = totalH * DPR;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(DPR, DPR);
+
+      // Pass 2: Paint crisp pure card
+      ctx.fillStyle = "#F3F5F8";
+      ctx.fillRect(0, 0, CARD_W, totalH);
+
+      const cardX = OUTER_PAD;
+      const cardY = OUTER_PAD;
+      const cardW = CARD_W - OUTER_PAD * 2;
+      const cardH = totalH - OUTER_PAD * 2;
+
+      // Soft drop shadow + pure white card body
+      ctx.save();
+      ctx.shadowColor = "rgba(15, 23, 42, 0.08)";
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 6;
+      _canvasRoundRect(ctx, cardX, cardY, cardW, cardH, 12);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fill();
+      ctx.restore();
+
+      _canvasRoundRect(ctx, cardX, cardY, cardW, cardH, 12);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "#E2E8F0";
+      ctx.stroke();
+
+      // Top 4px Orange accent bar clipped cleanly inside card corners
+      ctx.save();
+      _canvasRoundRect(ctx, cardX, cardY, cardW, cardH, 12);
+      ctx.clip();
+      ctx.fillStyle = "#FF7900";
+      ctx.fillRect(cardX, cardY, cardW, 4);
+      ctx.restore();
+
+      const x0 = cardX + INNER_PAD_X;
+      let cy = cardY + INNER_PAD_TOP;
+
+      ctx.textBaseline = "top";
+      ctx.font = `800 11px ${_SHARE_SANS_FONT}`;
+      ctx.fillStyle = "#C2410C";
+      ctx.fillText("ORANGE INTEL HUB", x0, cy);
+      cy += 22;
+
+      cy = _canvasDrawRichLines(ctx, headlineLines, x0, cy, 32) + 6;
+      if (quoteLines.length) {
+        cy = _canvasDrawRichLines(ctx, quoteLines, x0, cy, 21) + 14;
+      } else {
+        cy += 10;
+      }
+
+      for (const blk of blocks) {
+        if (blk.type === "eyebrow") {
+          ctx.font = eyebrowFont;
+          ctx.fillStyle = "#64748B";
+          ctx.fillText(blk.text, x0, cy);
+          cy += 22;
+        } else if (blk.type === "subhead") {
+          ctx.font = subHeadFont;
+          ctx.fillStyle = "#0F172A";
+          ctx.fillText(blk.text, x0, cy);
+          cy += 24;
+        } else if (blk.type === "lead") {
+          cy = _canvasDrawRichLines(ctx, blk.lines, x0, cy, 26) + 14;
+        } else if (blk.type === "bullet") {
+          ctx.fillStyle = "#FF7900";
+          ctx.beginPath();
+          ctx.arc(x0 + 5, cy + 10, 3, 0, Math.PI * 2);
+          ctx.fill();
+          cy = _canvasDrawRichLines(ctx, blk.lines, x0 + 18, cy, 25) + 9;
+        } else if (blk.type === "divider") {
+          ctx.strokeStyle = "#E2E8F0";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(x0, cy + 10);
+          ctx.lineTo(x0 + CONTENT_W, cy + 10);
+          ctx.stroke();
+          cy += 24;
+        } else if (blk.type === "spacer") {
+          cy += blk.h;
+        } else if (blk.type === "outlook_grid") {
+          _drawOutlookCard(ctx, blk.leftLayout, x0, cy, blk.colW, blk.rowHeight, {
+            bg: "#FFF8F1",
+            border: "#FED7AA",
+            titleColor: "#C2410C",
+            pillBg: "#FFEDD5",
+            pillBorder: "#FDBA74",
+            pillText: "#9A3412",
+            noteColor: "#431407",
+          });
+          _drawOutlookCard(ctx, blk.rightLayout, x0 + blk.colW + blk.colGap, cy, blk.colW, blk.rowHeight, {
+            bg: "#F0F9FF",
+            border: "#BAE6FD",
+            titleColor: "#0369A1",
+            pillBg: "#E0F2FE",
+            pillBorder: "#7DD3FC",
+            pillText: "#075985",
+            noteColor: "#0C4A6E",
+          });
+          cy += blk.rowHeight + 6;
+        }
+      }
+
+      // Source attribution footer
+      ctx.strokeStyle = "#E2E8F0";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x0, cy + 8);
+      ctx.lineTo(x0 + CONTENT_W, cy + 8);
+      ctx.stroke();
+      cy += 22;
+
+      const drawMetaRow = (label, lines, lh) => {
+        ctx.font = metaLabelFont;
+        ctx.fillStyle = "#64748B";
+        ctx.fillText(label, x0, cy);
+        cy = _canvasDrawRichLines(ctx, lines, x0 + 72, cy, lh);
+      };
+      drawMetaRow("发布时间", metaTimeLines, 20);
+      cy += 5;
+      drawMetaRow("信息出处", metaSrcLines, 20);
+      cy += 5;
+      drawMetaRow("主源链接", metaUrlLines, 19);
+
+      return await new Promise((resolve, reject) => {
+        canvas.toBlob(blob => {
+          if (blob) resolve(blob);
+          else reject(new Error("Canvas 生成 PNG 失败"));
+        }, "image/png");
+      });
+    }
+
+    function _downloadPngBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function shareCardScreenshot() {
+      if (!STATE.event) return;
+      const btn = document.getElementById("btn-share-screenshot");
+      const origLabel = btn ? btn.textContent : "📸 截图分享";
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ 生成截图中...";
+      }
+
+      const ev = STATE.event;
+      const analysis = STATE.analysis;
+      const blobPromise = renderPureShareCardToPngBlob(ev, analysis);
+
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.write === "function" && typeof window.ClipboardItem === "function") {
+          // Pass Promise<Blob> directly into ClipboardItem to preserve user-gesture activation across Chrome, Edge & Safari
+          await navigator.clipboard.write([new window.ClipboardItem({ "image/png": blobPromise })]);
+          showToast("✅ 卡片高清截图已复制到剪贴板，可直接粘贴（Ctrl+V / Cmd+V）分享", "success");
+          if (btn) {
+            btn.textContent = "✅ 已复制截图";
+            setTimeout(() => {
+              btn.textContent = origLabel;
+              btn.disabled = false;
+            }, 2200);
+            return;
+          }
+        } else {
+          const blob = await blobPromise;
+          _downloadPngBlob(blob, `orange-intel-card-${ev.published_date || "share"}.png`);
+          showToast("当前环境不支持直接写入图片剪贴板，已自动下载 PNG 截图", "info");
+        }
+      } catch (err) {
+        try {
+          const blob = await blobPromise;
+          _downloadPngBlob(blob, `orange-intel-card-${ev.published_date || "share"}.png`);
+          showToast(`剪贴板写入受限，已自动保存 PNG 截图（${err && err.message ? err.message : "浏览器权限限制"}）`, "info");
+        } catch (renderErr) {
+          showToast(`生成截图失败：${renderErr.message || renderErr}`, "error");
+        }
+      }
+
+      if (btn) {
+        btn.textContent = origLabel;
+        btn.disabled = false;
+      }
     }
 
     function renderSheet() {
