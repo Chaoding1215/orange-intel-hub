@@ -4168,6 +4168,10 @@ def test_same_tab_navigation_and_instant_return_wiring() -> None:
     assert "📤 卡片分享" in analysis_html
     assert 'id="share-card-modal"' in analysis_html
     assert 'id="share-card-pure"' in analysis_html
+    assert 'id="btn-share-screenshot"' in analysis_html
+    assert "shareCardScreenshot()" in analysis_html
+    assert "renderPureShareCardToPngBlob" in analysis_html
+    assert "ClipboardItem" in analysis_html
     assert "resolveHeadlineQuote" in analysis_html
     assert "主源链接" in analysis_html
 
