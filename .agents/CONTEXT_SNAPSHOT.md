@@ -1,42 +1,44 @@
 # Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)
 
-> **Last Overwritten**: `2026-12-10 17:34 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
+> **Last Overwritten**: `2026-12-11 10:32 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
 
 ## 1. 当前焦点与待办 (Active Focus)
-- **当前阶段**: PR #26 已合入 staging（定时刷新按日置顶与次日已读替换/未读补位、5大核心功能独立HTML页面解耦、展开研判双模式内容引擎与统一全站配色）；待在 Staging Cloud Run 验证后由用户确认再合入 main
-- **下一步**: 在 Staging 环境验证 PR #26 各项功能（定时刷新次日补位、5个独立子页路由、展开研判新闻/详细双模式与多源对比图谱）
+- **当前阶段**: PR #29 已合入 staging（展开研判 v4：新闻取消一屏与要点数量上限、Title 下改为官方/媒体原语种一句话观点引用、详细更名对照、导出简报改造为纯净版卡片分享弹窗）；待在 Staging Cloud Run 验证后由用户确认再合入 main
+- **下一步**: 在 Staging 环境验证 PR #29（展开研判新闻自由篇幅、标题下原语种观点引句、对照标签、纯净版卡片分享弹窗与复制/打印）
 - **下一步**: 验证通过并获用户明确确认后，将 staging 合入 main 发布生产
 - **下一步**: 后续独立规划并实现全站样式与配色主题功能模块
 
 ### Staging 领先 Main 的核心待发布变更
-- PR #26：定时刷新置顶按日保持，次日已读替换、无新刷新保持不变、未读仅在当日刷新不足6张时补位
-- PR #26：展开研判/定向钻取/信源审计/导出已选简报/上传私有信源 5 大功能迁至独立 HTML 页面 + 公共 common.css/common.js
-- PR #26：展开研判页重构（新闻一屏动态要点 + 详细多信源收敛分叉对比图谱/超集信源中文全文翻译 + 战略研判置底 + 统一标准配色）
+- PR #29：展开研判 v4 — 新闻选项按实际内容动态决定长度与要点数量（移除一屏 520 字和 4-7 条限制），保持短语结论 + 展开描述结构
+- PR #29：Title 下方英文描述改为官方/媒体原始观点一句话引用（<Quote> – <Source>）
+- PR #29：「详细」选项更名为「对照」；「导出简报」改造为「卡片分享」纯净版弹窗（隐藏按钮/Tag/系统注释，底部附发布时间、出处与主源链接，支持纯文本/Markdown复制与打印存PDF）
 
 ## 2. 分支与发布拓扑 (Live Git & Runtime State)
 - **本地当前分支**: `dev`（工作区: `1 uncommitted file(s)`）
-- **发布同步状态**: `origin/staging` 领先 `origin/main` 2 个提交（待验收发布）
-- **`dev`**: `ad93e41 feat(frontend,backend): day-scoped daily refresh pinning, standalone feature pages & adaptive analysis view`
-- **`origin/staging`**: `cf769a0 Merge pull request #26 from Chaoding1215/dev`
-- **`origin/main`**: `6d8d253 Merge pull request #25 from Chaoding1215/staging [skip ci]`
-- **测试与语法**: Backend `35 collected (tests/test_backend_core.py)` | Frontend JS `OK (node --check, 2 script block)`
-- **Production Cloud Run**: `PR #21 merged to main (adfb6ab, 2026-12-08 15:30 UTC; prev: orange-intel-hub-00006-rjt)` | Models: `fast=gemini-4-hydrogen / deep=gemini-4-neon`
+- **发布同步状态**: `origin/staging` 领先 `origin/main` 4 个提交（待验收发布）
+- **`dev`**: `ea10af7 feat(analysis): content-driven news length, attributed source quote, 对照 tab & pure share card modal`
+- **`origin/staging`**: `cc24e1a Merge pull request #29 from Chaoding1215/dev`
+- **`origin/main`**: `4718167 Merge pull request #28 from Chaoding1215/staging`
+- **测试与语法**: Backend `36 collected (tests/test_backend_core.py)` | Frontend JS `OK (node --check, 2 script block)`
+- **Production Cloud Run**: `PR #28 merged to main (4718167, 2026-12-10; includes PR #26 + PR #27)` | Models: `fast=gemini-4-hydrogen / deep=gemini-4-neon`
 - **Search Stack**: `tavily+brave+serpapi (serpapi_enabled=true, monthly_budget=240)`
 - **Production Drive Health**: 50 active cards, 102 unique active URLs, (50, 3072) aligned embeddings, 0 lingering locks (last synced 2026-12-08)
 
 ### `origin/staging` 领先 `origin/main` 的提交
-- `cf769a0 Merge pull request #26 from Chaoding1215/dev`
-- `ad93e41 feat(frontend,backend): day-scoped daily refresh pinning, standalone feature pages & adaptive analysis view`
+- `cc24e1a Merge pull request #29 from Chaoding1215/dev`
+- `ea10af7 feat(analysis): content-driven news length, attributed source quote, 对照 tab & pure share card modal`
+- `e7552e2 chore(context): update snapshot after releasing PR #28 to main [skip ci]`
+- `10a611b chore(context): update snapshot after merging PR #27 to staging [skip ci]`
 
 ## 3. 最近 PR 记录 (Recent PRs)
+- #29 [`MERGED` → `staging`] feat(analysis): 展开研判 v4（内容自适应篇幅/官方观点引句/对照标签/纯净版卡片分享弹窗）
+- #28 [`MERGED` → `main`] release: 定时刷新按日置顶、5大功能独立页、同Tab秒回与展开研判 v3 生产发布
+- #27 [`MERGED` → `staging`] feat(analysis,nav): 同 Tab 跳转、看板秒回与展开研判 v3（关键词战略研判/阈值图谱/定时预生成）
 - #26 [`MERGED` → `staging`] feat(ui,api): 定时刷新次日轮换与未读补位、5大功能独立页解耦及展开研判双模式重构
 - #25 [`MERGED` → `main`] chore(workflow): 同步 dev 分支规范、AGENTS.md 与环境/快照脚本到 main [skip ci]
 - #24 [`MERGED` → `staging`] chore(workflow): 切换长期开发分支至 dev 并同步 AGENTS.md 与环境/快照脚本 [skip ci]
 - #23 [`MERGED` → `main`] chore(context): 同步上下文快照与远端分支拉取加固到 main [skip ci]
 - #22 [`MERGED` → `staging`] chore(context): 同步 PR #21 后上下文快照并加固远端分支拉取 [skip ci]
-- #21 [`MERGED` → `main`] release: promote verified staging to main (UX latency P0-P2, async jobs & env/context snapshot)
-- #20 [`MERGED` → `staging`] chore(env,context): 仓库级幂等环境重建脚本与覆写式上下文快照
-- #19 [`MERGED` → `staging`] perf(ux): 看板全链路交互提速与长任务非阻塞异步化 (P0+P1+P2)
 
 ## 4. 环境隔离与不可违背红线 (Hard Guardrails)
 - **分支工作流（强制）**：开发保持在 `dev`；改动通过 PR 合入 `staging` 验证（三层稳定拓扑：`dev` → `staging` → `main`）；**未经用户明确确认严禁合入/直推 `main`**；不得删除 `dev` 或 `staging`。无应用代码变更合并到 `staging`/`main` 时，在提交与 PR 合并提交标题/正文加入 `[skip ci]` 以跳过 GCP Cloud Build。

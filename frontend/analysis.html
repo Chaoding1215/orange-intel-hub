@@ -156,7 +156,9 @@
       margin-bottom: 6px;
     }
     .ed-headline-orig {
-      font-size: 12.5px;
+      font-size: 13px;
+      line-height: 1.55;
+      font-style: italic;
       color: var(--text-muted);
       margin-bottom: 14px;
     }
@@ -618,12 +620,153 @@
       font-size: 13.5px;
     }
 
+    /* ======================== PURE SHARE CARD MODAL ======================== */
+    .share-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      background: rgba(15, 23, 42, 0.58);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 28px 16px;
+      overflow-y: auto;
+    }
+    .share-modal-backdrop.open {
+      display: flex;
+    }
+    .share-modal-dialog {
+      width: 100%;
+      max-width: 820px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+      margin: auto 0;
+    }
+    .share-modal-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 13px 20px;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+    }
+    .share-modal-title {
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--text-primary);
+    }
+    .share-modal-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+    .share-modal-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .share-modal-canvas {
+      padding: 22px 24px 26px;
+    }
+    .share-card-pure {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-top: 4px solid var(--orange);
+      border-radius: var(--radius-md);
+      padding: 28px 32px 24px;
+      box-shadow: var(--shadow-sm);
+    }
+    .share-card-brand {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      color: var(--orange-dark);
+      text-transform: uppercase;
+      margin-bottom: 10px;
+    }
+    .share-card-headline {
+      font-size: 22px;
+      font-weight: 800;
+      line-height: 1.36;
+      color: var(--text-primary);
+      letter-spacing: -0.015em;
+      margin-bottom: 6px;
+    }
+    .share-card-quote {
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--text-muted);
+      font-style: italic;
+      margin-bottom: 18px;
+    }
+    .share-card-source-footer {
+      margin-top: 22px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12.2px;
+      color: var(--text-secondary);
+    }
+    .share-source-row {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .share-source-label {
+      font-weight: 700;
+      color: var(--text-muted);
+      min-width: 56px;
+      flex-shrink: 0;
+    }
+    .share-source-url {
+      color: var(--cobalt);
+      word-break: break-all;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+
     @media (max-width: 820px) {
       .editorial-sheet { padding: 18px 18px 26px; }
       .ed-headline { font-size: 20px; }
       .compare-branches-grid, .compare-list-grid { grid-template-columns: 1fr !important; }
       .graph-connector-svg-wrap { height: 28px; }
       .outlook-grid { grid-template-columns: 1fr; }
+      .share-modal-canvas { padding: 14px; }
+      .share-card-pure { padding: 20px 18px 18px; }
+      .share-card-headline { font-size: 18px; }
+    }
+
+    @media print {
+      body > *:not(#share-card-modal) { display: none !important; }
+      #share-card-modal {
+        position: static !important;
+        display: block !important;
+        background: #FFFFFF !important;
+        padding: 0 !important;
+      }
+      .share-modal-dialog {
+        max-width: none !important;
+        border: none !important;
+        box-shadow: none !important;
+        background: #FFFFFF !important;
+      }
+      .share-modal-bar { display: none !important; }
+      .share-modal-canvas { padding: 0 !important; }
+      .share-card-pure {
+        border: none !important;
+        box-shadow: none !important;
+        padding: 12px 0 !important;
+      }
     }
   </style>
 </head>
@@ -634,14 +777,14 @@
         <a href="/" class="brand-mark" onclick="return OIH.goBackToDashboard(event)" title="返回实时情报看板">O</a>
         <div class="subpage-title-block">
           <h1>🔎 情报深度研判</h1>
-          <div class="subpage-subtitle" id="page-subtitle">新闻一屏要点 · 关键词战略研判 · 多信源对照与图谱</div>
+          <div class="subpage-subtitle" id="page-subtitle">新闻要点 · 关键词战略研判 · 多信源对照与图谱</div>
         </div>
       </div>
       <div class="subpage-nav-actions">
         <a href="/" class="btn btn-sm btn-dark-ghost" onclick="return OIH.goBackToDashboard(event)">← 返回情报看板</a>
         <a id="nav-drilldown-link" href="/drilldown" class="btn btn-sm btn-orange" style="display:none" onclick="prepareCrossPageNav()">🔬 定向钻取</a>
         <a id="nav-audit-link" href="/audit" class="btn btn-sm btn-dark-ghost" style="display:none" onclick="prepareCrossPageNav()">📄 信源审计</a>
-        <button id="nav-brief-btn" type="button" class="btn btn-sm btn-dark-ghost" style="display:none" onclick="exportSingleBrief()">📑 导出简报</button>
+        <button id="nav-share-btn" type="button" class="btn btn-sm btn-dark-ghost" style="display:none" onclick="openShareCardModal()">📤 卡片分享</button>
       </div>
     </div>
   </header>
@@ -649,23 +792,44 @@
   <main class="reader-shell" id="reader-shell">
     <article class="editorial-sheet" id="analysis-sheet">
       <div class="loading-inline">
-        <span class="spinner"></span> 正在加载情报研判与多信源比对视图...
+        <span class="spinner"></span> 正在加载情报研判与多信源对照视图...
       </div>
     </article>
   </main>
+
+  <div class="share-modal-backdrop" id="share-card-modal" role="dialog" aria-modal="true" aria-label="纯净版情报分享卡片" onclick="if (event.target === this) closeShareCardModal()">
+    <div class="share-modal-dialog">
+      <div class="share-modal-bar">
+        <div>
+          <div class="share-modal-title">📤 卡片分享 · 纯净版预览</div>
+          <div class="share-modal-sub">已隐藏所有功能按钮、标签与系统注释，附信息源时间、出处与主源链接，可直接截图或复制分享</div>
+        </div>
+        <div class="share-modal-actions">
+          <button type="button" class="btn btn-xs btn-orange" id="btn-share-screenshot" onclick="shareCardScreenshot()" title="在内存中生成 2× 高清纯净版截图并直接复制到系统剪贴板">📸 截图分享</button>
+          <button type="button" class="btn btn-xs btn-outline" onclick="copyShareCardText()">📋 复制纯文本</button>
+          <button type="button" class="btn btn-xs btn-outline" onclick="copyShareCardMarkdown()">📝 复制 Markdown</button>
+          <button type="button" class="btn btn-xs btn-outline" onclick="window.print()">🖨️ 打印 / 存 PDF</button>
+          <button type="button" class="btn btn-xs btn-outline" onclick="closeShareCardModal()">✕ 关闭</button>
+        </div>
+      </div>
+      <div class="share-modal-canvas">
+        <div class="share-card-pure" id="share-card-pure"></div>
+      </div>
+    </div>
+  </div>
 
   <div class="toast-stack" id="toast-stack"></div>
 
   <script src="/assets/common.js"></script>
   <script>
     const {
-      esc, jsArg, apiFetch, showToast,
+      esc, jsArg, apiFetch, showToast, copyText,
       BU_LABELS, CHANNEL_LABELS,
       getReadSet, getStarredSet, markEventReadLocal, toggleReadLocal, toggleStarLocal,
       getCachedEventPreview, cacheEventPreview,
       getCachedAnalysisResult, cacheAnalysisResult,
       goBackToDashboard,
-      buildAuditUrl, buildDrilldownUrl, openBriefPage,
+      buildAuditUrl, buildDrilldownUrl,
     } = window.OIH;
 
     const params = new URLSearchParams(window.location.search);
@@ -684,7 +848,7 @@
       loadingDetail: false,
       loadError: "",
       detailPromise: null,
-      activeTab: (params.get("tab") === "detail") ? "detail" : "news",
+      activeTab: (params.get("tab") === "detail" || params.get("tab") === "compare") ? "detail" : "news",
       wideMode: false,
     };
 
@@ -726,11 +890,63 @@
       renderSheet();
     }
 
-    function exportSingleBrief() {
-      if (!STATE.event) return;
-      cacheEventPreview(STATE.event);
-      openBriefPage([STATE.event.event_id], `Orange 情报研判简报：${STATE.event.title || STATE.event.event_id}`, false);
+    function shortSourceAttribution(ev, sourcesList) {
+      const primary = (sourcesList && sourcesList[0]) || {};
+      const raw = String(primary.source_name || (ev && ev.source_name) || "").trim();
+      const low = raw.toLowerCase();
+      if (!raw) return "Orange";
+      if (low.includes("cyberdefense")) return "Orange Cyberdefense";
+      if (low.includes("orange-business") || low === "obs") return "Orange Business";
+      if (low.includes("newsroom.orange") || low.includes("orange.com") || low.startsWith("orange ")) return "Orange";
+      if (low.includes("arcep")) return "ARCEP";
+      if (low.includes("cnmc")) return "CNMC";
+      if (low.includes("reuters")) return "Reuters";
+      if (low.includes("bloomberg")) return "Bloomberg";
+      if (low.includes("expansion")) return "Expansion";
+      if (low.includes("mobileworldlive")) return "Mobile World Live";
+      if (raw.includes(".") && !raw.includes(" ")) {
+        const base = raw.replace(/^www\./i, "").split(".")[0];
+        return base.charAt(0).toUpperCase() + base.slice(1);
+      }
+      return raw;
     }
+
+    function resolveHeadlineQuote(ev, analysis, sourcesList) {
+      const news = (analysis && analysis.news) || null;
+      if (news && news.source_quote && String(news.source_quote).trim()) {
+        return String(news.source_quote).trim();
+      }
+      const primary = (sourcesList && sourcesList[0]) || {};
+      const raw = String(
+        (ev && ev.evidence_quote) ||
+        primary.evidence_quote ||
+        (ev && ev.title_original) ||
+        primary.title ||
+        ""
+      ).replace(/\s+/g, " ").trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, "");
+      if (!raw) return "";
+      if (/\s[–—-]\s[^–—-]{2,40}$/.test(raw)) return raw;
+      const attr = shortSourceAttribution(ev, sourcesList);
+      return attr ? `${raw.replace(/[.。]+$/, "")} – ${attr}` : raw;
+    }
+
+    function closeShareCardModal() {
+      const modal = document.getElementById("share-card-modal");
+      if (modal) modal.classList.remove("open");
+    }
+
+    function openShareCardModal() {
+      if (!STATE.event) return;
+      const pureEl = document.getElementById("share-card-pure");
+      const modal = document.getElementById("share-card-modal");
+      if (!pureEl || !modal) return;
+      pureEl.innerHTML = buildPureShareCardHtml(STATE.event, STATE.analysis);
+      modal.classList.add("open");
+    }
+
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") closeShareCardModal();
+    });
 
     function applyAnalysisResponse(res) {
       if (!res) return;
@@ -784,7 +1000,7 @@
         .catch(err => {
           if (!STATE.event) STATE.loadError = err.message || "加载失败";
           if (STATE.activeTab === "detail" || force) {
-            showToast(`加载详细多源对比失败：${err.message}`, "error");
+            showToast(`加载对照视图失败：${err.message}`, "error");
           }
         })
         .finally(() => {
@@ -828,12 +1044,12 @@
         if (force || !(STATE.analysis && STATE.analysis.news_ready)) {
           loadNewsSection(force);
         }
-        if (force) showToast("已按信源原文重新生成多源对比与研判", "success");
+        if (force) showToast("已按信源原文重新生成对照与研判", "success");
         return;
       }
 
       await loadNewsSection(force);
-      if (force) showToast("新闻要点已刷新，后台同步更新详细多源对比", "success");
+      if (force) showToast("新闻要点已刷新，后台同步更新对照视图", "success");
       if (STATE.event && (force || !(STATE.analysis && STATE.analysis.detail_ready && STATE.analysis.detail))) {
         ensureDetailLoaded(force);
       }
@@ -878,7 +1094,7 @@
           });
 
       if (!lead && !bullets.length && STATE.loadingNews) {
-        return `<div class="loading-inline"><span class="spinner"></span> 正在根据信源内容动态提炼一屏新闻要点...</div>`;
+        return `<div class="loading-inline"><span class="spinner"></span> 正在根据信源内容动态提炼新闻要点...</div>`;
       }
 
       const bulletsHtml = bullets.map(b => {
@@ -972,7 +1188,7 @@
         if (STATE.loadingDetail || STATE.loadingNews) {
           return `<div class="loading-inline"><span class="spinner"></span> 正在整理多信源事实对照结构...</div>`;
         }
-        return `<div class="empty-state">暂无详细信源对照内容，请点击上方「🔄 重新提炼」重试。</div>`;
+        return `<div class="empty-state">暂无多信源对照内容，请点击上方「🔄 重新提炼」重试。</div>`;
       }
 
       const mode = detail.detail_mode || "SINGLE_SOURCE_DETAIL";
@@ -1166,12 +1382,780 @@
       `;
     }
 
+    function resolveShareSourceMeta(ev, sourcesList) {
+      const primary = (sourcesList && sourcesList[0]) || {};
+      const primaryName = primary.source_name || ev.source_name || "Orange / 主信源";
+      const primaryUrl = primary.original_url || ev.original_url || "";
+      const rawTime = primary.published_at || ev.published_at || ev.published_date || "";
+      let sourceTime = ev.published_date || "";
+      if (rawTime) {
+        const s = String(rawTime).trim();
+        if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)) {
+          sourceTime = s.slice(0, 16).replace("T", " ") + " UTC";
+        } else {
+          sourceTime = s.slice(0, 10) || sourceTime;
+        }
+      }
+      const otherNames = (sourcesList || [])
+        .slice(1)
+        .map(s => s.source_name)
+        .filter(n => n && n !== primaryName);
+      const uniqueOthers = [...new Set(otherNames)];
+      const sourceDisplay = uniqueOthers.length
+        ? `${primaryName}（另参考：${uniqueOthers.join("、")}）`
+        : primaryName;
+      return {
+        primaryName,
+        primaryUrl,
+        sourceTime: sourceTime || "--",
+        sourceDisplay,
+      };
+    }
+
+    function extractShareNewsModel(ev, analysis) {
+      const news = (analysis && analysis.news) || null;
+      const lead = (news && news.lead_summary) || ev.summary || (ev.summary_points && ev.summary_points[0]) || ev.title || "";
+      const bullets = (news && Array.isArray(news.bullets) && news.bullets.length)
+        ? news.bullets
+        : (ev.summary_points || []).map(p => {
+            const m = String(p).match(/^([^：:，,。]{2,10})[：:]\s*(.+)$/);
+            return m ? { phrase: m[1].trim(), detail: m[2].trim() } : { phrase: "", detail: String(p) };
+          });
+      const outlook = (analysis && analysis.strategic_outlook) || {};
+      const sigText = (outlook.strategic_significance || ev.strategic_significance || "").trim();
+      const impText = (outlook.future_impact || ev.future_impact || "").trim();
+      const sigPhrases = (Array.isArray(outlook.significance_phrases) && outlook.significance_phrases.length)
+        ? outlook.significance_phrases
+        : clientFallbackPhrases(sigText, "战略价值");
+      const impPhrases = (Array.isArray(outlook.impact_phrases) && outlook.impact_phrases.length)
+        ? outlook.impact_phrases
+        : clientFallbackPhrases(impText, "趋势研判");
+      return { lead, bullets, sigPhrases, impPhrases };
+    }
+
+    function buildPureShareCardHtml(ev, analysis) {
+      const sourcesList = STATE.sources.length
+        ? STATE.sources
+        : (ev.sources && ev.sources.length ? ev.sources : [{ source_name: ev.source_name, original_url: ev.original_url, published_at: ev.published_at || ev.published_date }]);
+      const quote = resolveHeadlineQuote(ev, analysis, sourcesList);
+      const meta = resolveShareSourceMeta(ev, sourcesList);
+
+      let pureBodyHtml = "";
+      if (STATE.activeTab === "detail" && analysis && analysis.detail_ready && analysis.detail) {
+        const detail = analysis.detail;
+        const consensus = detail.consensus_points || [];
+        const branches = detail.source_differences || [];
+        const discrepancies = detail.discrepancies || [];
+
+        const consensusBlock = consensus.length ? `
+          <div style="margin-bottom:16px">
+            <div class="ed-section-eyebrow">多信源归一共识</div>
+            <ul class="news-bullet-list">
+              ${consensus.map(cp => `<li><span class="news-bullet-phrase">${esc(cp.label || "共识")}：</span>${esc(cp.statement || "")}</li>`).join("")}
+            </ul>
+          </div>
+        ` : "";
+
+        const branchesBlock = branches.map(br => `
+          <div style="margin-bottom:14px">
+            <div style="font-size:13.5px;font-weight:800;color:var(--text-primary);margin-bottom:6px">${esc(br.source_name || "信源")}${br.published_at ? ` · ${esc(String(br.published_at).slice(0, 10))}` : ""}</div>
+            <ul class="news-bullet-list">
+              ${(br.unique_points || []).map(pt => `<li><span class="news-bullet-phrase">${esc(pt.phrase || "要点")}：</span>${esc(pt.detail || "")}</li>`).join("")}
+            </ul>
+          </div>
+        `).join("");
+
+        const discBlock = discrepancies.length ? `
+          <div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--border)">
+            <div class="ed-section-eyebrow">关键口径差异</div>
+            ${discrepancies.map(d => `
+              <div style="margin-bottom:8px;font-size:13.2px;line-height:1.65;color:var(--text-secondary)">
+                <strong style="color:var(--text-primary)">${esc(d.aspect || "差异")}：</strong>
+                ${(d.items || []).map(it => `${esc(it.source_name)}称「${esc(it.claim)}」`).join("；")}
+              </div>
+            `).join("")}
+          </div>
+        ` : "";
+
+        pureBodyHtml = `${consensusBlock}${branchesBlock}${discBlock}`;
+      } else {
+        const { lead, bullets, sigPhrases, impPhrases } = extractShareNewsModel(ev, analysis);
+        const bulletsHtml = bullets.map(b => {
+          const phrase = String(b.phrase || "").trim().replace(/[：:]$/, "");
+          const detail = String(b.detail || "").trim();
+          return `<li>${phrase ? `<span class="news-bullet-phrase">${esc(phrase)}：</span>` : ""}${esc(detail)}</li>`;
+        }).join("");
+
+        const outlookBlock = (sigPhrases.length || impPhrases.length) ? `
+          <hr class="outlook-divider" />
+          <div class="ed-section-eyebrow">核心战略意义与未来影响与研判</div>
+          <div class="outlook-grid">
+            <div class="outlook-card sig">
+              <div class="outlook-card-title">核心战略意义</div>
+              ${renderOutlookPhraseList(sigPhrases, "", "战略价值")}
+            </div>
+            <div class="outlook-card imp">
+              <div class="outlook-card-title">未来影响与研判</div>
+              ${renderOutlookPhraseList(impPhrases, "", "趋势研判")}
+            </div>
+          </div>
+        ` : "";
+
+        pureBodyHtml = `
+          <div class="ed-section-eyebrow">摘要</div>
+          <p class="news-lead-summary">${esc(lead)}</p>
+          ${bulletsHtml ? `<ul class="news-bullet-list">${bulletsHtml}</ul>` : ""}
+          ${outlookBlock}
+        `;
+      }
+
+      return `
+        <div class="share-card-brand">Orange Intel Hub</div>
+        <h2 class="share-card-headline">${esc(ev.title || ev.event_id)}</h2>
+        ${quote ? `<div class="share-card-quote">${esc(quote)}</div>` : ""}
+        ${pureBodyHtml}
+        <div class="share-card-source-footer">
+          <div class="share-source-row">
+            <span class="share-source-label">发布时间</span>
+            <span>${esc(meta.sourceTime)}</span>
+          </div>
+          <div class="share-source-row">
+            <span class="share-source-label">信息出处</span>
+            <span>${esc(meta.sourceDisplay)}</span>
+          </div>
+          <div class="share-source-row">
+            <span class="share-source-label">主源链接</span>
+            ${meta.primaryUrl && meta.primaryUrl.startsWith("http")
+              ? `<a class="share-source-url" href="${esc(meta.primaryUrl)}" target="_blank" rel="noopener noreferrer">${esc(meta.primaryUrl)}</a>`
+              : `<span>${esc(meta.primaryUrl || "—")}</span>`}
+          </div>
+        </div>
+      `;
+    }
+
+    function buildPureSharePlainText(ev, analysis) {
+      const sourcesList = STATE.sources.length
+        ? STATE.sources
+        : (ev.sources && ev.sources.length ? ev.sources : [{ source_name: ev.source_name, original_url: ev.original_url, published_at: ev.published_at || ev.published_date }]);
+      const quote = resolveHeadlineQuote(ev, analysis, sourcesList);
+      const meta = resolveShareSourceMeta(ev, sourcesList);
+      const { lead, bullets, sigPhrases, impPhrases } = extractShareNewsModel(ev, analysis);
+
+      const lines = [ev.title || ev.event_id];
+      if (quote) lines.push(quote);
+      lines.push("", `摘要：${lead}`);
+      if (bullets.length) {
+        lines.push("");
+        bullets.forEach(b => {
+          const phrase = String(b.phrase || "").trim().replace(/[：:]$/, "");
+          const detail = String(b.detail || "").trim();
+          lines.push(`• ${phrase ? `${phrase}：` : ""}${detail}`);
+        });
+      }
+      if (sigPhrases.length) {
+        lines.push("", "核心战略意义：");
+        sigPhrases.forEach(p => lines.push(`- ${p.keyword}：${p.note}`));
+      }
+      if (impPhrases.length) {
+        lines.push("", "未来影响与研判：");
+        impPhrases.forEach(p => lines.push(`- ${p.keyword}：${p.note}`));
+      }
+      lines.push(
+        "",
+        `发布时间：${meta.sourceTime}`,
+        `信息出处：${meta.sourceDisplay}`,
+        `主源链接：${meta.primaryUrl || "—"}`
+      );
+      return lines.join("\n");
+    }
+
+    function buildPureShareMarkdown(ev, analysis) {
+      const sourcesList = STATE.sources.length
+        ? STATE.sources
+        : (ev.sources && ev.sources.length ? ev.sources : [{ source_name: ev.source_name, original_url: ev.original_url, published_at: ev.published_at || ev.published_date }]);
+      const quote = resolveHeadlineQuote(ev, analysis, sourcesList);
+      const meta = resolveShareSourceMeta(ev, sourcesList);
+      const { lead, bullets, sigPhrases, impPhrases } = extractShareNewsModel(ev, analysis);
+
+      const lines = [`# ${ev.title || ev.event_id}`];
+      if (quote) lines.push(`> *${quote}*`);
+      lines.push("", lead);
+      if (bullets.length) {
+        lines.push("");
+        bullets.forEach(b => {
+          const phrase = String(b.phrase || "").trim().replace(/[：:]$/, "");
+          const detail = String(b.detail || "").trim();
+          lines.push(`- ${phrase ? `**${phrase}**：` : ""}${detail}`);
+        });
+      }
+      if (sigPhrases.length || impPhrases.length) {
+        lines.push("", "### 核心战略意义与未来影响与研判");
+        if (sigPhrases.length) {
+          lines.push("- **核心战略意义**：" + sigPhrases.map(p => `**${p.keyword}**（${p.note}）`).join("；"));
+        }
+        if (impPhrases.length) {
+          lines.push("- **未来影响与研判**：" + impPhrases.map(p => `**${p.keyword}**（${p.note}）`).join("；"));
+        }
+      }
+      lines.push(
+        "",
+        "---",
+        `- **发布时间**：${meta.sourceTime}`,
+        `- **信息出处**：${meta.sourceDisplay}`,
+        `- **主源链接**：${meta.primaryUrl && meta.primaryUrl.startsWith("http") ? `[${meta.primaryName}](${meta.primaryUrl})` : (meta.primaryUrl || "—")}`
+      );
+      return lines.join("\n");
+    }
+
+    function copyShareCardText() {
+      if (!STATE.event) return;
+      copyText(buildPureSharePlainText(STATE.event, STATE.analysis), "已复制纯净版分享卡片（纯文本）");
+    }
+
+    function copyShareCardMarkdown() {
+      if (!STATE.event) return;
+      copyText(buildPureShareMarkdown(STATE.event, STATE.analysis), "已复制纯净版分享卡片（Markdown）");
+    }
+
+    // -------------------------------------------------------------------------
+    // Pure Native Canvas 2D HiDPI Screenshot Renderer (Zero CORS / Zero CDN)
+    // -------------------------------------------------------------------------
+    const _SHARE_SANS_FONT = '"Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif';
+    const _SHARE_MONO_FONT = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+
+    function _canvasTokenize(text) {
+      const s = String(text || "");
+      const tokens = [];
+      let i = 0;
+      while (i < s.length) {
+        const ch = s[i];
+        if (ch === "\n") {
+          tokens.push("\n");
+          i += 1;
+        } else if (/\s/.test(ch)) {
+          tokens.push(" ");
+          while (i < s.length && /\s/.test(s[i]) && s[i] !== "\n") i += 1;
+        } else if (/[A-Za-z0-9._:/?=&%#+-]/.test(ch)) {
+          let j = i + 1;
+          while (j < s.length && /[A-Za-z0-9._:/?=&%#+-]/.test(s[j])) j += 1;
+          tokens.push(s.slice(i, j));
+          i = j;
+        } else {
+          tokens.push(ch);
+          i += 1;
+        }
+      }
+      return tokens;
+    }
+
+    function _canvasWrapRichRuns(ctx, segments, maxWidth) {
+      const lines = [];
+      let curLine = [];
+      let curWidth = 0;
+
+      const pushLine = () => {
+        lines.push(curLine);
+        curLine = [];
+        curWidth = 0;
+      };
+
+      const appendPiece = (txt, font, color) => {
+        ctx.font = font;
+        const w = ctx.measureText(txt).width;
+        if (curWidth === 0 && txt === " ") return;
+        if (curWidth + w > maxWidth && curWidth > 0) {
+          pushLine();
+          if (txt === " ") return;
+        }
+        // Break overly long single token (e.g., long URL) char-by-char
+        if (curWidth === 0 && w > maxWidth) {
+          let buf = "";
+          for (const ch of txt) {
+            const next = buf + ch;
+            if (ctx.measureText(next).width > maxWidth && buf.length > 0) {
+              curLine.push({ text: buf, font, color, x: curWidth });
+              pushLine();
+              buf = ch;
+            } else {
+              buf = next;
+            }
+          }
+          if (buf) {
+            const bw = ctx.measureText(buf).width;
+            curLine.push({ text: buf, font, color, x: curWidth });
+            curWidth += bw;
+          }
+          return;
+        }
+        curLine.push({ text: txt, font, color, x: curWidth });
+        curWidth += w;
+      };
+
+      for (const seg of segments) {
+        const toks = _canvasTokenize(seg.text);
+        for (const tok of toks) {
+          if (tok === "\n") {
+            pushLine();
+          } else {
+            appendPiece(tok, seg.font, seg.color);
+          }
+        }
+      }
+      if (curLine.length || !lines.length) lines.push(curLine);
+      return lines;
+    }
+
+    function _canvasDrawRichLines(ctx, lines, startX, startY, lineHeight) {
+      let y = startY;
+      ctx.textBaseline = "top";
+      for (const line of lines) {
+        for (const run of line) {
+          ctx.font = run.font;
+          ctx.fillStyle = run.color;
+          ctx.fillText(run.text, startX + run.x, y);
+        }
+        y += lineHeight;
+      }
+      return y;
+    }
+
+    function _canvasRoundRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.arcTo(x + w, y, x + w, y + h, radius);
+      ctx.arcTo(x + w, y + h, x, y + h, radius);
+      ctx.arcTo(x, y + h, x, y, radius);
+      ctx.arcTo(x, y, x + w, y, radius);
+      ctx.closePath();
+    }
+
+    function _measureOutlookCard(ctx, title, phrases, cardWidth) {
+      const padX = 16;
+      const padY = 14;
+      const innerW = cardWidth - padX * 2;
+      const kwFont = `700 12.5px ${_SHARE_SANS_FONT}`;
+      const noteFont = `500 13.5px ${_SHARE_SANS_FONT}`;
+      const rowLayouts = [];
+      let h = padY + 24; // title height
+
+      const items = (phrases && phrases.length) ? phrases : [{ keyword: "—", note: "" }];
+      for (const it of items) {
+        const kw = String(it.keyword || "").trim();
+        const note = String(it.note || "").trim();
+        ctx.font = kwFont;
+        const pillW = Math.min(innerW, Math.ceil(ctx.measureText(kw).width) + 18);
+        const pillH = 22;
+        const noteGap = 8;
+        const noteAvail = innerW - pillW - noteGap;
+        let noteLines = [];
+        let rowH = pillH;
+        let noteInline = false;
+
+        if (note) {
+          if (noteAvail >= 110) {
+            noteLines = _canvasWrapRichRuns(ctx, [{ text: note, font: noteFont, color: "#1E293B" }], noteAvail);
+            noteInline = true;
+            rowH = Math.max(pillH, noteLines.length * 20);
+          } else {
+            noteLines = _canvasWrapRichRuns(ctx, [{ text: note, font: noteFont, color: "#1E293B" }], innerW);
+            noteInline = false;
+            rowH = pillH + 4 + noteLines.length * 20;
+          }
+        }
+        rowLayouts.push({ kw, pillW, pillH, noteLines, noteInline, noteGap, rowH });
+        h += rowH + 8;
+      }
+      h += padY - 4;
+      return { height: h, padX, padY, kwFont, title, rowLayouts };
+    }
+
+    function _drawOutlookCard(ctx, layout, x, y, width, height, palette) {
+      _canvasRoundRect(ctx, x, y, width, height, 10);
+      ctx.fillStyle = palette.bg;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = palette.border;
+      ctx.stroke();
+
+      ctx.textBaseline = "top";
+      ctx.font = `800 13px ${_SHARE_SANS_FONT}`;
+      ctx.fillStyle = palette.titleColor;
+      ctx.fillText(layout.title, x + layout.padX, y + layout.padY);
+
+      let cy = y + layout.padY + 24;
+      for (const row of layout.rowLayouts) {
+        _canvasRoundRect(ctx, x + layout.padX, cy, row.pillW, row.pillH, 11);
+        ctx.fillStyle = palette.pillBg;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = palette.pillBorder;
+        ctx.stroke();
+
+        ctx.font = layout.kwFont;
+        ctx.fillStyle = palette.pillText;
+        ctx.fillText(row.kw, x + layout.padX + 9, cy + 4);
+
+        if (row.noteLines.length) {
+          const nx = row.noteInline ? (x + layout.padX + row.pillW + row.noteGap) : (x + layout.padX);
+          const ny = row.noteInline ? (cy + 2) : (cy + row.pillH + 4);
+          for (let li = 0; li < row.noteLines.length; li++) {
+            for (const run of row.noteLines[li]) {
+              ctx.font = run.font;
+              ctx.fillStyle = palette.noteColor;
+              ctx.fillText(run.text, nx + run.x, ny + li * 20);
+            }
+          }
+        }
+        cy += row.rowH + 8;
+      }
+    }
+
+    async function renderPureShareCardToPngBlob(ev, analysis) {
+      if (document.fonts && document.fonts.ready) {
+        try { await document.fonts.ready; } catch {}
+      }
+
+      const sourcesList = STATE.sources.length
+        ? STATE.sources
+        : (ev.sources && ev.sources.length ? ev.sources : [{ source_name: ev.source_name, original_url: ev.original_url, published_at: ev.published_at || ev.published_date }]);
+      const quote = resolveHeadlineQuote(ev, analysis, sourcesList);
+      const meta = resolveShareSourceMeta(ev, sourcesList);
+
+      const CARD_W = 820;
+      const OUTER_PAD = 24;
+      const INNER_PAD_X = 36;
+      const INNER_PAD_TOP = 32;
+      const INNER_PAD_BOTTOM = 28;
+      const CONTENT_W = CARD_W - OUTER_PAD * 2 - INNER_PAD_X * 2;
+      const DPR = 2;
+
+      const measureCanvas = document.createElement("canvas");
+      const mctx = measureCanvas.getContext("2d");
+
+      const headlineFont = `800 23px ${_SHARE_SANS_FONT}`;
+      const quoteFont = `italic 400 13.5px ${_SHARE_SANS_FONT}`;
+      const eyebrowFont = `700 12.5px ${_SHARE_SANS_FONT}`;
+      const leadFont = `500 15.5px ${_SHARE_SANS_FONT}`;
+      const bulletBoldFont = `800 14.5px ${_SHARE_SANS_FONT}`;
+      const bulletRegFont = `400 14.5px ${_SHARE_SANS_FONT}`;
+      const subHeadFont = `800 14px ${_SHARE_SANS_FONT}`;
+      const metaLabelFont = `700 12.5px ${_SHARE_SANS_FONT}`;
+      const metaValFont = `400 12.5px ${_SHARE_SANS_FONT}`;
+      const urlFont = `500 11.8px ${_SHARE_MONO_FONT}`;
+
+      const headlineLines = _canvasWrapRichRuns(mctx, [{ text: ev.title || ev.event_id, font: headlineFont, color: "#0F172A" }], CONTENT_W);
+      const quoteLines = quote ? _canvasWrapRichRuns(mctx, [{ text: quote, font: quoteFont, color: "#64748B" }], CONTENT_W) : [];
+
+      const isCompareMode = Boolean(STATE.activeTab === "detail" && analysis && analysis.detail_ready && analysis.detail);
+      const blocks = [];
+
+      if (isCompareMode) {
+        const detail = analysis.detail;
+        const consensus = detail.consensus_points || [];
+        const branches = detail.source_differences || [];
+        const discrepancies = detail.discrepancies || [];
+
+        if (consensus.length) {
+          blocks.push({ type: "eyebrow", text: "多信源归一共识" });
+          consensus.forEach(cp => {
+            const segs = [
+              { text: `${String(cp.label || "共识").replace(/[：:]$/, "")}：`, font: bulletBoldFont, color: "#0F172A" },
+              { text: String(cp.statement || ""), font: bulletRegFont, color: "#334155" },
+            ];
+            blocks.push({ type: "bullet", lines: _canvasWrapRichRuns(mctx, segs, CONTENT_W - 18) });
+          });
+          blocks.push({ type: "spacer", h: 10 });
+        }
+
+        branches.forEach(br => {
+          const title = `${br.source_name || "信源"}${br.published_at ? ` · ${String(br.published_at).slice(0, 10)}` : ""}`;
+          blocks.push({ type: "subhead", text: title });
+          (br.unique_points || []).forEach(pt => {
+            const segs = [
+              { text: `${String(pt.phrase || "要点").replace(/[：:]$/, "")}：`, font: bulletBoldFont, color: "#0F172A" },
+              { text: String(pt.detail || ""), font: bulletRegFont, color: "#334155" },
+            ];
+            blocks.push({ type: "bullet", lines: _canvasWrapRichRuns(mctx, segs, CONTENT_W - 18) });
+          });
+          blocks.push({ type: "spacer", h: 8 });
+        });
+
+        if (discrepancies.length) {
+          blocks.push({ type: "divider" });
+          blocks.push({ type: "eyebrow", text: "关键口径差异" });
+          discrepancies.forEach(d => {
+            const txt = (d.items || []).map(it => `${it.source_name}称「${it.claim}」`).join("；");
+            const segs = [
+              { text: `${d.aspect || "差异"}：`, font: bulletBoldFont, color: "#991B1B" },
+              { text: txt, font: bulletRegFont, color: "#334155" },
+            ];
+            blocks.push({ type: "bullet", lines: _canvasWrapRichRuns(mctx, segs, CONTENT_W - 18) });
+          });
+        }
+      } else {
+        const { lead, bullets, sigPhrases, impPhrases } = extractShareNewsModel(ev, analysis);
+        blocks.push({ type: "eyebrow", text: "摘要" });
+        blocks.push({
+          type: "lead",
+          lines: _canvasWrapRichRuns(mctx, [{ text: lead, font: leadFont, color: "#0F172A" }], CONTENT_W),
+        });
+        bullets.forEach(b => {
+          const phrase = String(b.phrase || "").trim().replace(/[：:]$/, "");
+          const detail = String(b.detail || "").trim();
+          const segs = [];
+          if (phrase) segs.push({ text: `${phrase}：`, font: bulletBoldFont, color: "#0F172A" });
+          if (detail) segs.push({ text: detail, font: bulletRegFont, color: "#334155" });
+          if (segs.length) {
+            blocks.push({ type: "bullet", lines: _canvasWrapRichRuns(mctx, segs, CONTENT_W - 18) });
+          }
+        });
+
+        if (sigPhrases.length || impPhrases.length) {
+          const colGap = 14;
+          const colW = Math.floor((CONTENT_W - colGap) / 2);
+          const leftLayout = _measureOutlookCard(mctx, "核心战略意义", sigPhrases, colW);
+          const rightLayout = _measureOutlookCard(mctx, "未来影响与研判", impPhrases, colW);
+          const rowHeight = Math.max(leftLayout.height, rightLayout.height);
+          blocks.push({ type: "divider" });
+          blocks.push({ type: "eyebrow", text: "核心战略意义与未来影响与研判" });
+          blocks.push({ type: "outlook_grid", colW, colGap, rowHeight, leftLayout, rightLayout });
+        }
+      }
+
+      const metaValueW = CONTENT_W - 72;
+      const metaTimeLines = _canvasWrapRichRuns(mctx, [{ text: meta.sourceTime, font: metaValFont, color: "#334155" }], metaValueW);
+      const metaSrcLines = _canvasWrapRichRuns(mctx, [{ text: meta.sourceDisplay, font: metaValFont, color: "#334155" }], metaValueW);
+      const metaUrlLines = _canvasWrapRichRuns(
+        mctx,
+        [{ text: meta.primaryUrl || "—", font: urlFont, color: meta.primaryUrl && meta.primaryUrl.startsWith("http") ? "#2563EB" : "#64748B" }],
+        metaValueW
+      );
+
+      // Pass 1: Measure exact total height
+      let y = OUTER_PAD + INNER_PAD_TOP;
+      y += 22; // brand line
+      y += headlineLines.length * 32 + 6;
+      if (quoteLines.length) y += quoteLines.length * 21 + 14;
+      else y += 10;
+
+      for (const blk of blocks) {
+        if (blk.type === "eyebrow") y += 22;
+        else if (blk.type === "subhead") y += 24;
+        else if (blk.type === "lead") y += blk.lines.length * 26 + 14;
+        else if (blk.type === "bullet") y += blk.lines.length * 25 + 9;
+        else if (blk.type === "divider") y += 24;
+        else if (blk.type === "spacer") y += blk.h;
+        else if (blk.type === "outlook_grid") y += blk.rowHeight + 6;
+      }
+
+      // Source attribution footer height
+      y += 22; // top border + spacing
+      y += metaTimeLines.length * 20 + 5;
+      y += metaSrcLines.length * 20 + 5;
+      y += metaUrlLines.length * 19;
+      y += INNER_PAD_BOTTOM + OUTER_PAD;
+
+      const totalH = Math.min(Math.ceil(y), 12000);
+      const canvas = document.createElement("canvas");
+      canvas.width = CARD_W * DPR;
+      canvas.height = totalH * DPR;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(DPR, DPR);
+
+      // Pass 2: Paint crisp pure card
+      ctx.fillStyle = "#F3F5F8";
+      ctx.fillRect(0, 0, CARD_W, totalH);
+
+      const cardX = OUTER_PAD;
+      const cardY = OUTER_PAD;
+      const cardW = CARD_W - OUTER_PAD * 2;
+      const cardH = totalH - OUTER_PAD * 2;
+
+      // Soft drop shadow + pure white card body
+      ctx.save();
+      ctx.shadowColor = "rgba(15, 23, 42, 0.08)";
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 6;
+      _canvasRoundRect(ctx, cardX, cardY, cardW, cardH, 12);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fill();
+      ctx.restore();
+
+      _canvasRoundRect(ctx, cardX, cardY, cardW, cardH, 12);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "#E2E8F0";
+      ctx.stroke();
+
+      // Top 4px Orange accent bar clipped cleanly inside card corners
+      ctx.save();
+      _canvasRoundRect(ctx, cardX, cardY, cardW, cardH, 12);
+      ctx.clip();
+      ctx.fillStyle = "#FF7900";
+      ctx.fillRect(cardX, cardY, cardW, 4);
+      ctx.restore();
+
+      const x0 = cardX + INNER_PAD_X;
+      let cy = cardY + INNER_PAD_TOP;
+
+      ctx.textBaseline = "top";
+      ctx.font = `800 11px ${_SHARE_SANS_FONT}`;
+      ctx.fillStyle = "#C2410C";
+      ctx.fillText("ORANGE INTEL HUB", x0, cy);
+      cy += 22;
+
+      cy = _canvasDrawRichLines(ctx, headlineLines, x0, cy, 32) + 6;
+      if (quoteLines.length) {
+        cy = _canvasDrawRichLines(ctx, quoteLines, x0, cy, 21) + 14;
+      } else {
+        cy += 10;
+      }
+
+      for (const blk of blocks) {
+        if (blk.type === "eyebrow") {
+          ctx.font = eyebrowFont;
+          ctx.fillStyle = "#64748B";
+          ctx.fillText(blk.text, x0, cy);
+          cy += 22;
+        } else if (blk.type === "subhead") {
+          ctx.font = subHeadFont;
+          ctx.fillStyle = "#0F172A";
+          ctx.fillText(blk.text, x0, cy);
+          cy += 24;
+        } else if (blk.type === "lead") {
+          cy = _canvasDrawRichLines(ctx, blk.lines, x0, cy, 26) + 14;
+        } else if (blk.type === "bullet") {
+          ctx.fillStyle = "#FF7900";
+          ctx.beginPath();
+          ctx.arc(x0 + 5, cy + 10, 3, 0, Math.PI * 2);
+          ctx.fill();
+          cy = _canvasDrawRichLines(ctx, blk.lines, x0 + 18, cy, 25) + 9;
+        } else if (blk.type === "divider") {
+          ctx.strokeStyle = "#E2E8F0";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(x0, cy + 10);
+          ctx.lineTo(x0 + CONTENT_W, cy + 10);
+          ctx.stroke();
+          cy += 24;
+        } else if (blk.type === "spacer") {
+          cy += blk.h;
+        } else if (blk.type === "outlook_grid") {
+          _drawOutlookCard(ctx, blk.leftLayout, x0, cy, blk.colW, blk.rowHeight, {
+            bg: "#FFF8F1",
+            border: "#FED7AA",
+            titleColor: "#C2410C",
+            pillBg: "#FFEDD5",
+            pillBorder: "#FDBA74",
+            pillText: "#9A3412",
+            noteColor: "#431407",
+          });
+          _drawOutlookCard(ctx, blk.rightLayout, x0 + blk.colW + blk.colGap, cy, blk.colW, blk.rowHeight, {
+            bg: "#F0F9FF",
+            border: "#BAE6FD",
+            titleColor: "#0369A1",
+            pillBg: "#E0F2FE",
+            pillBorder: "#7DD3FC",
+            pillText: "#075985",
+            noteColor: "#0C4A6E",
+          });
+          cy += blk.rowHeight + 6;
+        }
+      }
+
+      // Source attribution footer
+      ctx.strokeStyle = "#E2E8F0";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x0, cy + 8);
+      ctx.lineTo(x0 + CONTENT_W, cy + 8);
+      ctx.stroke();
+      cy += 22;
+
+      const drawMetaRow = (label, lines, lh) => {
+        ctx.font = metaLabelFont;
+        ctx.fillStyle = "#64748B";
+        ctx.fillText(label, x0, cy);
+        cy = _canvasDrawRichLines(ctx, lines, x0 + 72, cy, lh);
+      };
+      drawMetaRow("发布时间", metaTimeLines, 20);
+      cy += 5;
+      drawMetaRow("信息出处", metaSrcLines, 20);
+      cy += 5;
+      drawMetaRow("主源链接", metaUrlLines, 19);
+
+      return await new Promise((resolve, reject) => {
+        canvas.toBlob(blob => {
+          if (blob) resolve(blob);
+          else reject(new Error("Canvas 生成 PNG 失败"));
+        }, "image/png");
+      });
+    }
+
+    function _downloadPngBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function shareCardScreenshot() {
+      if (!STATE.event) return;
+      const btn = document.getElementById("btn-share-screenshot");
+      const origLabel = btn ? btn.textContent : "📸 截图分享";
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ 生成截图中...";
+      }
+
+      const ev = STATE.event;
+      const analysis = STATE.analysis;
+      const blobPromise = renderPureShareCardToPngBlob(ev, analysis);
+
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.write === "function" && typeof window.ClipboardItem === "function") {
+          // Pass Promise<Blob> directly into ClipboardItem to preserve user-gesture activation across Chrome, Edge & Safari
+          await navigator.clipboard.write([new window.ClipboardItem({ "image/png": blobPromise })]);
+          showToast("✅ 卡片高清截图已复制到剪贴板，可直接粘贴（Ctrl+V / Cmd+V）分享", "success");
+          if (btn) {
+            btn.textContent = "✅ 已复制截图";
+            setTimeout(() => {
+              btn.textContent = origLabel;
+              btn.disabled = false;
+            }, 2200);
+            return;
+          }
+        } else {
+          const blob = await blobPromise;
+          _downloadPngBlob(blob, `orange-intel-card-${ev.published_date || "share"}.png`);
+          showToast("当前环境不支持直接写入图片剪贴板，已自动下载 PNG 截图", "info");
+        }
+      } catch (err) {
+        try {
+          const blob = await blobPromise;
+          _downloadPngBlob(blob, `orange-intel-card-${ev.published_date || "share"}.png`);
+          showToast(`剪贴板写入受限，已自动保存 PNG 截图（${err && err.message ? err.message : "浏览器权限限制"}）`, "info");
+        } catch (renderErr) {
+          showToast(`生成截图失败：${renderErr.message || renderErr}`, "error");
+        }
+      }
+
+      if (btn) {
+        btn.textContent = origLabel;
+        btn.disabled = false;
+      }
+    }
+
     function renderSheet() {
       const sheet = document.getElementById("analysis-sheet");
       const ev = STATE.event;
       if (!ev) {
         if (EVENT_ID && (STATE.loadingEvent || STATE.loadingNews || STATE.loadingDetail) && !STATE.loadError) {
-          sheet.innerHTML = `<div class="loading-inline"><span class="spinner"></span> 正在加载情报研判与多信源比对视图...</div>`;
+          sheet.innerHTML = `<div class="loading-inline"><span class="spinner"></span> 正在加载情报研判与多信源对照视图...</div>`;
           return;
         }
         const reason = !EVENT_ID
@@ -1198,15 +2182,15 @@
       if (navDd) { navDd.href = buildDrilldownUrl(ev.event_id); navDd.style.display = "inline-flex"; }
       const navAudit = document.getElementById("nav-audit-link");
       if (navAudit) { navAudit.href = buildAuditUrl(ev.event_id); navAudit.style.display = "inline-flex"; }
-      const navBrief = document.getElementById("nav-brief-btn");
-      if (navBrief) navBrief.style.display = "inline-flex";
+      const navShare = document.getElementById("nav-share-btn");
+      if (navShare) navShare.style.display = "inline-flex";
 
       const isRead = getReadSet().has(ev.event_id);
       const isStarred = getStarredSet().has(ev.event_id);
 
       const primaryDimCode = (ev.dimensions && ev.dimensions[0]) || "";
       const primaryDimLabel = (STATE.dimMap[primaryDimCode] && STATE.dimMap[primaryDimCode].label) || primaryDimCode || (BU_LABELS[ev.primary_bu] || ev.primary_bu || "集团情报");
-      const sourcesList = STATE.sources.length ? STATE.sources : (ev.sources && ev.sources.length ? ev.sources : [{ source_name: ev.source_name, original_url: ev.original_url, source_channel: ev.source_channel }]);
+      const sourcesList = STATE.sources.length ? STATE.sources : (ev.sources && ev.sources.length ? ev.sources : [{ source_name: ev.source_name, original_url: ev.original_url, source_channel: ev.source_channel, published_at: ev.published_at || ev.published_date }]);
       const srcCount = sourcesList.length;
       const primarySrc = sourcesList[0] || {};
       const primarySrcName = primarySrc.source_name || ev.source_name || "Source";
@@ -1214,6 +2198,7 @@
       const chanLabel = CHANNEL_LABELS[ev.source_channel] || ev.source_channel || "";
 
       const analysis = STATE.analysis;
+      const headlineQuote = resolveHeadlineQuote(ev, analysis, sourcesList);
       const detailReady = Boolean(analysis && analysis.detail_ready && analysis.detail);
       let modeMetaText = "";
       if (STATE.activeTab === "news") {
@@ -1223,11 +2208,11 @@
         if (STATE.loadingNews && !analysis) {
           modeMetaText = `先显摘要 · 后台动态精炼中...`;
         } else {
-          const detailHint = STATE.loadingDetail ? " · 详细视图后台预载中" : (detailReady ? " · 详细视图已就绪" : "");
-          modeMetaText = (cCnt ? `一屏要点 · ${bCnt} 条 · 约 ${cCnt} 字` : `一屏要点 · ${bCnt} 条`) + detailHint;
+          const detailHint = STATE.loadingDetail ? " · 对照视图后台预载中" : (detailReady ? " · 对照视图已就绪" : "");
+          modeMetaText = (cCnt ? `新闻要点 · ${bCnt} 条 · 约 ${cCnt} 字` : `新闻要点 · ${bCnt} 条`) + detailHint;
         }
       } else if (!detailReady) {
-        modeMetaText = STATE.loadingDetail ? "正在整理多信源事实对照..." : "点击重新提炼生成详细对照";
+        modeMetaText = STATE.loadingDetail ? "正在整理多信源事实对照..." : "点击重新提炼生成对照视图";
       } else {
         const detail = analysis.detail;
         const gMin = Number(detail.graph_min_sources || 4);
@@ -1282,22 +2267,22 @@
         </header>
 
         <h1 class="ed-headline">${esc(ev.title || ev.event_id)}</h1>
-        ${ev.title_original ? `<div class="ed-headline-orig">${esc(ev.title_original)}</div>` : ""}
+        ${headlineQuote ? `<div class="ed-headline-orig">${esc(headlineQuote)}</div>` : ""}
 
         <div class="ed-mode-bar">
           <div class="ed-mode-left">
             <div class="mode-capsule" role="tablist" aria-label="研判阅读模式切换">
               <button type="button" role="tab" aria-selected="${STATE.activeTab === "news"}" class="mode-capsule-btn ${STATE.activeTab === "news" ? "active" : ""}" onclick="switchModeTab('news')">新闻</button>
-              <button type="button" role="tab" aria-selected="${STATE.activeTab === "detail"}" class="mode-capsule-btn ${STATE.activeTab === "detail" ? "active" : ""}" onclick="switchModeTab('detail')">详细${STATE.loadingDetail && STATE.activeTab === "news" ? " · 预载中" : ""}</button>
+              <button type="button" role="tab" aria-selected="${STATE.activeTab === "detail"}" class="mode-capsule-btn ${STATE.activeTab === "detail" ? "active" : ""}" onclick="switchModeTab('detail')">对照${STATE.loadingDetail && STATE.activeTab === "news" ? " · 预载中" : ""}</button>
             </div>
             <span class="ed-mode-meta">${esc(modeMetaText)}</span>
           </div>
 
           <div class="ed-tool-links">
-            <button type="button" class="ed-tool-chip" onclick="refreshAnalysis(true)" ${isBusy ? "disabled" : ""} title="忽略缓存重新生成新闻要点与多源对比">🔄 重新提炼</button>
+            <button type="button" class="ed-tool-chip" onclick="refreshAnalysis(true)" ${isBusy ? "disabled" : ""} title="忽略缓存重新生成新闻要点与多源对照">🔄 重新提炼</button>
             <a class="ed-tool-chip" href="${esc(buildDrilldownUrl(ev.event_id))}" onclick="prepareCrossPageNav()">🔬 定向钻取</a>
             <a class="ed-tool-chip" href="${esc(buildAuditUrl(ev.event_id))}" onclick="prepareCrossPageNav()">📄 信源审计</a>
-            <button type="button" class="ed-tool-chip" onclick="exportSingleBrief()">📑 导出简报</button>
+            <button type="button" class="ed-tool-chip" onclick="openShareCardModal()">📤 卡片分享</button>
             <a class="ed-tool-chip" href="/" onclick="return OIH.goBackToDashboard(event)">← 看板</a>
           </div>
         </div>
@@ -1321,6 +2306,12 @@
           </div>
         </footer>
       `;
+
+      const shareModal = document.getElementById("share-card-modal");
+      const sharePure = document.getElementById("share-card-pure");
+      if (shareModal && shareModal.classList.contains("open") && sharePure) {
+        sharePure.innerHTML = buildPureShareCardHtml(ev, analysis);
+      }
     }
 
     async function init() {
