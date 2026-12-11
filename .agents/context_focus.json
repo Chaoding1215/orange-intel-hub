@@ -1,18 +1,12 @@
 {
-  "active_milestone": "PR #29 + PR #30 已合入 staging（展开研判 v4：新闻取消一屏与要点数量上限、Title 下改为官方/媒体原语种一句话观点引用、详细更名对照、导出简报改造为纯净版卡片分享弹窗并支持原生 2× Canvas 内存剪贴板一键截图分享）；待在 Staging Cloud Run 验证后由用户确认再合入 main",
-  "staging_ahead_of_main_summary": [
-    "PR #29：展开研判 v4 — 新闻选项按实际内容动态决定长度与要点数量（移除一屏 520 字和 4-7 条限制），保持短语结论 + 展开描述结构",
-    "PR #29：Title 下方英文描述改为官方/媒体原始观点一句话引用（<Quote> – <Source>）",
-    "PR #29：「详细」选项更名为「对照」；「导出简报」改造为「卡片分享」纯净版弹窗（隐藏按钮/Tag/系统注释，底部附发布时间、出处与主源链接）",
-    "PR #30：卡片分享弹窗新增「📸 截图分享」按钮，基于原生 Canvas 2D 2× Retina 渲染并直接通过 ClipboardItem 写入系统内存剪贴板（支持 Chrome/Edge/Safari，无权限时自动降级下载 PNG）"
-  ],
+  "active_milestone": "里程碑 v4（PR #31，含 PR #29 + PR #30）已合入 main 并打 Tag v4（3529f59），触发生产 Cloud Build 发布：定时刷新按日置顶、5 大核心功能独立页面解耦与同 Tab 秒回看板、展开研判 v4（内容自适应篇幅 / 官方原语种观点引句 / 关键词战略研判 / 阈值图谱对照 / 每日定时预生成 / 纯净版卡片弹窗与原生 2× Canvas 一键高清内存截图分享）均已对齐生产",
+  "staging_ahead_of_main_summary": [],
   "pending_next_steps": [
-    "在 Staging 环境验证 PR #29 + PR #30（展开研判新闻自由篇幅、标题下观点引句、对照标签、纯净版卡片分享弹窗与 📸 截图分享直接粘贴效果）",
-    "验证通过并获用户明确确认后，将 staging 合入 main 发布生产",
+    "确认生产 Cloud Run v4 最新 Revision 构建部署完成并运行正常",
     "后续独立规划并实现全站样式与配色主题功能模块"
   ],
   "production_state": {
-    "cloud_run_revision": "PR #28 merged to main (4718167, 2026-12-10; includes PR #26 + PR #27)",
+    "cloud_run_revision": "Milestone v4 / PR #31 merged to main (3529f59, 2026-12-11; includes PR #26–#30)",
     "models": "fast=gemini-4-hydrogen / deep=gemini-4-neon",
     "search_provider": "tavily+brave+serpapi (serpapi_enabled=true, monthly_budget=240)",
     "drive_state": "50 active cards, 102 unique active URLs, (50, 3072) aligned embeddings, 0 lingering locks (last synced 2026-12-08)"
