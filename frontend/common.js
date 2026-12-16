@@ -3,13 +3,15 @@
 
   const PREFS_KEY = "orange_intel_prefs_v1";
   const PREVIEW_CACHE_PREFIX = "oih_event_preview_";
-  const ANALYSIS_CACHE_PREFIX = "oih_analysis_cache_v4_";
+  const ANALYSIS_CACHE_PREFIX = "oih_analysis_cache_v5_";
+  const ANALYSIS_BUNDLE_CACHE_KEY = "oih_analysis_bundle_v5";
   const AUDIT_CACHE_PREFIX = "oih_audit_doc_v1_";
   const DASHBOARD_CACHE_KEY = "oih_dashboard_cache_v1";
   const NAV_STATE_KEY = "oih_dashboard_nav_state_v1";
   const BRIEF_DRAFT_PREFIX = "oih_brief_draft_";
   const DASHBOARD_DIRTY_KEY = "oih_dashboard_dirty_at";
   const SUBPAGE_CACHE_TTL_MS = 10 * 60 * 1000;
+  const ANALYSIS_BUNDLE_TTL_MS = 30 * 60 * 1000;
 
   const BU_LABELS = {
     ALL: "全部板块",
@@ -289,6 +291,67 @@
     }
   }
 
+  function saveAnalysisBundleCache(bundle) {
+    if (!bundle || typeof bundle !== "object" || !bundle.items || typeof bundle.items !== "object") return false;
+    return _safeSessionSet(ANALYSIS_BUNDLE_CACHE_KEY, {
+      savedAt: Date.now(),
+      generated_at: bundle.generated_at || "",
+      graph_min_sources: bundle.graph_min_sources || 4,
+      dashboardLastRunAt: bundle.dashboardLastRunAt || "",
+      items: bundle.items,
+    });
+  }
+
+  function loadAnalysisBundleCache() {
+    try {
+      const raw = sessionStorage.getItem(ANALYSIS_BUNDLE_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.items || typeof parsed.items !== "object") return null;
+      if (Date.now() - Number(parsed.savedAt || 0) > ANALYSIS_BUNDLE_TTL_MS) {
+        sessionStorage.removeItem(ANALYSIS_BUNDLE_CACHE_KEY);
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function getCachedBundleAnalysis(eventId, expectedUpdatedAt = "") {
+    if (!eventId) return null;
+    const bundle = loadAnalysisBundleCache();
+    if (!bundle || !bundle.items) return null;
+    const item = bundle.items[eventId];
+    if (!item || !item.analysis || typeof item.analysis !== "object") return null;
+    if (expectedUpdatedAt && item.last_updated_at && String(item.last_updated_at) !== String(expectedUpdatedAt)) {
+      return null;
+    }
+    return item;
+  }
+
+  function patchCachedBundleAnalysis(eventId, item) {
+    if (!eventId || !item || !item.analysis) return false;
+    try {
+      const existing = loadAnalysisBundleCache() || {
+        savedAt: Date.now(),
+        generated_at: "",
+        graph_min_sources: 4,
+        dashboardLastRunAt: "",
+        items: {},
+      };
+      existing.items[eventId] = {
+        event_id: eventId,
+        last_updated_at: item.last_updated_at || "",
+        sources: Array.isArray(item.sources) ? item.sources : [],
+        analysis: item.analysis,
+      };
+      return saveAnalysisBundleCache(existing);
+    } catch {
+      return false;
+    }
+  }
+
   function cacheAuditDoc(eventId, doc) {
     if (!eventId || !doc) return;
     _safeSessionSet(AUDIT_CACHE_PREFIX + eventId, {
@@ -543,6 +606,7 @@
     PREFS_KEY,
     DASHBOARD_DIRTY_KEY,
     DASHBOARD_CACHE_KEY,
+    ANALYSIS_BUNDLE_CACHE_KEY,
     NAV_STATE_KEY,
     BU_LABELS,
     CHANNEL_LABELS,
@@ -569,6 +633,10 @@
     loadNavState,
     cacheAnalysisResult,
     getCachedAnalysisResult,
+    saveAnalysisBundleCache,
+    loadAnalysisBundleCache,
+    getCachedBundleAnalysis,
+    patchCachedBundleAnalysis,
     cacheAuditDoc,
     getCachedAuditDoc,
     saveBriefDraft,

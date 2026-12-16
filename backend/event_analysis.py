@@ -1,10 +1,10 @@
 """Adaptive Event Analysis Engine for Standalone /analysis Reading View.
 
 Generates two structured reading modes for any archived or active event:
-1. ``news`` (新闻): One-screen concise executive summary + content-adaptive bold-lead bullets
-   (no rigid fixed template; word count budgeted for single-screen reading) + ultra-concise
-   keyword-phrase ``strategic_outlook`` (shown ONLY on the News tab).
-2. ``detail`` (详细): No full-text superset translation and no strategic outlook footer.
+1. ``news`` (新闻): Content-adaptive executive summary + bold-lead bullets + attributed
+   original-language source quote + ultra-concise keyword-phrase ``strategic_outlook``
+   (shown ONLY on the News tab).
+2. ``detail`` (对照): No full-text superset translation and no strategic outlook footer.
    - ``MULTI_SOURCE_GRAPH``: When ``source_count >= DETAIL_GRAPH_MIN_SOURCES`` (default ``4``,
      configurable via env ``DETAIL_GRAPH_MIN_SOURCES``), render convergence-to-divergence
      visual graph data (unified shared facts hub + per-source differentiated branches +
@@ -14,13 +14,15 @@ Generates two structured reading modes for any archived or active event:
    - ``SINGLE_SOURCE_DETAIL``: When ``source_count == 1``, render structured factual
      breakdown points from the single source with direct original link and evidence quote.
 
-Performance optimizations:
-- News mode bullets & keyword-phrase strategic outlook are pre-generated during the daily
-  scheduled job via ``pregenerate_news_analyses()`` so first-click News loads hit cache.
-- Supports progressive split loading via ``section="news" | "detail" | "all"``.
-- Two-tier caching: process-level in-memory LRU cache + persisted JSON cache under
-  ``analytics/analysis_views/{event_id}.json`` keyed by source content fingerprint.
-- Parallel Google Drive reads for event/cache/dimensions/snapshots.
+Performance optimizations (v5):
+- BOTH News and Detail (对照) tabs are pre-generated together during the daily scheduled batch
+  job (and scoped refresh for newly touched events) via ``pregenerate_event_analyses()``,
+  persisted per event under ``analytics/analysis_views/{event_id}.json`` AND bundled into a
+  single lightweight ``analytics/analysis_bundle_30d.json`` for instant 0ms frontend hydration.
+- Metadata-based fingerprint avoids downloading snapshot files on cache hits (zero extra
+  Google Drive snapshot I/O when serving pre-generated views).
+- Parallel LLM generation of ``news`` and ``detail`` when generating both on demand.
+- Two-tier caching: process-level in-memory LRU + bundle cache + persisted JSON cache.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -47,13 +49,16 @@ from .config_utils import (
 
 logger = logging.getLogger("orange.event_analysis")
 
-ANALYSIS_SCHEMA_VERSION = "v4"
+ANALYSIS_SCHEMA_VERSION = "v5"
 ANALYSIS_CACHE_DIR_REL = "analytics/analysis_views"
+ANALYSIS_BUNDLE_REL = "analytics/analysis_bundle_30d.json"
 DEFAULT_DETAIL_GRAPH_MIN_SOURCES = 4
 
 _MEM_CACHE_LOCK = threading.RLock()
 _MEM_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
-_MEM_CACHE_MAX = 128
+_MEM_CACHE_MAX = 192
+_BUNDLE_MEM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_BUNDLE_MEM_TTL_SECONDS = 30.0
 
 
 def get_detail_graph_min_sources() -> int:
@@ -68,9 +73,10 @@ def get_detail_graph_min_sources() -> int:
 
 
 def clear_analysis_mem_cache() -> None:
-    """Clear process-level in-memory analysis cache (useful for isolated tests)."""
+    """Clear process-level in-memory analysis and bundle caches (useful for isolated tests or fresh reload)."""
     with _MEM_CACHE_LOCK:
         _MEM_CACHE.clear()
+        _BUNDLE_MEM_CACHE.clear()
 
 
 def _mem_cache_get(key: str) -> dict[str, Any] | None:
@@ -88,6 +94,44 @@ def _mem_cache_put(key: str, val: dict[str, Any]) -> None:
         _MEM_CACHE.move_to_end(key)
         while len(_MEM_CACHE) > _MEM_CACHE_MAX:
             _MEM_CACHE.popitem(last=False)
+
+
+def _bundle_cache_key(archive: ArchiveEngine) -> str:
+    return f"{archive.storage.backend_name}:{archive.settings.base_dir}"
+
+
+def _bundle_mem_get(archive: ArchiveEngine) -> dict[str, Any] | None:
+    key = _bundle_cache_key(archive)
+    with _MEM_CACHE_LOCK:
+        hit = _BUNDLE_MEM_CACHE.get(key)
+        if not hit:
+            return None
+        ts, payload = hit
+        if (time.monotonic() - ts) > _BUNDLE_MEM_TTL_SECONDS:
+            _BUNDLE_MEM_CACHE.pop(key, None)
+            return None
+        return payload
+
+
+def _bundle_mem_put(archive: ArchiveEngine, payload: dict[str, Any]) -> None:
+    key = _bundle_cache_key(archive)
+    with _MEM_CACHE_LOCK:
+        _BUNDLE_MEM_CACHE[key] = (time.monotonic(), payload)
+
+
+def _bundle_mem_patch_item(archive: ArchiveEngine, event_id: str, item: dict[str, Any]) -> None:
+    """Patch a single event entry into the in-memory bundle cache if present."""
+    key = _bundle_cache_key(archive)
+    with _MEM_CACHE_LOCK:
+        hit = _BUNDLE_MEM_CACHE.get(key)
+        if not hit:
+            return
+        _, payload = hit
+        items = payload.get("items")
+        if isinstance(items, dict):
+            items[event_id] = item
+            payload["ready_count"] = len(items)
+            _BUNDLE_MEM_CACHE[key] = (time.monotonic(), payload)
 
 
 # ---------------------------------------------------------------------------
@@ -1077,165 +1121,44 @@ def _load_source_documents(archive: ArchiveEngine, event: dict[str, Any]) -> lis
     return docs
 
 
-def _compute_fingerprint(
-    event: dict[str, Any],
-    source_docs: list[dict[str, Any]],
-    *,
-    has_llm: bool,
-    graph_min_sources: int,
-) -> str:
-    h = hashlib.sha256()
-    h.update(f"{ANALYSIS_SCHEMA_VERSION}|gmin={graph_min_sources}".encode("utf-8"))
-    h.update(b"|llm=" + (b"1" if has_llm else b"0"))
-    h.update(f"|{event.get('event_id', '')}|{event.get('last_updated_at', '')}|{event.get('title', '')}".encode("utf-8"))
-    for d in source_docs:
-        h.update(
-            f"|{d['source_id']}:{d['source_name']}:{d['char_count']}:{d.get('original_url', '')}".encode("utf-8")
+def _extract_sources_meta_light(event: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build lightweight sources metadata from event record without reading snapshot bodies."""
+    raw_sources = event.get("sources") or []
+    if not raw_sources:
+        raw_sources = [
+            {
+                "source_id": f"{event.get('event_id', 'evt')}_s1",
+                "source_name": event.get("source_name") or "Source",
+                "source_channel": event.get("source_channel") or "MAINSTREAM_MEDIA",
+                "published_at": event.get("published_at") or event.get("published_date") or "",
+                "original_url": event.get("original_url") or "",
+                "snapshot_path": event.get("snapshot_path") or "",
+                "role": "PRIMARY",
+                "content_type": event.get("content_type") or "html",
+            }
+        ]
+    out: list[dict[str, Any]] = []
+    for idx, src in enumerate(raw_sources):
+        sp = str(src.get("snapshot_path") or (event.get("snapshot_path") if idx == 0 else "") or "").strip()
+        out.append(
+            {
+                "source_id": str(src.get("source_id") or f"{event.get('event_id', 'evt')}_s{idx + 1}"),
+                "source_name": str(src.get("source_name") or f"Source {idx + 1}"),
+                "source_channel": str(src.get("source_channel") or event.get("source_channel") or ""),
+                "published_at": str(src.get("published_at") or event.get("published_at") or ""),
+                "original_url": str(src.get("original_url") or ""),
+                "role": str(src.get("role") or ("PRIMARY" if idx == 0 else "CORROBORATING")),
+                "content_type": str(src.get("content_type") or event.get("content_type") or "html"),
+                "has_snapshot": bool(sp),
+                "char_count": 0,
+                "paragraph_count": 0,
+            }
         )
-    return h.hexdigest()[:20]
+    return out
 
 
-def build_event_analysis(
-    archive: ArchiveEngine,
-    llm: Any,
-    cfg: Settings,
-    event_id: str,
-    *,
-    section: str = "all",
-    force_refresh: bool = False,
-    graph_min_sources: int | None = None,
-) -> dict[str, Any] | None:
-    """Build or load cached adaptive reading analysis with progressive section loading.
-
-    ``section``:
-      - ``"news"``: Fast path (also pre-generated in daily scheduled job) — News summary,
-        adaptive bullets, and keyword-phrase strategic outlook.
-      - ``"detail"``: Structured source comparison/breakdown (graph mode only when
-        ``source_count >= graph_min_sources``, no superset translation, no strategic outlook).
-      - ``"all"``: Ensures both News and Detail are ready.
-    """
-    req_section = str(section or "all").strip().lower()
-    if req_section not in ("news", "detail", "all"):
-        req_section = "all"
-
-    gmin = max(2, int(graph_min_sources)) if graph_min_sources is not None else get_detail_graph_min_sources()
-    cache_rel = f"{ANALYSIS_CACHE_DIR_REL}/{event_id}.json"
-
-    should_read_cache = (not force_refresh) or (req_section == "detail")
-    if archive.storage.backend_name == "gdrive":
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            fut_ev = pool.submit(archive.find_event_by_id, event_id)
-            fut_dims = pool.submit(load_dimensions, cfg)
-            fut_cache = pool.submit(archive.storage.read_json, cache_rel) if should_read_cache else None
-            event = fut_ev.result()
-            dimensions = fut_dims.result()
-            disk_cache = None
-            if fut_cache is not None:
-                try:
-                    disk_cache = fut_cache.result()
-                except Exception:
-                    disk_cache = None
-    else:
-        event = archive.find_event_by_id(event_id)
-        dimensions = load_dimensions(cfg)
-        disk_cache = None
-        if should_read_cache:
-            try:
-                disk_cache = archive.storage.read_json(cache_rel)
-            except Exception:
-                disk_cache = None
-
-    if not event:
-        return None
-
-    source_docs = _load_source_documents(archive, event)
-    has_llm = bool(getattr(llm, "has_gemini_key", False))
-    fingerprint = _compute_fingerprint(
-        event, source_docs, has_llm=has_llm, graph_min_sources=gmin
-    )
-    mem_key = f"{archive.settings.base_dir}:{event_id}:{fingerprint}"
-
-    cached_entry: dict[str, Any] | None = None
-    if should_read_cache:
-        cached_entry = _mem_cache_get(mem_key)
-        if cached_entry is None and isinstance(disk_cache, dict) and disk_cache.get("fingerprint") == fingerprint:
-            if isinstance(disk_cache.get("analysis"), dict):
-                cached_entry = dict(disk_cache["analysis"])
-                _mem_cache_put(mem_key, cached_entry)
-
-    want_news = req_section in ("news", "all")
-    want_detail = req_section in ("detail", "all")
-
-    news_ready = bool(cached_entry and cached_entry.get("news_ready") and cached_entry.get("news"))
-    detail_ready = bool(cached_entry and cached_entry.get("detail_ready") and cached_entry.get("detail"))
-
-    need_gen_news = want_news and (force_refresh or not news_ready)
-    need_gen_detail = want_detail and (force_refresh or not detail_ready)
-
-    analysis_data: dict[str, Any] = dict(cached_entry) if cached_entry else {}
-    used_llm = analysis_data.get("analysis_mode") == "llm"
-
-    if not need_gen_news and not need_gen_detail:
-        analysis_data["from_cache"] = True
-    else:
-        # 1. Generate News if needed (or if Detail needs baseline news bullets for heuristic fallback)
-        if need_gen_news or not analysis_data.get("news"):
-            news_res = None
-            if has_llm and need_gen_news:
-                try:
-                    news_res = _build_llm_news(llm, event, source_docs)
-                    if news_res is not None:
-                        used_llm = True
-                except Exception as exc:
-                    logger.warning("LLM news analysis failed for %s: %s", event_id, exc)
-                    news_res = None
-            if news_res is None:
-                news_res = _build_heuristic_news(event, source_docs)
-            analysis_data["news"] = news_res[0]
-            analysis_data["strategic_outlook"] = news_res[1]
-            analysis_data["news_ready"] = True
-
-        # 2. Generate Detail if needed
-        if need_gen_detail:
-            detail_res = None
-            if has_llm:
-                try:
-                    detail_res = _build_llm_detail(llm, event, source_docs, graph_min_sources=gmin)
-                    if detail_res is not None:
-                        used_llm = True
-                except Exception as exc:
-                    logger.warning("LLM detail analysis failed for %s: %s", event_id, exc)
-                    detail_res = None
-            if detail_res is None:
-                detail_res = _build_heuristic_detail(
-                    event,
-                    source_docs,
-                    analysis_data["news"],
-                    graph_min_sources=gmin,
-                )
-            analysis_data["detail"] = detail_res
-            analysis_data["detail_ready"] = True
-
-        analysis_data["analysis_mode"] = "llm" if used_llm else "heuristic"
-        analysis_data["from_cache"] = False
-        analysis_data["generated_at"] = utc_now_iso()
-
-        _mem_cache_put(mem_key, analysis_data)
-        try:
-            archive.storage.write_json(
-                cache_rel,
-                {
-                    "event_id": event_id,
-                    "fingerprint": fingerprint,
-                    "schema_version": ANALYSIS_SCHEMA_VERSION,
-                    "analysis": analysis_data,
-                },
-                indent=2,
-            )
-        except Exception as exc:
-            logger.debug("Skipping analysis cache write for %s: %s", event_id, exc)
-
-    sources_meta = [
+def _build_sources_meta_from_docs(source_docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
         {
             "source_id": d["source_id"],
             "source_name": d["source_name"],
@@ -1251,6 +1174,304 @@ def build_event_analysis(
         for d in source_docs
     ]
 
+
+def _compute_fingerprint(
+    event: dict[str, Any],
+    *,
+    has_llm: bool,
+    graph_min_sources: int,
+) -> str:
+    """Compute a deterministic cache fingerprint purely from event metadata (zero snapshot I/O)."""
+    h = hashlib.sha256()
+    h.update(f"{ANALYSIS_SCHEMA_VERSION}|gmin={graph_min_sources}".encode("utf-8"))
+    h.update(b"|llm=" + (b"1" if has_llm else b"0"))
+    h.update(
+        f"|{event.get('event_id', '')}|{event.get('last_updated_at', '')}|{event.get('title', '')}".encode("utf-8")
+    )
+    raw_sources = event.get("sources") or []
+    if raw_sources:
+        for idx, s in enumerate(raw_sources):
+            sid = str(s.get("source_id") or f"{event.get('event_id', 'evt')}_s{idx + 1}")
+            sname = str(s.get("source_name") or "")
+            surl = str(s.get("original_url") or "")
+            sp = str(s.get("snapshot_path") or (event.get("snapshot_path") if idx == 0 else "") or "")
+            spub = str(s.get("published_at") or "")
+            h.update(f"|{sid}:{sname}:{surl}:{sp}:{spub}".encode("utf-8"))
+    else:
+        h.update(
+            f"|{event.get('source_name', '')}:{event.get('original_url', '')}:{event.get('snapshot_path', '')}".encode(
+                "utf-8"
+            )
+        )
+    return h.hexdigest()[:20]
+
+
+def _make_bundle_item(
+    event: dict[str, Any],
+    fingerprint: str,
+    analysis_data: dict[str, Any],
+    sources_meta: list[dict[str, Any]],
+) -> dict[str, Any]:
+    clean_analysis = dict(analysis_data)
+    clean_analysis["from_cache"] = True
+    return {
+        "event_id": str(event.get("event_id") or ""),
+        "fingerprint": fingerprint,
+        "last_updated_at": str(event.get("last_updated_at") or ""),
+        "schema_version": ANALYSIS_SCHEMA_VERSION,
+        "sources": sources_meta,
+        "analysis": clean_analysis,
+    }
+
+
+def _extract_cached_payload(
+    raw_record: dict[str, Any] | None,
+    fingerprint: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]] | None] | None:
+    if not isinstance(raw_record, dict):
+        return None
+    if raw_record.get("fingerprint") != fingerprint:
+        return None
+    analysis = raw_record.get("analysis")
+    if not isinstance(analysis, dict):
+        return None
+    sources = raw_record.get("sources")
+    return dict(analysis), (list(sources) if isinstance(sources, list) and sources else None)
+
+
+def build_event_analysis(
+    archive: ArchiveEngine,
+    llm: Any,
+    cfg: Settings,
+    event_id: str,
+    *,
+    section: str = "all",
+    force_refresh: bool = False,
+    graph_min_sources: int | None = None,
+    preloaded_event: dict[str, Any] | None = None,
+    preloaded_dimensions: list[dict[str, Any]] | None = None,
+    preloaded_cache: dict[str, Any] | None = None,
+    mark_pregenerated: bool = False,
+) -> dict[str, Any] | None:
+    """Build or load cached adaptive reading analysis with zero-snapshot-I/O cache fast-path.
+
+    ``section``:
+      - ``"all"`` (default): Ensures BOTH News (新闻) and Detail (对照) are ready.
+      - ``"news"``: News summary, adaptive bullets, attributed quote, and keyword-phrase outlook.
+      - ``"detail"``: Structured source comparison/breakdown (graph mode only when
+        ``source_count >= graph_min_sources``, no superset translation, no strategic outlook).
+    """
+    req_section = str(section or "all").strip().lower()
+    if req_section not in ("news", "detail", "all"):
+        req_section = "all"
+
+    gmin = max(2, int(graph_min_sources)) if graph_min_sources is not None else get_detail_graph_min_sources()
+    has_llm = bool(getattr(llm, "has_gemini_key", False))
+    cache_rel = f"{ANALYSIS_CACHE_DIR_REL}/{event_id}.json"
+
+    should_read_cache = (not force_refresh) or (req_section == "detail")
+    event = preloaded_event
+    dimensions = preloaded_dimensions
+    disk_cache: dict[str, Any] | None = None
+
+    # Fast-check in-memory bundle / LRU before reading disk cache if event is already preloaded
+    want_news_pre = req_section in ("news", "all")
+    want_detail_pre = req_section in ("detail", "all")
+    if event is not None and dimensions is not None:
+        fp_pre = _compute_fingerprint(event, has_llm=has_llm, graph_min_sources=gmin)
+        mem_key_pre = f"{archive.settings.base_dir}:{event_id}:{fp_pre}"
+        quick_hit = _mem_cache_get(mem_key_pre) if should_read_cache else None
+        if quick_hit is None and should_read_cache and preloaded_cache is not None:
+            parsed_pre = _extract_cached_payload(preloaded_cache, fp_pre)
+            if parsed_pre is not None:
+                quick_hit = {"analysis": parsed_pre[0], "sources": parsed_pre[1]}
+        quick_an = (quick_hit or {}).get("analysis") if isinstance(quick_hit, dict) else None
+        quick_complete = bool(
+            isinstance(quick_an, dict)
+            and ((not want_news_pre) or (quick_an.get("news_ready") and quick_an.get("news")))
+            and ((not want_detail_pre) or (quick_an.get("detail_ready") and quick_an.get("detail")))
+        )
+        if not quick_complete and should_read_cache:
+            try:
+                disk_cache = archive.storage.read_json(cache_rel)
+            except Exception:
+                disk_cache = None
+    elif archive.storage.backend_name == "gdrive":
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            fut_ev = pool.submit(archive.find_event_by_id, event_id) if event is None else None
+            fut_dims = pool.submit(load_dimensions, cfg) if dimensions is None else None
+            fut_cache = (
+                pool.submit(archive.storage.read_json, cache_rel)
+                if (should_read_cache and preloaded_cache is None)
+                else None
+            )
+            if fut_ev is not None:
+                event = fut_ev.result()
+            if fut_dims is not None:
+                dimensions = fut_dims.result()
+            if fut_cache is not None:
+                try:
+                    disk_cache = fut_cache.result()
+                except Exception:
+                    disk_cache = None
+    else:
+        if event is None:
+            event = archive.find_event_by_id(event_id)
+        if dimensions is None:
+            dimensions = load_dimensions(cfg)
+        if should_read_cache and preloaded_cache is None:
+            try:
+                disk_cache = archive.storage.read_json(cache_rel)
+            except Exception:
+                disk_cache = None
+
+    if not event:
+        return None
+    if dimensions is None:
+        dimensions = load_dimensions(cfg)
+
+    fingerprint = _compute_fingerprint(event, has_llm=has_llm, graph_min_sources=gmin)
+    mem_key = f"{archive.settings.base_dir}:{event_id}:{fingerprint}"
+
+    cached_entry: dict[str, Any] | None = None
+    cached_sources: list[dict[str, Any]] | None = None
+    if should_read_cache:
+        mem_hit = _mem_cache_get(mem_key)
+        if mem_hit is not None and isinstance(mem_hit.get("analysis"), dict):
+            cached_entry = dict(mem_hit["analysis"])
+            if isinstance(mem_hit.get("sources"), list) and mem_hit["sources"]:
+                cached_sources = list(mem_hit["sources"])
+
+        if cached_entry is None and preloaded_cache is not None:
+            parsed = _extract_cached_payload(preloaded_cache, fingerprint)
+            if parsed is not None:
+                cached_entry, cached_sources = parsed
+                _mem_cache_put(mem_key, {"analysis": cached_entry, "sources": cached_sources})
+
+        if cached_entry is None:
+            mem_bundle = _bundle_mem_get(archive)
+            if isinstance(mem_bundle, dict) and mem_bundle.get("graph_min_sources") == gmin:
+                b_item = (mem_bundle.get("items") or {}).get(event_id)
+                parsed = _extract_cached_payload(b_item, fingerprint)
+                if parsed is not None:
+                    cached_entry, cached_sources = parsed
+                    _mem_cache_put(mem_key, {"analysis": cached_entry, "sources": cached_sources})
+
+        if cached_entry is None and disk_cache is not None:
+            parsed = _extract_cached_payload(disk_cache, fingerprint)
+            if parsed is not None:
+                cached_entry, cached_sources = parsed
+                _mem_cache_put(mem_key, {"analysis": cached_entry, "sources": cached_sources})
+
+    want_news = req_section in ("news", "all")
+    want_detail = req_section in ("detail", "all")
+
+    news_ready = bool(cached_entry and cached_entry.get("news_ready") and cached_entry.get("news"))
+    detail_ready = bool(cached_entry and cached_entry.get("detail_ready") and cached_entry.get("detail"))
+
+    need_gen_news = want_news and (force_refresh or not news_ready)
+    need_gen_detail = want_detail and (force_refresh or not detail_ready)
+
+    analysis_data: dict[str, Any] = dict(cached_entry) if cached_entry else {}
+    used_llm = analysis_data.get("analysis_mode") == "llm"
+
+    if not need_gen_news and not need_gen_detail:
+        # Zero-snapshot-I/O fast-path cache hit
+        analysis_data["from_cache"] = True
+        sources_meta = cached_sources or _extract_sources_meta_light(event)
+    else:
+        # Load snapshot bodies ONLY when generation is actually needed
+        source_docs = _load_source_documents(archive, event)
+        sources_meta = _build_sources_meta_from_docs(source_docs)
+
+        news_res: tuple[dict[str, Any], dict[str, Any]] | None = None
+        detail_res: dict[str, Any] | None = None
+
+        if has_llm and need_gen_news and need_gen_detail:
+            # Generate News and Detail LLM views concurrently to halve latency
+            with ThreadPoolExecutor(max_workers=2) as gen_pool:
+                fut_news = gen_pool.submit(_build_llm_news, llm, event, source_docs)
+                fut_detail = gen_pool.submit(
+                    _build_llm_detail, llm, event, source_docs, graph_min_sources=gmin
+                )
+                try:
+                    news_res = fut_news.result()
+                    if news_res is not None:
+                        used_llm = True
+                except Exception as exc:
+                    logger.warning("LLM news analysis failed for %s: %s", event_id, exc)
+                    news_res = None
+                try:
+                    detail_res = fut_detail.result()
+                    if detail_res is not None:
+                        used_llm = True
+                except Exception as exc:
+                    logger.warning("LLM detail analysis failed for %s: %s", event_id, exc)
+                    detail_res = None
+        else:
+            if has_llm and need_gen_news:
+                try:
+                    news_res = _build_llm_news(llm, event, source_docs)
+                    if news_res is not None:
+                        used_llm = True
+                except Exception as exc:
+                    logger.warning("LLM news analysis failed for %s: %s", event_id, exc)
+                    news_res = None
+            if has_llm and need_gen_detail:
+                try:
+                    detail_res = _build_llm_detail(llm, event, source_docs, graph_min_sources=gmin)
+                    if detail_res is not None:
+                        used_llm = True
+                except Exception as exc:
+                    logger.warning("LLM detail analysis failed for %s: %s", event_id, exc)
+                    detail_res = None
+
+        # 1. Finalize News if needed (or if Detail needs baseline news bullets for heuristic fallback)
+        if need_gen_news or not analysis_data.get("news"):
+            if news_res is None:
+                news_res = _build_heuristic_news(event, source_docs)
+            analysis_data["news"] = news_res[0]
+            analysis_data["strategic_outlook"] = news_res[1]
+            analysis_data["news_ready"] = True
+
+        # 2. Finalize Detail if needed
+        if need_gen_detail:
+            if detail_res is None:
+                detail_res = _build_heuristic_detail(
+                    event,
+                    source_docs,
+                    analysis_data["news"],
+                    graph_min_sources=gmin,
+                )
+            analysis_data["detail"] = detail_res
+            analysis_data["detail_ready"] = True
+
+        analysis_data["analysis_mode"] = "llm" if used_llm else "heuristic"
+        analysis_data["from_cache"] = False
+        analysis_data["pregenerated"] = bool(mark_pregenerated)
+        analysis_data["generated_at"] = utc_now_iso()
+
+        _mem_cache_put(mem_key, {"analysis": analysis_data, "sources": sources_meta})
+        persisted_doc = {
+            "event_id": event_id,
+            "fingerprint": fingerprint,
+            "last_updated_at": str(event.get("last_updated_at") or ""),
+            "schema_version": ANALYSIS_SCHEMA_VERSION,
+            "sources": sources_meta,
+            "analysis": analysis_data,
+        }
+        try:
+            archive.storage.write_json(cache_rel, persisted_doc, indent=2)
+        except Exception as exc:
+            logger.debug("Skipping analysis cache write for %s: %s", event_id, exc)
+
+        if analysis_data.get("news_ready") and analysis_data.get("detail_ready"):
+            _bundle_mem_patch_item(
+                archive,
+                event_id,
+                _make_bundle_item(event, fingerprint, analysis_data, sources_meta),
+            )
+
     return {
         "event_id": event_id,
         "event": event,
@@ -1261,75 +1482,297 @@ def build_event_analysis(
     }
 
 
-def pregenerate_news_analyses(
+def rebuild_analysis_bundle_30d(
+    archive: ArchiveEngine,
+    llm: Any,
+    cfg: Settings,
+    *,
+    active_events: list[dict[str, Any]] | None = None,
+    generated_items: dict[str, dict[str, Any]] | None = None,
+    existing_bundle: dict[str, Any] | None = None,
+    graph_min_sources: int | None = None,
+) -> dict[str, Any]:
+    """Build and persist the consolidated ``analytics/analysis_bundle_30d.json`` for active events."""
+    gmin = max(2, int(graph_min_sources)) if graph_min_sources is not None else get_detail_graph_min_sources()
+    has_llm = bool(getattr(llm, "has_gemini_key", False))
+
+    if active_events is None:
+        feed, _ = archive.load_active_feed(include_embeddings=False)
+        active_events = list(feed.get("events") or [])
+
+    if existing_bundle is None:
+        try:
+            existing_bundle = archive.storage.read_json(ANALYSIS_BUNDLE_REL)
+        except Exception:
+            existing_bundle = None
+
+    existing_items = (
+        existing_bundle.get("items")
+        if isinstance(existing_bundle, dict) and isinstance(existing_bundle.get("items"), dict)
+        else {}
+    )
+    fresh_items = generated_items or {}
+
+    items: dict[str, dict[str, Any]] = {}
+    missing_for_disk: list[tuple[dict[str, Any], str]] = []
+
+    for ev in active_events:
+        eid = str(ev.get("event_id") or "").strip()
+        if not eid:
+            continue
+        fp = _compute_fingerprint(ev, has_llm=has_llm, graph_min_sources=gmin)
+
+        cand = fresh_items.get(eid) or existing_items.get(eid)
+        parsed = _extract_cached_payload(cand, fp)
+        if parsed is not None:
+            an, srcs = parsed
+            if an.get("news_ready") and an.get("detail_ready"):
+                items[eid] = _make_bundle_item(ev, fp, an, srcs or _extract_sources_meta_light(ev))
+                continue
+
+        mem_hit = _mem_cache_get(f"{archive.settings.base_dir}:{eid}:{fp}")
+        if mem_hit is not None and isinstance(mem_hit.get("analysis"), dict):
+            an = mem_hit["analysis"]
+            if an.get("news_ready") and an.get("detail_ready"):
+                srcs = mem_hit.get("sources") or _extract_sources_meta_light(ev)
+                items[eid] = _make_bundle_item(ev, fp, an, srcs)
+                continue
+
+        missing_for_disk.append((ev, fp))
+
+    if missing_for_disk:
+        def _read_disk_entry(pair: tuple[dict[str, Any], str]) -> tuple[str, dict[str, Any] | None]:
+            ev_obj, fp_val = pair
+            eid_val = str(ev_obj.get("event_id") or "")
+            try:
+                raw = archive.storage.read_json(f"{ANALYSIS_CACHE_DIR_REL}/{eid_val}.json")
+            except Exception:
+                return eid_val, None
+            parsed_d = _extract_cached_payload(raw, fp_val)
+            if parsed_d is None:
+                return eid_val, None
+            an_d, srcs_d = parsed_d
+            if not (an_d.get("news_ready") and an_d.get("detail_ready")):
+                return eid_val, None
+            return eid_val, _make_bundle_item(ev_obj, fp_val, an_d, srcs_d or _extract_sources_meta_light(ev_obj))
+
+        if len(missing_for_disk) > 1 and archive.storage.backend_name == "gdrive":
+            with ThreadPoolExecutor(max_workers=min(4, len(missing_for_disk))) as pool:
+                for eid_val, item_obj in pool.map(_read_disk_entry, missing_for_disk):
+                    if item_obj is not None:
+                        items[eid_val] = item_obj
+        else:
+            for pair in missing_for_disk:
+                eid_val, item_obj = _read_disk_entry(pair)
+                if item_obj is not None:
+                    items[eid_val] = item_obj
+
+    bundle_payload: dict[str, Any] = {
+        "schema_version": ANALYSIS_SCHEMA_VERSION,
+        "generated_at": utc_now_iso(),
+        "graph_min_sources": gmin,
+        "has_llm": has_llm,
+        "total_active": len(active_events),
+        "ready_count": len(items),
+        "items": items,
+    }
+    try:
+        archive.storage.write_json(ANALYSIS_BUNDLE_REL, bundle_payload, indent=None)
+    except Exception as exc:
+        logger.warning("Failed to persist analysis bundle %s: %s", ANALYSIS_BUNDLE_REL, exc)
+    _bundle_mem_put(archive, bundle_payload)
+    return bundle_payload
+
+
+def load_analysis_bundle_30d(
+    archive: ArchiveEngine,
+    cfg: Settings,
+    llm: Any,
+    *,
+    force_reload: bool = False,
+    graph_min_sources: int | None = None,
+) -> dict[str, Any]:
+    """Load the pre-generated active-30d dual-tab analysis bundle for instant frontend hydration."""
+    gmin = max(2, int(graph_min_sources)) if graph_min_sources is not None else get_detail_graph_min_sources()
+    has_llm = bool(getattr(llm, "has_gemini_key", False))
+
+    if not force_reload:
+        mem_bundle = _bundle_mem_get(archive)
+        if (
+            isinstance(mem_bundle, dict)
+            and mem_bundle.get("schema_version") == ANALYSIS_SCHEMA_VERSION
+            and mem_bundle.get("graph_min_sources") == gmin
+            and bool(mem_bundle.get("has_llm", False)) == has_llm
+        ):
+            return mem_bundle
+
+    try:
+        raw = archive.storage.read_json(ANALYSIS_BUNDLE_REL)
+    except Exception:
+        raw = None
+
+    if (
+        isinstance(raw, dict)
+        and raw.get("schema_version") == ANALYSIS_SCHEMA_VERSION
+        and raw.get("graph_min_sources") == gmin
+        and bool(raw.get("has_llm", False)) == has_llm
+        and isinstance(raw.get("items"), dict)
+    ):
+        _bundle_mem_put(archive, raw)
+        return raw
+
+    empty_bundle = {
+        "schema_version": ANALYSIS_SCHEMA_VERSION,
+        "generated_at": "",
+        "graph_min_sources": gmin,
+        "has_llm": has_llm,
+        "total_active": 0,
+        "ready_count": 0,
+        "items": {},
+    }
+    _bundle_mem_put(archive, empty_bundle)
+    return empty_bundle
+
+
+def pregenerate_event_analyses(
     archive: ArchiveEngine,
     llm: Any,
     cfg: Settings,
     event_ids: list[str],
     *,
-    max_events: int = 12,
+    section: str = "all",
+    max_events: int | None = None,
     max_workers: int = 3,
-    budget_seconds: float = 90.0,
+    budget_seconds: float = 360.0,
+    rebuild_bundle: bool = True,
 ) -> dict[str, Any]:
-    """Pre-generate ``section="news"`` (lead, bullets, keyword-phrase outlook) during scheduled daily jobs.
+    """Pre-generate BOTH News (新闻) and Detail (对照) analyses during daily batch / scoped jobs.
 
-    Idempotent: events whose persisted ``analytics/analysis_views/{event_id}.json`` already matches
-    the current v3 fingerprint are counted as cache hits without invoking the LLM.
+    Idempotent & fast:
+    - Loads ``active_30d.json``, ``dimensions.json``, and existing ``analytics/analysis_bundle_30d.json``
+      ONCE up front.
+    - Events already matching the current v5 metadata fingerprint with required tabs ready are
+      counted as cache hits in <1ms without touching Drive or invoking the LLM.
+    - Rebuilds ``analytics/analysis_bundle_30d.json`` at the end so the frontend dashboard can
+      hydrate all active events in a single lightweight fetch with 0ms tab switching.
     """
     started = time.monotonic()
+    req_section = str(section or "all").strip().lower()
+    if req_section not in ("news", "detail", "all"):
+        req_section = "all"
+
     unique_ids = list(dict.fromkeys(str(eid).strip() for eid in (event_ids or []) if str(eid).strip()))
-    targets = unique_ids[: max(0, int(max_events))]
+    targets = unique_ids if max_events is None else unique_ids[: max(0, int(max_events))]
 
     if not targets:
         return {
+            "section": req_section,
             "attempted": 0,
             "generated": 0,
             "cache_hits": 0,
             "failed": 0,
             "skipped_budget": 0,
+            "bundle_ready_count": 0,
             "elapsed_seconds": 0.0,
         }
+
+    gmin = get_detail_graph_min_sources()
+    has_llm = bool(getattr(llm, "has_gemini_key", False))
+
+    # Preload shared metadata & existing bundle once to avoid N redundant Drive reads
+    if archive.storage.backend_name == "gdrive":
+        with ThreadPoolExecutor(max_workers=3) as init_pool:
+            fut_feed = init_pool.submit(archive.load_active_feed, include_embeddings=False)
+            fut_dims = init_pool.submit(load_dimensions, cfg)
+            fut_bundle = init_pool.submit(archive.storage.read_json, ANALYSIS_BUNDLE_REL)
+            active_feed, _ = fut_feed.result()
+            dimensions = fut_dims.result()
+            try:
+                existing_bundle = fut_bundle.result()
+            except Exception:
+                existing_bundle = None
+    else:
+        active_feed, _ = archive.load_active_feed(include_embeddings=False)
+        dimensions = load_dimensions(cfg)
+        try:
+            existing_bundle = archive.storage.read_json(ANALYSIS_BUNDLE_REL)
+        except Exception:
+            existing_bundle = None
+
+    active_events = list((active_feed or {}).get("events") or [])
+    active_by_id = {str(ev.get("event_id") or ""): ev for ev in active_events if ev.get("event_id")}
+    bundle_items = (
+        existing_bundle.get("items")
+        if isinstance(existing_bundle, dict)
+        and existing_bundle.get("schema_version") == ANALYSIS_SCHEMA_VERSION
+        and existing_bundle.get("graph_min_sources") == gmin
+        and bool(existing_bundle.get("has_llm", False)) == has_llm
+        and isinstance(existing_bundle.get("items"), dict)
+        else {}
+    )
 
     generated = 0
     cache_hits = 0
     failed = 0
     skipped_budget = 0
+    generated_items: dict[str, dict[str, Any]] = {}
+    items_lock = threading.Lock()
+
+    want_news = req_section in ("news", "all")
+    want_detail = req_section in ("detail", "all")
+
+    # Separate instant bundle hits from events that need disk check / generation
+    pending_targets: list[str] = []
+    for eid in targets:
+        ev_obj = active_by_id.get(eid)
+        if ev_obj is not None and eid in bundle_items:
+            fp = _compute_fingerprint(ev_obj, has_llm=has_llm, graph_min_sources=gmin)
+            parsed = _extract_cached_payload(bundle_items[eid], fp)
+            if parsed is not None:
+                an_cached, _ = parsed
+                n_ok = (not want_news) or bool(an_cached.get("news_ready") and an_cached.get("news"))
+                d_ok = (not want_detail) or bool(an_cached.get("detail_ready") and an_cached.get("detail"))
+                if n_ok and d_ok:
+                    cache_hits += 1
+                    continue
+        pending_targets.append(eid)
 
     def _run_one(eid: str) -> str:
-        res = build_event_analysis(archive, llm, cfg, eid, section="news", force_refresh=False)
+        ev_obj = active_by_id.get(eid)
+        res = build_event_analysis(
+            archive,
+            llm,
+            cfg,
+            eid,
+            section=req_section,
+            force_refresh=False,
+            graph_min_sources=gmin,
+            preloaded_event=ev_obj,
+            preloaded_dimensions=dimensions,
+            preloaded_cache=bundle_items.get(eid),
+            mark_pregenerated=True,
+        )
         if not res:
             return "failed"
-        return "cache_hit" if (res.get("analysis") or {}).get("from_cache") else "generated"
+        an_res = res.get("analysis") or {}
+        ev_res = res.get("event") or ev_obj
+        if ev_res and an_res.get("news_ready") and an_res.get("detail_ready"):
+            fp_res = _compute_fingerprint(ev_res, has_llm=has_llm, graph_min_sources=gmin)
+            with items_lock:
+                generated_items[eid] = _make_bundle_item(
+                    ev_res, fp_res, an_res, res.get("sources") or _extract_sources_meta_light(ev_res)
+                )
+        return "cache_hit" if an_res.get("from_cache") else "generated"
 
-    workers = max(1, min(int(max_workers), len(targets)))
-    if workers == 1 or not getattr(llm, "has_gemini_key", False):
-        for idx, eid in enumerate(targets):
-            if budget_seconds > 0 and (time.monotonic() - started) >= budget_seconds:
-                skipped_budget = len(targets) - idx
-                break
-            try:
-                status = _run_one(eid)
-                if status == "generated":
-                    generated += 1
-                elif status == "cache_hit":
-                    cache_hits += 1
-                else:
-                    failed += 1
-            except Exception as exc:
-                logger.warning("Pre-generating news analysis failed for %s: %s", eid, exc)
-                failed += 1
-    else:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            submitted = []
-            for idx, eid in enumerate(targets):
+    workers = max(1, min(int(max_workers), len(pending_targets) or 1))
+    if pending_targets:
+        if workers == 1 or not has_llm:
+            for idx, eid in enumerate(pending_targets):
                 if budget_seconds > 0 and (time.monotonic() - started) >= budget_seconds:
-                    skipped_budget = len(targets) - idx
+                    skipped_budget = len(pending_targets) - idx
                     break
-                submitted.append((eid, pool.submit(_run_one, eid)))
-
-            for eid, fut in submitted:
                 try:
-                    status = fut.result()
+                    status = _run_one(eid)
                     if status == "generated":
                         generated += 1
                     elif status == "cache_hit":
@@ -1337,17 +1780,87 @@ def pregenerate_news_analyses(
                     else:
                         failed += 1
                 except Exception as exc:
-                    logger.warning("Pre-generating news analysis failed for %s: %s", eid, exc)
+                    logger.warning("Pre-generating analysis failed for %s: %s", eid, exc)
                     failed += 1
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                submitted = []
+                for idx, eid in enumerate(pending_targets):
+                    if budget_seconds > 0 and (time.monotonic() - started) >= budget_seconds:
+                        skipped_budget = len(pending_targets) - idx
+                        break
+                    submitted.append((eid, pool.submit(_run_one, eid)))
+
+                for eid, fut in submitted:
+                    try:
+                        status = fut.result()
+                        if status == "generated":
+                            generated += 1
+                        elif status == "cache_hit":
+                            cache_hits += 1
+                        else:
+                            failed += 1
+                    except Exception as exc:
+                        logger.warning("Pre-generating analysis failed for %s: %s", eid, exc)
+                        failed += 1
+
+    bundle_ready_count = len(bundle_items)
+    if rebuild_bundle and active_events:
+        bundle_needs_write = (
+            bool(generated_items)
+            or not isinstance(existing_bundle, dict)
+            or existing_bundle.get("schema_version") != ANALYSIS_SCHEMA_VERSION
+            or existing_bundle.get("graph_min_sources") != gmin
+            or len(bundle_items) != len(active_events)
+        )
+        if bundle_needs_write:
+            rebuilt = rebuild_analysis_bundle_30d(
+                archive,
+                llm,
+                cfg,
+                active_events=active_events,
+                generated_items=generated_items,
+                existing_bundle=existing_bundle if bundle_items else None,
+                graph_min_sources=gmin,
+            )
+            bundle_ready_count = int(rebuilt.get("ready_count", 0))
 
     elapsed = round(time.monotonic() - started, 2)
     summary = {
+        "section": req_section,
         "attempted": generated + cache_hits + failed,
         "generated": generated,
         "cache_hits": cache_hits,
         "failed": failed,
         "skipped_budget": skipped_budget,
+        "bundle_ready_count": bundle_ready_count,
         "elapsed_seconds": elapsed,
     }
-    logger.info("News analysis pre-generation finished: %s", summary)
+    logger.info("Event analysis pre-generation finished: %s", summary)
     return summary
+
+
+def pregenerate_news_analyses(
+    archive: ArchiveEngine,
+    llm: Any,
+    cfg: Settings,
+    event_ids: list[str],
+    *,
+    section: str = "all",
+    max_events: int | None = None,
+    max_workers: int = 3,
+    budget_seconds: float = 360.0,
+    rebuild_bundle: bool = True,
+) -> dict[str, Any]:
+    """Backwards-compatible alias for ``pregenerate_event_analyses()`` (now pre-generates News + Detail)."""
+    return pregenerate_event_analyses(
+        archive,
+        llm,
+        cfg,
+        event_ids,
+        section=section,
+        max_events=max_events,
+        max_workers=max_workers,
+        budget_seconds=budget_seconds,
+        rebuild_bundle=rebuild_bundle,
+    )

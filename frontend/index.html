@@ -3271,6 +3271,42 @@
       syncStickySidebarTop();
     }
 
+    let _analysisBundlePrefetchPromise = null;
+    async function prefetchAnalysisBundle({ force = false } = {}) {
+      if (!window.OIH || typeof window.OIH.loadAnalysisBundleCache !== "function") return;
+      try {
+        const dashLastRun = String((APP.dashboard && APP.dashboard.state && APP.dashboard.state.last_run_at) || "");
+        if (!force) {
+          const existing = window.OIH.loadAnalysisBundleCache();
+          if (existing && existing.items && Object.keys(existing.items).length > 0) {
+            if (!dashLastRun || (existing.dashboardLastRunAt || "") === dashLastRun) {
+              return;
+            }
+          }
+        }
+        if (_analysisBundlePrefetchPromise) return _analysisBundlePrefetchPromise;
+        const url = force ? "/api/analysis/bundle?fresh=true" : "/api/analysis/bundle";
+        _analysisBundlePrefetchPromise = apiFetch(url)
+          .then(bundle => {
+            if (bundle && bundle.items && typeof bundle.items === "object") {
+              window.OIH.saveAnalysisBundleCache({
+                ...bundle,
+                dashboardLastRunAt: dashLastRun,
+              });
+            }
+          })
+          .catch(() => {
+            // Silent non-blocking prefetch; /analysis still falls back cleanly to single API call
+          })
+          .finally(() => {
+            _analysisBundlePrefetchPromise = null;
+          });
+        return _analysisBundlePrefetchPromise;
+      } catch {
+        // ignore
+      }
+    }
+
     async function loadDashboard({ silent = false, preserveViewState = false } = {}) {
       try {
         APP.dashboard = await apiFetch("/api/dashboard");
@@ -3284,6 +3320,7 @@
           preserveRandomOrder: preserveViewState,
           preservePage: preserveViewState,
         });
+        setTimeout(() => { prefetchAnalysisBundle({ force: false }); }, 80);
       } catch (err) {
         if (!silent || !APP.dashboard) {
           showToast(`加载看板数据失败: ${err.message}`, "error");
@@ -4887,9 +4924,6 @@
         ? `<a class="btn btn-xs btn-outline" href="${esc(ev.original_url)}" target="_blank" rel="noopener noreferrer" onclick="markEventRead(${jsArg(ev.event_id)})">↗ 原始信源</a>`
         : `<span class="badge badge-private">本地私有留档</span>`;
 
-      const displayQuote = (ev.evidence_quote_zh || "").trim() || (ev.evidence_quote || "").trim();
-      const sigText = (ev.strategic_significance || "").trim();
-      const impactText = (ev.future_impact || "").trim();
       const crossText = (ev.cross_source_synthesis || "").trim();
       const density = Number(ev.info_density_score ?? 60);
       const densityCls = density >= 80 ? "badge-density-high" : (density >= 65 ? "badge-density-mid" : "badge-density-low");
@@ -4955,19 +4989,6 @@
               ${points.map(p => `<li>${highlightText(p, kw)}</li>`).join("")}
             </ul>
 
-            ${(sigText || impactText) ? `
-              <div class="insight-grid">
-                <div class="insight-box insight-significance">
-                  <div class="insight-title">🎯 核心战略意义</div>
-                  <div>${highlightText(sigText || "—", kw)}</div>
-                </div>
-                <div class="insight-box insight-impact">
-                  <div class="insight-title">🔭 未来影响与研判</div>
-                  <div>${highlightText(impactText || "—", kw)}</div>
-                </div>
-              </div>
-            ` : ""}
-
             ${crossText ? `
               <div class="insight-cross">
                 <div class="insight-title">🔀 多源交叉综合视角（${srcCount} 独立信源印证与互补）</div>
@@ -4976,8 +4997,6 @@
             ` : ""}
 
             ${multiSrcPills}
-
-            ${displayQuote ? `<div class="evidence-box">“${highlightText(displayQuote, kw)}” — <strong>${esc(ev.source_name || "Source")}</strong></div>` : ""}
           </div>
 
           <div class="event-card-footer">
@@ -6895,6 +6914,7 @@
         if (isDirty || ageMs >= DASHBOARD_CACHE_FRESH_MS) {
           loadDashboard({ silent: true, preserveViewState: true }).then(() => restoreRunningAsyncJobs());
         } else {
+          setTimeout(() => { prefetchAnalysisBundle({ force: false }); }, 120);
           restoreRunningAsyncJobs();
         }
         return;

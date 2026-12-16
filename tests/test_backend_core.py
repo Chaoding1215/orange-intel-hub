@@ -1119,7 +1119,12 @@ def test_scoped_refresh_estimate_and_guards(isolated_settings: Settings) -> None
 
     # 2. Single Watchlist card scope -> fast (<120s) and allowed directly
     dash = client.get("/api/dashboard").json()
-    wl_id = dash["watchlist_groups"]["front_screen"][0]["id"]
+    wl_pool = (
+        dash["watchlist_groups"]["front_screen"]
+        or dash["watchlist_groups"]["expired_sink"]
+        or dash["watchlist"]
+    )
+    wl_id = wl_pool[0]["id"]
     est_wl = client.post("/api/refresh/estimate", json={"watchlist_id": wl_id})
     assert est_wl.status_code == 200
     ew = est_wl.json()
@@ -4046,28 +4051,57 @@ def test_event_adaptive_analysis_news_and_detail_modes(
     app = create_app(settings=isolated_settings, llm_client=llm_stub)
     client = TestClient(app)
 
-    # 1. Pre-generate News analyses via scheduled job helper -> first API call hits cache immediately!
+    # 1. Pre-generate BOTH News & Detail analyses via scheduled job helper -> first API call & bundle hit cache immediately!
     pregen = pregenerate_news_analyses(archive, llm_stub, isolated_settings, [e_two, e_graph, e_single], max_events=10)
+    assert pregen["section"] == "all"
     assert pregen["generated"] == 3
     assert pregen["failed"] == 0
+    assert pregen["bundle_ready_count"] == 3
 
-    r_pregen_hit = client.get(f"/api/events/{e_two}/analysis?section=news")
+    # Bundle API returns all 3 active events with BOTH News and Detail ready for 0ms frontend hydration
+    r_bundle = client.get("/api/analysis/bundle")
+    assert r_bundle.status_code == 200
+    bundle_data = r_bundle.json()
+    assert bundle_data["status"] == "ok"
+    assert bundle_data["ready_count"] == 3
+    assert set(bundle_data["items"].keys()) == {e_two, e_graph, e_single}
+    for eid in (e_two, e_graph, e_single):
+        b_an = bundle_data["items"][eid]["analysis"]
+        assert b_an["news_ready"] is True
+        assert b_an["detail_ready"] is True
+        assert b_an["pregenerated"] is True
+
+    # Zero-snapshot-I/O cache hit verification: serving pre-generated dual-tab analysis must NOT touch snapshot files
+    import backend.event_analysis as ea_mod
+
+    orig_load_docs = ea_mod._load_source_documents
+    load_doc_calls: list[str] = []
+
+    def _spy_load_docs(arc, ev):
+        load_doc_calls.append(str(ev.get("event_id") or ""))
+        return orig_load_docs(arc, ev)
+
+    monkeypatch.setattr(ea_mod, "_load_source_documents", _spy_load_docs)
+    r_pregen_hit = client.get(f"/api/events/{e_two}/analysis?section=all")
     assert r_pregen_hit.status_code == 200
-    a_news = r_pregen_hit.json()["analysis"]
-    assert a_news["from_cache"] is True
-    assert a_news["news_ready"] is True
-    assert not a_news.get("detail_ready")
-    assert a_news["news"]["lead_summary"]
-    assert len(a_news["news"]["bullets"]) >= 2
+    assert load_doc_calls == []
+    a_all = r_pregen_hit.json()["analysis"]
+    assert a_all["from_cache"] is True
+    assert a_all["news_ready"] is True
+    assert a_all["detail_ready"] is True
+    assert a_all["pregenerated"] is True
+    assert a_all["news"]["lead_summary"]
+    assert len(a_all["news"]["bullets"]) >= 2
     # Keyword-phrase strategic outlook items are populated and concise
-    sig_phrases = a_news["strategic_outlook"]["significance_phrases"]
-    imp_phrases = a_news["strategic_outlook"]["impact_phrases"]
+    sig_phrases = a_all["strategic_outlook"]["significance_phrases"]
+    imp_phrases = a_all["strategic_outlook"]["impact_phrases"]
     assert len(sig_phrases) >= 1 and len(imp_phrases) >= 1
     assert all(len(p["keyword"]) <= 8 and len(p["note"]) <= 26 for p in sig_phrases + imp_phrases)
 
     # Rich report naturally expands beyond 5 bullets without one-screen truncation + formatted official quote attribution
     r_rich_news = client.get(f"/api/events/{e_single}/analysis?section=news")
     assert r_rich_news.status_code == 200
+    assert load_doc_calls == []
     rich_news = r_rich_news.json()["analysis"]["news"]
     assert len(rich_news["bullets"]) >= 7
     assert rich_news["char_count"] > 560
@@ -4076,6 +4110,7 @@ def test_event_adaptive_analysis_news_and_detail_modes(
     # 2. Detail mode for 2-source event (< 4 threshold) -> MULTI_SOURCE_LIST (no superset translation)
     r_two_detail = client.get(f"/api/events/{e_two}/analysis?section=detail")
     assert r_two_detail.status_code == 200
+    assert r_two_detail.json()["analysis"]["from_cache"] is True
     d_two = r_two_detail.json()["analysis"]["detail"]
     assert d_two["detail_mode"] == "MULTI_SOURCE_LIST"
     assert d_two["graph_min_sources"] == 4
@@ -4086,18 +4121,21 @@ def test_event_adaptive_analysis_news_and_detail_modes(
     # 3. Detail mode for 4-source event (>= 4 threshold) -> MULTI_SOURCE_GRAPH
     r_graph = client.get(f"/api/events/{e_graph}/analysis?section=detail")
     assert r_graph.status_code == 200
+    assert r_graph.json()["analysis"]["from_cache"] is True
     d_graph = r_graph.json()["analysis"]["detail"]
     assert d_graph["detail_mode"] == "MULTI_SOURCE_GRAPH"
     assert d_graph["source_count"] == 4
     assert len(d_graph["source_differences"]) == 4
 
-    # Env override DETAIL_GRAPH_MIN_SOURCES=6 switches 4-source event back to MULTI_SOURCE_LIST
+    # Env override DETAIL_GRAPH_MIN_SOURCES=6 switches 4-source event back to MULTI_SOURCE_LIST (re-reads snapshots once)
     monkeypatch.setenv("DETAIL_GRAPH_MIN_SOURCES", "6")
     r_graph_thresh6 = client.get(f"/api/events/{e_graph}/analysis?section=detail")
     assert r_graph_thresh6.status_code == 200
     assert r_graph_thresh6.json()["analysis"]["detail"]["detail_mode"] == "MULTI_SOURCE_LIST"
     assert r_graph_thresh6.json()["analysis"]["detail"]["graph_min_sources"] == 6
+    assert e_graph in load_doc_calls
     monkeypatch.delenv("DETAIL_GRAPH_MIN_SOURCES", raising=False)
+    monkeypatch.setattr(ea_mod, "_load_source_documents", orig_load_docs)
 
     # 4. Detail mode for 1-source event -> SINGLE_SOURCE_DETAIL (no superset translation)
     r_single = client.get(f"/api/events/{e_single}/analysis?section=detail")
@@ -4108,21 +4146,24 @@ def test_event_adaptive_analysis_news_and_detail_modes(
     assert len(d_single["source_differences"]) == 1
     assert len(d_single["source_differences"][0]["unique_points"]) >= 1
 
-    # 5. Cloud Run Job task `pregenerate-news` is idempotent (hits cache on already pre-generated events)
-    job_res = run_job_task("pregenerate-news", settings=isolated_settings, llm_client=llm_stub)
-    assert job_res["status"] == "ok"
-    assert job_res["news_pregen"]["cache_hits"] == 3
-    assert job_res["news_pregen"]["generated"] == 0
+    # 5. Cloud Run Job tasks `pregenerate-analysis` & `pregenerate-news` are idempotent (hit bundle cache immediately)
+    for task_name in ("pregenerate-analysis", "pregenerate-news"):
+        job_res = run_job_task(task_name, settings=isolated_settings, llm_client=llm_stub)
+        assert job_res["status"] == "ok"
+        assert job_res["analysis_pregen"]["cache_hits"] == 3
+        assert job_res["analysis_pregen"]["generated"] == 0
+        assert job_res["analysis_pregen"]["bundle_ready_count"] == 3
+        assert job_res["news_pregen"]["cache_hits"] == 3
 
 
 def test_same_tab_navigation_and_instant_return_wiring() -> None:
-    """Verify all 5 standalone pages use same-tab navigation, BFCache/sessionStorage instant return, and v4 analysis UI rules."""
+    """Verify all 5 standalone pages use same-tab navigation, BFCache/sessionStorage instant return, and v5 analysis UI rules."""
     frontend_dir = DEFAULT_BASE_DIR / "frontend"
     common_js = (frontend_dir / "common.js").read_text(encoding="utf-8")
     index_html = (frontend_dir / "index.html").read_text(encoding="utf-8")
     analysis_html = (frontend_dir / "analysis.html").read_text(encoding="utf-8")
 
-    # common.js defaults to same-tab navigation (newTab = false) and exposes cache/back helpers
+    # common.js defaults to same-tab navigation (newTab = false) and exposes cache/back/bundle helpers
     for fn in ("openAnalysisPage", "openAuditPage", "openDrilldownPage", "openBriefPage", "openPrivatePage"):
         assert f"{fn}(" in common_js
         assert "newTab = true" not in common_js
@@ -4134,12 +4175,16 @@ def test_same_tab_navigation_and_instant_return_wiring() -> None:
         "loadNavState",
         "cacheAnalysisResult",
         "getCachedAnalysisResult",
+        "saveAnalysisBundleCache",
+        "loadAnalysisBundleCache",
+        "getCachedBundleAnalysis",
+        "patchCachedBundleAnalysis",
         "cacheAuditDoc",
         "getCachedAuditDoc",
     ):
         assert helper in common_js
 
-    # index.html never passes newTab=true for standalone pages, and wires boot cache + pageshow sync
+    # index.html never passes newTab=true for standalone pages, wires boot cache + pageshow sync + bundle prefetch
     assert "openAnalysisPage(eventId, ev, false)" in index_html
     assert "openAuditPage(eventId, ev, false)" in index_html
     assert 'openDrilldownPage(eventId || "", presetSourceId || "", presetDrilldownId || "", ev, false)' in index_html
@@ -4150,13 +4195,18 @@ def test_same_tab_navigation_and_instant_return_wiring() -> None:
     )
     assert "bootDashboard()" in index_html
     assert 'addEventListener("pageshow"' in index_html
+    assert "prefetchAnalysisBundle" in index_html
+    assert "/api/analysis/bundle" in index_html
+    # Main dashboard cards follow compact scanning: omit strategic significance/impact boxes and quote boxes
+    assert 'class="insight-grid"' not in index_html
+    assert 'class="evidence-box"' not in index_html
 
     # All 5 standalone pages wire OIH.goBackToDashboard for instant return
     for fname in ("analysis.html", "audit.html", "drilldown.html", "brief.html", "private.html"):
         html = (frontend_dir / fname).read_text(encoding="utf-8")
         assert "OIH.goBackToDashboard(event)" in html, f"{fname} missing OIH.goBackToDashboard(event)"
 
-    # analysis.html v4 UI guarantees: no superset translation, 对照 tab, attributed quote, pure share card modal
+    # analysis.html v5 UI guarantees: 0ms bundle hydrate, single-call fallback, no superset translation, 对照 tab, share card
     assert "SUPERSET_TRANSLATION" not in analysis_html
     assert "一屏要点" not in analysis_html
     assert "MULTI_SOURCE_GRAPH" in analysis_html
@@ -4165,6 +4215,9 @@ def test_same_tab_navigation_and_instant_return_wiring() -> None:
     assert "outlook-kw-pill" in analysis_html
     assert 'if (STATE.activeTab !== "news") return "";' in analysis_html
     assert "switchModeTab('detail')\">对照" in analysis_html
+    assert "getCachedBundleAnalysis" in analysis_html
+    assert "loadAllAnalysis" in analysis_html
+    assert "每日批处理预生成" in analysis_html
     assert "📤 卡片分享" in analysis_html
     assert 'id="share-card-modal"' in analysis_html
     assert 'id="share-card-pure"' in analysis_html
@@ -4174,5 +4227,6 @@ def test_same_tab_navigation_and_instant_return_wiring() -> None:
     assert "ClipboardItem" in analysis_html
     assert "resolveHeadlineQuote" in analysis_html
     assert "主源链接" in analysis_html
+
 
 
