@@ -827,7 +827,9 @@
       BU_LABELS, CHANNEL_LABELS,
       getReadSet, getStarredSet, markEventReadLocal, toggleReadLocal, toggleStarLocal,
       getCachedEventPreview, cacheEventPreview,
+      loadDashboardCache,
       getCachedAnalysisResult, cacheAnalysisResult,
+      getCachedBundleAnalysis, patchCachedBundleAnalysis,
       goBackToDashboard,
       buildAuditUrl, buildDrilldownUrl,
     } = window.OIH;
@@ -847,6 +849,7 @@
       loadingNews: false,
       loadingDetail: false,
       loadError: "",
+      allPromise: null,
       detailPromise: null,
       activeTab: (params.get("tab") === "detail" || params.get("tab") === "compare") ? "detail" : "news",
       wideMode: false,
@@ -948,11 +951,11 @@
       if (e.key === "Escape") closeShareCardModal();
     });
 
-    function applyAnalysisResponse(res) {
+    function applyAnalysisResponse(res, { syncCaches = true } = {}) {
       if (!res) return;
       if (res.event) {
         STATE.event = res.event;
-        cacheEventPreview(STATE.event);
+        if (syncCaches) cacheEventPreview(STATE.event);
       }
       if (Array.isArray(res.dimensions) && res.dimensions.length) {
         STATE.dimensions = res.dimensions;
@@ -967,21 +970,67 @@
           ...res.analysis,
         };
       }
-      if (STATE.event && STATE.analysis) {
-        cacheAnalysisResult(EVENT_ID, {
+      if (syncCaches && STATE.event && STATE.analysis) {
+        const snapshot = {
           event_id: EVENT_ID,
           event: STATE.event,
           dimensions: STATE.dimensions,
           sources: STATE.sources,
           analysis: STATE.analysis,
-        });
+        };
+        cacheAnalysisResult(EVENT_ID, snapshot);
+        if (STATE.analysis.news_ready && STATE.analysis.detail_ready) {
+          patchCachedBundleAnalysis(EVENT_ID, {
+            event_id: EVENT_ID,
+            last_updated_at: STATE.event.last_updated_at || "",
+            sources: STATE.sources,
+            analysis: STATE.analysis,
+          });
+        }
       }
+    }
+
+    function loadAllAnalysis(force = false) {
+      if (!EVENT_ID) return Promise.resolve();
+      if (!force && STATE.allPromise) {
+        return STATE.allPromise;
+      }
+
+      STATE.loadingNews = force || !(STATE.analysis && STATE.analysis.news_ready && STATE.analysis.news);
+      STATE.loadingDetail = force || !(STATE.analysis && STATE.analysis.detail_ready && STATE.analysis.detail);
+      STATE.loadError = "";
+      if (STATE.event) renderSheet();
+
+      const qs = force ? "?section=all&force=true" : "?section=all";
+      const promise = apiFetch(`/api/events/${encodeURIComponent(EVENT_ID)}/analysis${qs}`)
+        .then(res => {
+          STATE.loadError = "";
+          applyAnalysisResponse(res);
+          return res;
+        })
+        .catch(err => {
+          if (!STATE.event) STATE.loadError = err.message || "加载失败";
+          showToast(`加载研判视图失败：${err.message}`, "error");
+        })
+        .finally(() => {
+          STATE.loadingNews = false;
+          STATE.loadingDetail = false;
+          STATE.loadingEvent = false;
+          if (STATE.allPromise === promise) STATE.allPromise = null;
+          renderSheet();
+        });
+
+      STATE.allPromise = promise;
+      return promise;
     }
 
     function ensureDetailLoaded(force = false) {
       if (!EVENT_ID) return Promise.resolve();
       if (!force && STATE.analysis && STATE.analysis.detail_ready && STATE.analysis.detail) {
         return Promise.resolve();
+      }
+      if (!force && STATE.allPromise) {
+        return STATE.allPromise;
       }
       if (!force && STATE.detailPromise) {
         return STATE.detailPromise;
@@ -1014,44 +1063,15 @@
       return promise;
     }
 
-    async function loadNewsSection(force = false) {
-      if (!EVENT_ID) return;
-      STATE.loadingNews = true;
-      STATE.loadError = "";
-      if (STATE.event) renderSheet();
-
-      try {
-        const qs = force ? "?section=news&force=true" : "?section=news";
-        const res = await apiFetch(`/api/events/${encodeURIComponent(EVENT_ID)}/analysis${qs}`);
-        applyAnalysisResponse(res);
-      } catch (err) {
-        if (!STATE.event) STATE.loadError = err.message || "加载失败";
-        showToast(`加载新闻要点失败：${err.message}`, "error");
-      } finally {
-        STATE.loadingNews = false;
-        STATE.loadingEvent = false;
-        renderSheet();
-      }
-    }
-
     async function refreshAnalysis(force = true) {
       if (!EVENT_ID) return;
       if (force) {
+        STATE.allPromise = null;
         STATE.detailPromise = null;
       }
-      if (STATE.activeTab === "detail") {
-        await ensureDetailLoaded(force);
-        if (force || !(STATE.analysis && STATE.analysis.news_ready)) {
-          loadNewsSection(force);
-        }
-        if (force) showToast("已按信源原文重新生成对照与研判", "success");
-        return;
-      }
-
-      await loadNewsSection(force);
-      if (force) showToast("新闻要点已刷新，后台同步更新对照视图", "success");
-      if (STATE.event && (force || !(STATE.analysis && STATE.analysis.detail_ready && STATE.analysis.detail))) {
-        ensureDetailLoaded(force);
+      await loadAllAnalysis(force);
+      if (force && !STATE.loadError) {
+        showToast("已按信源原文重新提炼新闻要点与多源对照", "success");
       }
     }
 
@@ -2302,7 +2322,11 @@
             ${entChips}
           </div>
           <div style="font-family:var(--font-mono);font-size:11px">
-            ${analysis && analysis.analysis_mode === "llm" ? "✨ Gemini 动态适配" : (analysis ? "⚡ 本地结构提炼" : "⚡ 即时预览")} · ${esc(ev.event_id)}
+            ${analysis && analysis.pregenerated
+              ? "⚡ 每日批处理预生成"
+              : (analysis && analysis.analysis_mode === "llm"
+                  ? "✨ Gemini 实时提炼"
+                  : (analysis ? "⚡ 本地结构提炼" : "⚡ 即时预览"))} · ${esc(ev.event_id)}
           </div>
         </footer>
       `;
@@ -2322,26 +2346,66 @@
       }
       markEventReadLocal(EVENT_ID);
 
-      // 1. Instant 0ms hydrate from full sessionStorage analysis cache (if previously opened)
+      const preview = getCachedEventPreview(EVENT_ID);
+      const dashCache = typeof loadDashboardCache === "function" ? loadDashboardCache() : null;
+      const dashData = (dashCache && dashCache.data) || null;
+      const dashDims = (dashData && Array.isArray(dashData.dimensions)) ? dashData.dimensions : [];
+      const dashEvent = !preview && dashData && dashData.active_30d && Array.isArray(dashData.active_30d.events)
+        ? (dashData.active_30d.events.find(e => e && e.event_id === EVENT_ID) || null)
+        : null;
+      const seedEvent = preview || dashEvent;
+      const expectedUpdatedAt = String((seedEvent && seedEvent.last_updated_at) || "");
+
+      if (dashDims.length) {
+        STATE.dimensions = dashDims;
+        STATE.dimMap = Object.fromEntries(dashDims.map(d => [d.code, d]));
+      }
+
+      // 1. Instant 0ms hydrate from per-event sessionStorage analysis cache (if previously opened or refreshed)
       const cachedFull = getCachedAnalysisResult(EVENT_ID);
       if (cachedFull && cachedFull.event) {
-        applyAnalysisResponse(cachedFull);
+        const cachedUpd = String(cachedFull.event.last_updated_at || "");
+        const isFreshMatch = !expectedUpdatedAt || !cachedUpd || cachedUpd === expectedUpdatedAt;
+        if (isFreshMatch) {
+          applyAnalysisResponse(cachedFull, { syncCaches: false });
+          STATE.loadingEvent = false;
+          renderSheet();
+          const hasNews = Boolean(STATE.analysis && STATE.analysis.news_ready && STATE.analysis.news);
+          const hasDetail = Boolean(STATE.analysis && STATE.analysis.detail_ready && STATE.analysis.detail);
+          if (hasNews && hasDetail) return;
+          await loadAllAnalysis(false);
+          return;
+        }
+      }
+
+      // 2. Instant 0ms hydrate from pre-generated daily batch bundle (BOTH 新闻 & 对照 ready, 0 network calls!)
+      const bundleHit = getCachedBundleAnalysis(EVENT_ID, expectedUpdatedAt);
+      if (bundleHit && bundleHit.analysis && seedEvent) {
+        applyAnalysisResponse(
+          {
+            event_id: EVENT_ID,
+            event: seedEvent,
+            dimensions: STATE.dimensions,
+            sources: bundleHit.sources || [],
+            analysis: bundleHit.analysis,
+          },
+          { syncCaches: false }
+        );
         STATE.loadingEvent = false;
         renderSheet();
         const hasNews = Boolean(STATE.analysis && STATE.analysis.news_ready && STATE.analysis.news);
         const hasDetail = Boolean(STATE.analysis && STATE.analysis.detail_ready && STATE.analysis.detail);
         if (hasNews && hasDetail) return;
-        if (!hasNews) await loadNewsSection(false);
-        if (!hasDetail) ensureDetailLoaded(false);
+        await loadAllAnalysis(false);
         return;
       }
 
-      // 2. Instant 0ms preview hydrate from dashboard sessionStorage event preview (same-tab!)
-      const preview = getCachedEventPreview(EVENT_ID);
-      if (preview) {
-        STATE.event = preview;
+      // 3. Fallback: show preview immediately if available, then fetch BOTH tabs in a single API call
+      if (seedEvent) {
+        STATE.event = seedEvent;
         STATE.loadingEvent = false;
         STATE.loadingNews = true;
+        STATE.loadingDetail = true;
         renderSheet();
       } else {
         // Direct URL open without preview: keep clean loading spinner, NEVER flash "not found"
@@ -2349,18 +2413,7 @@
         renderSheet();
       }
 
-      // 3. Progressive split loading: fast news first (~1.5s), then background prefetch detail
-      if (STATE.activeTab === "detail") {
-        await ensureDetailLoaded(false);
-        if (STATE.event && !(STATE.analysis && STATE.analysis.news_ready)) {
-          loadNewsSection(false);
-        }
-      } else {
-        await loadNewsSection(false);
-        if (STATE.event && !(STATE.analysis && STATE.analysis.detail_ready && STATE.analysis.detail)) {
-          ensureDetailLoaded(false);
-        }
-      }
+      await loadAllAnalysis(false);
     }
 
     init();
