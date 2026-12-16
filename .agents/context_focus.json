@@ -1,8 +1,11 @@
 {
-  "active_milestone": "里程碑 v4（PR #31，含 PR #29 + PR #30）已合入 main 并打 Tag v4（3529f59），触发生产 Cloud Build 发布：定时刷新按日置顶、5 大核心功能独立页面解耦与同 Tab 秒回看板、展开研判 v4（内容自适应篇幅 / 官方原语种观点引句 / 关键词战略研判 / 阈值图谱对照 / 每日定时预生成 / 纯净版卡片弹窗与原生 2× Canvas 一键高清内存截图分享）均已对齐生产",
-  "staging_ahead_of_main_summary": [],
+  "active_milestone": "PR #32 已合入 staging 验证：每日批处理全量预生成「新闻 + 对照」双 Tab 与单文件汇总包（analytics/analysis_bundle_30d.json + GET /api/analysis/bundle）、缓存命中零快照 I/O、前端后台静默预取实现双 Tab 0ms 直出、主看板卡片紧凑化（移除卡片内战略意义/未来影响与观点引句框）",
+  "staging_ahead_of_main_summary": [
+    "PR #32：展开研判 v5 每日批处理双 Tab 全量预生成汇总包 + 0ms 直出 + 主看板卡片紧凑化（待 Staging 验证后经确认再合入 main）"
+  ],
   "pending_next_steps": [
-    "确认生产 Cloud Run v4 最新 Revision 构建部署完成并运行正常",
+    "在 Staging 环境验证 PR #32 部署效果，并运行一次 pregenerate-analysis Job 验证全量双 Tab 汇总包生成与 0ms 秒开体验",
+    "待用户明确确认后，再将 staging 合入 main 发布生产，并在生产触发一次 pregenerate-analysis 补齐存量活跃卡片汇总包",
     "后续独立规划并实现全站样式与配色主题功能模块"
   ],
   "production_state": {
