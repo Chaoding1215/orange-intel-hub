@@ -755,6 +755,9 @@ def create_app(
     def get_dashboard(fresh: bool = False) -> dict[str, Any]:
         if fresh:
             archive.storage.invalidate_cache(clear_ids=False)
+            from .event_analysis import clear_analysis_mem_cache
+
+            clear_analysis_mem_cache()
         taxonomy = load_taxonomy(cfg)
         with ThreadPoolExecutor(max_workers=6) as pool:
             fut_feed = pool.submit(archive.load_active_feed, include_embeddings=False)
@@ -1063,6 +1066,19 @@ def create_app(
             "event": event,
             "dimensions": load_dimensions(cfg),
             "storage_backend": archive.storage.backend_name,
+        }
+
+    @app.get("/api/analysis/bundle")
+    def get_active_analysis_bundle(fresh: bool = False) -> dict[str, Any]:
+        from .event_analysis import load_analysis_bundle_30d
+
+        if fresh:
+            archive.storage.invalidate_cache(clear_ids=False)
+        bundle = load_analysis_bundle_30d(archive, cfg, llm, force_reload=fresh)
+        return {
+            "status": "ok",
+            "storage_backend": archive.storage.backend_name,
+            **bundle,
         }
 
     @app.get("/api/events/{event_id}/analysis")

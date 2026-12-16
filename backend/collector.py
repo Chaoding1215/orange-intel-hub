@@ -2322,37 +2322,46 @@ class IntelCollector:
                 run_touched_ids=run_touched_ids,
             )
 
-            # STEP 3.8: Pre-generate News tab bullets & keyword-phrase outlook for touched/pinned events
-            news_pregen: dict[str, Any] = {
+            # STEP 3.8: Pre-generate BOTH News & Detail (对照) tabs for all touched/active events & rebuild 30d bundle
+            analysis_pregen: dict[str, Any] = {
+                "section": "all",
                 "attempted": 0,
                 "generated": 0,
                 "cache_hits": 0,
                 "failed": 0,
                 "skipped_budget": 0,
+                "bundle_ready_count": 0,
                 "elapsed_seconds": 0.0,
             }
-            active_top_ids = [
+            all_active_ids = [
                 str(ev.get("event_id") or "")
-                for ev in (active_payload.get("events") or [])[:12]
+                for ev in (active_payload.get("events") or [])
                 if ev.get("event_id")
             ]
-            pregen_targets = list(dict.fromkeys([*run_touched_ids, *daily_refreshed_ids[:12], *active_top_ids]))
+            pregen_targets = list(dict.fromkeys([*run_touched_ids, *daily_refreshed_ids, *all_active_ids]))
             if pregen_targets and (_remaining_budget() > 15.0 or not getattr(self.llm, "has_gemini_key", False)):
                 try:
-                    from .event_analysis import pregenerate_news_analyses
+                    from .event_analysis import pregenerate_event_analyses
 
-                    news_pregen = pregenerate_news_analyses(
+                    pregen_budget = (
+                        360.0
+                        if budget_sec is None
+                        else min(180.0, max(15.0, _remaining_budget() - 10.0))
+                    )
+                    analysis_pregen = pregenerate_event_analyses(
                         self.archive,
                         self.llm,
                         self.settings,
                         pregen_targets,
-                        max_events=12,
+                        section="all",
+                        max_events=None,
                         max_workers=3,
-                        budget_seconds=min(90.0, max(15.0, _remaining_budget() - 10.0)),
+                        budget_seconds=pregen_budget,
+                        rebuild_bundle=True,
                     )
                 except Exception as exc:
-                    logger.warning("Daily news analysis pre-generation failed: %s", exc)
-                    errors.append(f"news_pregen:{exc}")
+                    logger.warning("Daily dual-tab analysis pre-generation failed: %s", exc)
+                    errors.append(f"analysis_pregen:{exc}")
 
             elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
             new_state = {
@@ -2364,7 +2373,8 @@ class IntelCollector:
                 "last_daily_refreshed_event_ids": daily_refreshed_ids[:50],
                 "daily_refresh_batches": daily_refresh_batches,
                 "last_refreshed_event_ids": run_touched_ids[:50],
-                "last_news_pregen": news_pregen,
+                "last_news_pregen": analysis_pregen,
+                "last_analysis_pregen": analysis_pregen,
                 "last_search_provider": getattr(self.llm, "search_provider_name", "unknown"),
                 "last_window_hours": window_hours,
                 "last_new_events_count": len(inserted_events),
@@ -2397,7 +2407,8 @@ class IntelCollector:
                 "watchlist_hits": watchlist_hits,
                 "expired_watchlist_ids": expired_ids,
                 "auto_archive": auto_arc,
-                "news_pregen": news_pregen,
+                "news_pregen": analysis_pregen,
+                "analysis_pregen": analysis_pregen,
                 "total_active_30d": active_payload["total"],
                 "elapsed_seconds": elapsed_seconds,
                 "budget_exhausted": budget_exhausted,
@@ -3493,6 +3504,41 @@ class IntelCollector:
                     if ev.get("event_id")
                 )
             )
+            scoped_pregen: dict[str, Any] = {
+                "section": "all",
+                "attempted": 0,
+                "generated": 0,
+                "cache_hits": 0,
+                "failed": 0,
+                "skipped_budget": 0,
+                "bundle_ready_count": 0,
+                "elapsed_seconds": 0.0,
+            }
+            if scoped_touched_ids and (_remaining_budget() > 12.0 or not getattr(self.llm, "has_gemini_key", False)):
+                try:
+                    from .event_analysis import pregenerate_event_analyses
+
+                    scoped_budget = (
+                        60.0
+                        if budget_sec is None
+                        else min(60.0, max(10.0, _remaining_budget() - 5.0))
+                    )
+                    scoped_pregen = pregenerate_event_analyses(
+                        self.archive,
+                        self.llm,
+                        self.settings,
+                        scoped_touched_ids,
+                        section="all",
+                        max_events=len(scoped_touched_ids),
+                        max_workers=3,
+                        budget_seconds=scoped_budget,
+                        rebuild_bundle=True,
+                    )
+                except Exception as exc:
+                    logger.warning("Scoped refresh analysis pre-generation failed: %s", exc)
+                    errors.append(f"analysis_pregen:{exc}")
+
+            elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
             new_state = dict(state)
             new_state.update(
                 {
@@ -3510,6 +3556,9 @@ class IntelCollector:
                         scoped_touched_ids[:50]
                         if scoped_touched_ids
                         else (state.get("last_refreshed_event_ids") or [])
+                    ),
+                    "last_analysis_pregen": (
+                        scoped_pregen if scoped_touched_ids else state.get("last_analysis_pregen")
                     ),
                     "last_search_provider": getattr(self.llm, "search_provider_name", "unknown"),
                     "last_window_hours": window_hours,
@@ -3539,6 +3588,7 @@ class IntelCollector:
                 "focus_only_mode": focus_only_mode,
                 "executed_queries": executed_queries,
                 "added_sources": added_sources,
+                "analysis_pregen": scoped_pregen,
                 "estimated_seconds": est["estimated_seconds"],
                 "elapsed_seconds": elapsed_seconds,
                 "budget_exhausted": budget_exhausted,

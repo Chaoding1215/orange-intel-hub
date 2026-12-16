@@ -140,33 +140,42 @@ def run_job_task(
             "watchlist_hits": len(daily.get("watchlist_hits") or []),
             "auto_archive": daily.get("auto_archive"),
             "news_pregen": daily.get("news_pregen"),
+            "analysis_pregen": daily.get("analysis_pregen") or daily.get("news_pregen"),
             "total_active_30d": daily.get("total_active_30d", 0),
             "error_count": len(daily.get("errors") or []),
         }
-    elif task == "pregenerate-news":
-        from .event_analysis import pregenerate_news_analyses
+    elif task in ("pregenerate-analysis", "pregenerate-news"):
+        from .event_analysis import pregenerate_event_analyses
 
-        llm = llm_client or LLMSearchClient(cfg)
-        feed, _ = archive.load_active_feed(include_embeddings=False)
-        event_ids = [
-            str(ev.get("event_id") or "")
-            for ev in (feed.get("events") or [])
-            if ev.get("event_id")
-        ]
-        pregen = pregenerate_news_analyses(
-            archive,
-            llm,
-            cfg,
-            event_ids,
-            max_events=24,
-            max_workers=3,
-            budget_seconds=180.0,
-        )
+        with archive.storage.write_lock(
+            owner=f"cloud_job.{task.replace('-', '_')}",
+            ttl_seconds=900,
+            wait_timeout_seconds=60.0,
+        ):
+            llm = llm_client or LLMSearchClient(cfg)
+            feed, _ = archive.load_active_feed(include_embeddings=False)
+            event_ids = [
+                str(ev.get("event_id") or "")
+                for ev in (feed.get("events") or [])
+                if ev.get("event_id")
+            ]
+            pregen = pregenerate_event_analyses(
+                archive,
+                llm,
+                cfg,
+                event_ids,
+                section="all",
+                max_events=None,
+                max_workers=3,
+                budget_seconds=600.0,
+                rebuild_bundle=True,
+            )
         result = {
             "status": "ok",
-            "task": "pregenerate-news",
+            "task": task,
             "storage": storage_desc,
             "news_pregen": pregen,
+            "analysis_pregen": pregen,
         }
     else:
         raise ValueError(f"Unsupported Cloud Run Job task: {task}")
@@ -179,7 +188,15 @@ def run_job_task(
 def main(argv: list[str] | None = None) -> int:
     _configure_logging()
     default_task = (os.getenv("JOB_TASK") or "daily").strip().lower()
-    valid_tasks = ("daily", "monthly-cluster", "auto-archive", "sync-config", "pregenerate-news", "healthcheck")
+    valid_tasks = (
+        "daily",
+        "monthly-cluster",
+        "auto-archive",
+        "sync-config",
+        "pregenerate-analysis",
+        "pregenerate-news",
+        "healthcheck",
+    )
     parser = argparse.ArgumentParser(description="Orange Group Intelligence Hub Cloud Run Job Runner")
     parser.add_argument(
         "--task",
