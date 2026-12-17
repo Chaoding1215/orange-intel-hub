@@ -1,37 +1,28 @@
 # Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)
 
-> **Last Overwritten**: `2026-12-17 12:00 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
+> **Last Overwritten**: `2026-12-17 13:59 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
 
 ## 1. 当前焦点与待办 (Active Focus)
-- **当前阶段**: PR #35 已合入 staging 验证：新增 LLM 预算管理模块（全站 12 类任务保守上界成本预测与 >€1.00 409 确认门禁、LLMSearchClient 底层 usage_metadata 实测核算与事后明细弹窗、每日定时批处理策略 A auto_degrade 经济降级与三级限额 €1.50/€3.00/€30.00、零数据库月度账本与前端预算中心）
-- **下一步**: 在 Staging 环境验证 PR #34（研判预生成稳健性）与 PR #35（LLM 预算管理模块、409 确认弹窗、成本明细与预算中心配置），确认无误后再将 staging 合入 main 发布生产
+- **当前阶段**: PR #36 已合入 main 发布生产（f30b652）：正式上线 LLM 预算管理模块（PR #35：保守上界预测与 >€1.00 409 门禁、事后成本明细、每日批处理策略 A 护栏与前端预算中心）及研判预生成稳健性修复（PR #34：降级缓存自愈、英文/导航过滤与双并发限流落盘）
+- **下一步**: 确认生产 Cloud Build 自动构建与 Cloud Run Service / Daily Job 更新成功，并在生产环境通过「预算中心」按需微调模型结算单价或限额
 - **下一步**: 后续独立规划并实现全站样式与配色主题功能模块
-
-### Staging 领先 Main 的核心待发布变更
-- PR #35：LLM 预算管理模块（事前保守上界预测与 >€1.00 确认门禁、事后实际成本明细与月度 JSONL 账本、每日定时批处理策略 A 自动经济降级与阶段硬熔断、前端预算中心与单价/限额在线配置）
-- PR #34：研判预生成稳健性修复（降级缓存拦截与自愈、快照头/导航与英文隔离、2并发限流 + 有界预算截断与汇总包稳健落盘，待 Staging 验证后经确认再合入 main）
 
 ## 2. 分支与发布拓扑 (Live Git & Runtime State)
 - **本地当前分支**: `dev`（工作区: `1 uncommitted file(s)`）
-- **发布同步状态**: `origin/staging` 领先 `origin/main` 7 个提交（待验收发布）
-- **`dev`**: `a7524ee feat(budget): add LLM cost estimation, >1 EUR confirmation gate, actual cost details, and Strategy A batch guardrails`
+- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）；`dev` 领先 `origin/staging` 1 个提交
+- **`dev`**: `b79d1e8 chore(context): update snapshot after merging PR #35 to staging [skip ci]`
 - **`origin/staging`**: `da8d9f7 Merge pull request #35 from Chaoding1215/dev`
-- **`origin/main`**: `1336103 Merge pull request #33 from Chaoding1215/staging`
+- **`origin/main`**: `f30b652 Merge pull request #36 from Chaoding1215/staging`
 - **测试与语法**: Backend `40 collected (tests/test_backend_core.py)` | Frontend JS `OK (node --check, 2 script block)`
-- **Production Cloud Run**: `PR #33 merged to main (1336103, 2026-12-16; includes PR #32 dual-tab pregen bundle & compact dashboard cards)` | Models: `fast=gemini-4-hydrogen / deep=gemini-4-neon`
+- **Production Cloud Run**: `PR #36 merged to main (f30b652, 2026-12-17; includes PR #34 pregen robustness & PR #35 LLM budget management module)` | Models: `fast=gemini-4-hydrogen / deep=gemini-4-neon`
 - **Search Stack**: `tavily+brave+serpapi (serpapi_enabled=true, monthly_budget=240)`
 - **Production Drive Health**: 52 active cards (48 active_14d + 4 cooling_30d), 0 errors, last daily run 2026-12-16T07:47:19Z
 
-### `origin/staging` 领先 `origin/main` 的提交
-- `da8d9f7 Merge pull request #35 from Chaoding1215/dev`
-- `a7524ee feat(budget): add LLM cost estimation, >1 EUR confirmation gate, actual cost details, and Strategy A batch guardrails`
-- `8bcb719 chore(context): update snapshot after merging PR #34 to staging [skip ci]`
-- `3750699 Merge pull request #34 from Chaoding1215/dev`
-- `e429b1d fix(analysis): block degraded heuristic cache, strip nav/English leakage, throttle & bound pregen budget`
-- `b7708c2 chore(context): update snapshot after releasing PR #33 to main [skip ci]`
-- `5d3e2fe chore(context): update snapshot after merging PR #32 to staging [skip ci]`
+### `dev` 领先 `origin/staging` 的提交
+- `b79d1e8 chore(context): update snapshot after merging PR #35 to staging [skip ci]`
 
 ## 3. 最近 PR 记录 (Recent PRs)
+- #36 [`MERGED` → `main`] release: LLM 预算管理模块与研判预生成稳健性修复（PR #34 + PR #35）
 - #35 [`MERGED` → `staging`] feat(budget): LLM 预算管理模块（事前预测拦截、事后成本明细与每日批处理策略 A 护栏）
 - #34 [`MERGED` → `staging`] fix(analysis): 禁止降级缓存污染与自动自愈、清理英文/导航碎片、批处理限流与严格预算截断
 - #33 [`MERGED` → `main`] release: 每日批处理双 Tab 全量预生成汇总包、展开研判 0ms 直出及主看板卡片紧凑化（PR #32）
@@ -39,7 +30,6 @@
 - #31 [`MERGED` → `main`] release(v4): 展开研判 v4（内容自适应篇幅/官方观点引句/对照标签/纯净版卡片与一键高清截图分享）
 - #30 [`MERGED` → `staging`] feat(analysis): 纯净版卡片分享弹窗新增「📸 截图分享」一键生成高清内存剪贴板截图
 - #29 [`MERGED` → `staging`] feat(analysis): 展开研判 v4（内容自适应篇幅/官方观点引句/对照标签/纯净版卡片分享弹窗）
-- #28 [`MERGED` → `main`] release: 定时刷新按日置顶、5大功能独立页、同Tab秒回与展开研判 v3 生产发布
 
 ## 4. 环境隔离与不可违背红线 (Hard Guardrails)
 - **分支工作流（强制）**：开发保持在 `dev`；改动通过 PR 合入 `staging` 验证（三层稳定拓扑：`dev` → `staging` → `main`）；**未经用户明确确认严禁合入/直推 `main`**；不得删除 `dev` 或 `staging`。无应用代码变更合并到 `staging`/`main` 时，在提交与 PR 合并提交标题/正文加入 `[skip ci]` 以跳过 GCP Cloud Build。
