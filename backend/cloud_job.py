@@ -104,47 +104,133 @@ def run_job_task(
                 save_watchlist(cfg, wl, storage=archive.storage)
         result = {"status": "ok", "task": "auto-archive", "storage": storage_desc, **arc_res}
     elif task == "monthly-cluster":
+        from backend.budget_manager import BudgetManager
+
         with archive.storage.write_lock(owner="cloud_job.monthly_cluster", ttl_seconds=1200, wait_timeout_seconds=90.0):
             llm = llm_client or LLMSearchClient(cfg)
-            cluster_engine = RetrievalClusterEngine(cfg, archive=archive, llm_client=llm)
-            cl = cluster_engine.run_clustering(months=max(1, int(months)), use_llm_insights=True)
-        result = {
-            "status": "ok",
-            "task": "monthly-cluster",
-            "storage": storage_desc,
-            "algorithm": cl.get("algorithm"),
-            "total_events": cl.get("total_events", 0),
-            "cluster_count": cl.get("cluster_count", 0),
-            "report_path": cl.get("report_path"),
-        }
+            bm = BudgetManager(cfg, storage=archive.storage, archive=archive, llm_client=llm)
+            eval_res = bm.evaluate_scheduled_batch("cluster", {"months": max(1, int(months)), "use_llm_insights": True})
+            if eval_res["decision"] == "skip":
+                skipped_entry = bm.record_skipped_batch(
+                    task_type="cluster",
+                    label=f"月度二次语义聚类（近 {months} 个月）",
+                    evaluation=eval_res,
+                )
+                result = {
+                    "status": "skipped_over_budget",
+                    "task": "monthly-cluster",
+                    "storage": storage_desc,
+                    "budget_evaluation": eval_res,
+                    "llm_cost": skipped_entry,
+                }
+            else:
+                cluster_engine = RetrievalClusterEngine(cfg, archive=archive, llm_client=llm)
+                with bm.track_task(
+                    task_type="cluster",
+                    label=f"月度二次语义聚类（近 {months} 个月）",
+                    trigger_source="scheduled",
+                    estimate=eval_res["active_estimate"],
+                    soft_cap_eur=eval_res["effective_soft_cap_eur"],
+                    hard_cap_eur=eval_res["effective_hard_cap_eur"],
+                    initial_degraded_mode=bool(eval_res["economy_mode"]),
+                    budget_actions=list(eval_res["actions"]),
+                    persist_if_zero=True,
+                ) as cost_session:
+                    cl = cluster_engine.run_clustering(months=max(1, int(months)), use_llm_insights=True)
+                result = {
+                    "status": "ok",
+                    "task": "monthly-cluster",
+                    "storage": storage_desc,
+                    "algorithm": cl.get("algorithm"),
+                    "total_events": cl.get("total_events", 0),
+                    "cluster_count": cl.get("cluster_count", 0),
+                    "report_path": cl.get("report_path"),
+                    "budget_evaluation": {
+                        "strategy": eval_res["strategy"],
+                        "decision": eval_res["decision"],
+                        "economy_mode": eval_res["economy_mode"],
+                        "reason": eval_res["reason"],
+                    },
+                    "llm_cost": cost_session.summarize(include_calls=False),
+                }
     elif task == "daily":
+        from backend.budget_manager import BudgetManager
+
         with archive.storage.write_lock(owner="cloud_job.daily", ttl_seconds=1800, wait_timeout_seconds=90.0):
             # Ensure dynamic configs exist on Drive before collection starts
             if cfg.storage_backend == "gdrive":
                 sync_configs_to_cloud(cfg, force_overwrite=False, storage=archive.storage)
             llm = llm_client or LLMSearchClient(cfg)
             collector = IntelCollector(cfg, archive=archive, llm_client=llm)
-            daily = collector.run_daily(
-                bu_filter=bu,
-                skip_rss=skip_rss,
-                skip_search=skip_search,
-                enable_followup=not no_followup,
+            bm = BudgetManager(cfg, storage=archive.storage, archive=archive, llm_client=llm, collector=collector)
+            eval_res = bm.evaluate_scheduled_batch(
+                "daily",
+                {"bu": bu, "skip_rss": skip_rss, "skip_search": skip_search, "no_followup": no_followup},
             )
-        result = {
-            "status": "ok",
-            "task": "daily",
-            "storage": storage_desc,
-            "new_events_count": daily.get("new_events_count", 0),
-            "merged_events_count": daily.get("merged_events_count", 0),
-            "followup_hits_count": daily.get("followup_hits_count", 0),
-            "watchlist_hits": len(daily.get("watchlist_hits") or []),
-            "auto_archive": daily.get("auto_archive"),
-            "news_pregen": daily.get("news_pregen"),
-            "analysis_pregen": daily.get("analysis_pregen") or daily.get("news_pregen"),
-            "total_active_30d": daily.get("total_active_30d", 0),
-            "error_count": len(daily.get("errors") or []),
-        }
+            logger.info(
+                "Daily budget preflight: decision=%s economy_mode=%s est_high=€%.3f cap=€%.2f (%s)",
+                eval_res["decision"],
+                eval_res["economy_mode"],
+                float(eval_res["active_estimate"].get("estimated_high_eur", 0.0)),
+                float(eval_res["effective_hard_cap_eur"]),
+                eval_res["reason"],
+            )
+            if eval_res["decision"] == "skip":
+                skipped_entry = bm.record_skipped_batch(
+                    task_type="daily",
+                    label=f"每日定时批处理 · {bu}",
+                    evaluation=eval_res,
+                )
+                result = {
+                    "status": "skipped_over_budget",
+                    "task": "daily",
+                    "storage": storage_desc,
+                    "budget_evaluation": eval_res,
+                    "llm_cost": skipped_entry,
+                }
+            else:
+                with bm.track_task(
+                    task_type="daily",
+                    label=f"每日定时批处理 · {bu}",
+                    trigger_source="scheduled",
+                    estimate=eval_res["active_estimate"],
+                    soft_cap_eur=eval_res["effective_soft_cap_eur"],
+                    hard_cap_eur=eval_res["effective_hard_cap_eur"],
+                    initial_degraded_mode=bool(eval_res["economy_mode"]),
+                    budget_actions=list(eval_res["actions"]),
+                    persist_if_zero=True,
+                ) as cost_session:
+                    daily = collector.run_daily(
+                        bu_filter=bu,
+                        skip_rss=skip_rss,
+                        skip_search=skip_search,
+                        enable_followup=(not no_followup) and (not eval_res["economy_mode"]),
+                        economy_mode=bool(eval_res["economy_mode"]),
+                    )
+                cost_summary = cost_session.summarize(include_calls=False)
+                result = {
+                    "status": "ok",
+                    "task": "daily",
+                    "storage": storage_desc,
+                    "new_events_count": daily.get("new_events_count", 0),
+                    "merged_events_count": daily.get("merged_events_count", 0),
+                    "followup_hits_count": daily.get("followup_hits_count", 0),
+                    "watchlist_hits": len(daily.get("watchlist_hits") or []),
+                    "auto_archive": daily.get("auto_archive"),
+                    "news_pregen": daily.get("news_pregen"),
+                    "analysis_pregen": daily.get("analysis_pregen") or daily.get("news_pregen"),
+                    "total_active_30d": daily.get("total_active_30d", 0),
+                    "error_count": len(daily.get("errors") or []),
+                    "budget_evaluation": {
+                        "strategy": eval_res["strategy"],
+                        "decision": eval_res["decision"],
+                        "economy_mode": eval_res["economy_mode"],
+                        "reason": eval_res["reason"],
+                    },
+                    "llm_cost": cost_summary,
+                }
     elif task in ("pregenerate-analysis", "pregenerate-news"):
+        from backend.budget_manager import BudgetManager
         from .event_analysis import pregenerate_event_analyses
 
         with archive.storage.write_lock(
@@ -153,30 +239,58 @@ def run_job_task(
             wait_timeout_seconds=60.0,
         ):
             llm = llm_client or LLMSearchClient(cfg)
+            bm = BudgetManager(cfg, storage=archive.storage, archive=archive, llm_client=llm)
             feed, _ = archive.load_active_feed(include_embeddings=False)
             event_ids = [
                 str(ev.get("event_id") or "")
                 for ev in (feed.get("events") or [])
                 if ev.get("event_id")
             ]
-            pregen = pregenerate_event_analyses(
-                archive,
-                llm,
-                cfg,
-                event_ids,
-                section="all",
-                max_events=None,
-                max_workers=3,
-                budget_seconds=600.0,
-                rebuild_bundle=True,
-            )
-        result = {
-            "status": "ok",
-            "task": task,
-            "storage": storage_desc,
-            "news_pregen": pregen,
-            "analysis_pregen": pregen,
-        }
+            eval_res = bm.evaluate_scheduled_batch("pregenerate_analysis", {"pending_count": len(event_ids)})
+            if eval_res["decision"] == "skip":
+                skipped_entry = bm.record_skipped_batch(
+                    task_type="pregenerate_analysis",
+                    label=f"批量研判预生成（{len(event_ids)} 条）",
+                    evaluation=eval_res,
+                )
+                result = {
+                    "status": "skipped_over_budget",
+                    "task": task,
+                    "storage": storage_desc,
+                    "budget_evaluation": eval_res,
+                    "llm_cost": skipped_entry,
+                }
+            else:
+                with bm.track_task(
+                    task_type="pregenerate_analysis",
+                    label=f"批量研判预生成（{len(event_ids)} 条）",
+                    trigger_source="scheduled",
+                    estimate=eval_res["active_estimate"],
+                    soft_cap_eur=eval_res["effective_soft_cap_eur"],
+                    hard_cap_eur=eval_res["effective_hard_cap_eur"],
+                    initial_degraded_mode=bool(eval_res["economy_mode"]),
+                    budget_actions=list(eval_res["actions"]),
+                    persist_if_zero=True,
+                ) as cost_session:
+                    pregen = pregenerate_event_analyses(
+                        archive,
+                        llm,
+                        cfg,
+                        event_ids,
+                        section="all",
+                        max_events=None,
+                        max_workers=2,
+                        budget_seconds=600.0,
+                        rebuild_bundle=True,
+                    )
+                result = {
+                    "status": "ok",
+                    "task": task,
+                    "storage": storage_desc,
+                    "news_pregen": pregen,
+                    "analysis_pregen": pregen,
+                    "llm_cost": cost_session.summarize(include_calls=False),
+                }
     else:
         raise ValueError(f"Unsupported Cloud Run Job task: {task}")
 

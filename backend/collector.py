@@ -846,6 +846,7 @@ class IntelCollector:
                 response_schema=ExtractedEventSchema,
                 deep=False,
                 temperature=0.1,
+                purpose="article_extract",
             )
         except Exception as exc:
             err_s = str(exc)
@@ -1083,6 +1084,7 @@ class IntelCollector:
                         response_schema=LocalizedBatchSchema,
                         deep=False,
                         temperature=0.1,
+                        purpose="archive_localize",
                     )
                     by_id = {it["event_id"]: it for it in (res.get("items") or []) if it.get("event_id")}
                     for idx in batch_idxs:
@@ -1223,6 +1225,7 @@ class IntelCollector:
                             response_schema=StrategicEnrichBatchSchema,
                             deep=False,
                             temperature=0.2,
+                            purpose="archive_enrich",
                         )
                         by_id = {it["event_id"]: it for it in (res.get("items") or []) if it.get("event_id")}
                         for idx in batch_idxs:
@@ -1454,19 +1457,25 @@ class IntelCollector:
                 )
                 pending_tasks.append((ym, idx, ev, prompt))
 
+        from backend.budget_manager import bind_cost_session, get_active_cost_session
+
+        parent_cost_session = get_active_cost_session()
+
         def _call_syn(task: tuple[str, int, dict[str, Any], str]) -> tuple[str, int, dict[str, Any] | None]:
             ym_t, idx_t, ev_t, pr_t = task
-            try:
-                syn = self.llm.generate_json(
-                    pr_t,
-                    response_schema=MultiSourceSynthesisSchema,
-                    deep=True,
-                    temperature=0.2,
-                )
-                return ym_t, idx_t, syn
-            except Exception as exc:
-                logger.warning("Multi-source synthesis failed for %s: %s", ev_t["event_id"], exc)
-                return ym_t, idx_t, None
+            with bind_cost_session(parent_cost_session):
+                try:
+                    syn = self.llm.generate_json(
+                        pr_t,
+                        response_schema=MultiSourceSynthesisSchema,
+                        deep=True,
+                        temperature=0.2,
+                        purpose="multi_source_resynthesis",
+                    )
+                    return ym_t, idx_t, syn
+                except Exception as exc:
+                    logger.warning("Multi-source synthesis failed for %s: %s", ev_t["event_id"], exc)
+                    return ym_t, idx_t, None
 
         if pending_tasks:
             with ThreadPoolExecutor(max_workers=4) as pool:
@@ -1871,6 +1880,7 @@ class IntelCollector:
                 response_schema=FollowupQueriesSchema,
                 deep=False,
                 temperature=0.2,
+                purpose="followup_plan",
             )
             followup_queries = (plan.get("queries") or [])[:2]
         except Exception as exc:
@@ -1935,6 +1945,7 @@ class IntelCollector:
         skip_search: bool = False,
         reference_date: date | None = None,
         max_runtime_seconds: float | None = None,
+        economy_mode: bool = False,
     ) -> dict[str, Any]:
         """Execute full daily / incremental intelligence collection under single-thread + cross-client write lock."""
         with _COLLECTOR_LOCK:
@@ -1953,6 +1964,7 @@ class IntelCollector:
                     skip_search=skip_search,
                     reference_date=reference_date,
                     max_runtime_seconds=max_runtime_seconds,
+                    economy_mode=economy_mode,
                 )
 
     def _run_daily_locked(
@@ -1967,8 +1979,12 @@ class IntelCollector:
         skip_search: bool = False,
         reference_date: date | None = None,
         max_runtime_seconds: float | None = None,
+        economy_mode: bool = False,
     ) -> dict[str, Any]:
         with _COLLECTOR_LOCK:
+            from backend.budget_manager import get_active_cost_session
+
+            cost_session = get_active_cost_session()
             run_started_mono = time.monotonic()
             budget_sec = float(max_runtime_seconds) if (max_runtime_seconds is not None and max_runtime_seconds > 0) else None
             budget_exhausted = False
@@ -1977,6 +1993,16 @@ class IntelCollector:
                 if budget_sec is None:
                     return float("inf")
                 return budget_sec - (time.monotonic() - run_started_mono)
+
+            def _cost_degraded() -> bool:
+                return bool(economy_mode or (cost_session is not None and cost_session.should_downgrade_deep()))
+
+            def _cost_hard_capped() -> bool:
+                return bool(cost_session is not None and cost_session.is_hard_capped())
+
+            if economy_mode:
+                max_candidates_per_bu = min(max_candidates_per_bu, 6)
+                enable_followup = False
 
             candidate_reserve = min(45.0, budget_sec * 0.25) if budget_sec is not None else 0.0
             followup_reserve = min(75.0, budget_sec * 0.35) if budget_sec is not None else 0.0
@@ -2247,11 +2273,12 @@ class IntelCollector:
             # ---------------------------------------------------------------
             followup_hits = 0
             if enable_followup and not skip_search:
-                if _remaining_budget() <= followup_reserve:
+                if _remaining_budget() <= followup_reserve or _cost_degraded() or _cost_hard_capped():
                     budget_exhausted = True
                     logger.info(
-                        "Skipping Round-2 follow-up fan-out due to runtime budget guardrail (%.1fs remaining).",
+                        "Skipping Round-2 follow-up fan-out due to runtime/cost budget guardrail (%.1fs remaining, cost_degraded=%s).",
                         _remaining_budget(),
+                        _cost_degraded(),
                     )
                 else:
                     high_priority_seeds = sorted(
@@ -2274,22 +2301,23 @@ class IntelCollector:
             # ---------------------------------------------------------------
             # STEP 3: Batch Chinese localization + strategic enrichment + M:N multi-source synthesis
             # ---------------------------------------------------------------
-            if _remaining_budget() > tail_enrich_reserve:
+            if _remaining_budget() > tail_enrich_reserve and not _cost_hard_capped():
                 self.localize_archive_to_chinese(months=2, batch_size=8)
             else:
                 budget_exhausted = True
             if self.llm.has_gemini_key:
-                if _remaining_budget() > tail_enrich_reserve:
+                if _remaining_budget() > tail_enrich_reserve and not _cost_hard_capped():
                     self.audit_and_enrich_archive(months=2, batch_size=6)
                 else:
                     budget_exhausted = True
-                if _remaining_budget() > tail_enrich_reserve:
+                if _remaining_budget() > tail_enrich_reserve and not _cost_hard_capped():
                     self.cross_link_and_resynthesize(months=2)
                 else:
                     budget_exhausted = True
                     logger.info(
-                        "Skipping heavy tail resynthesis due to runtime budget guardrail (%.1fs remaining).",
+                        "Skipping heavy tail resynthesis due to runtime/cost budget guardrail (%.1fs remaining, cost_capped=%s).",
                         _remaining_budget(),
+                        _cost_hard_capped(),
                     )
             active_payload = self.archive.rebuild_active_feed(reference_date=ref_date)
 
@@ -2333,18 +2361,32 @@ class IntelCollector:
                 "bundle_ready_count": 0,
                 "elapsed_seconds": 0.0,
             }
-            all_active_ids = [
-                str(ev.get("event_id") or "")
-                for ev in (active_payload.get("events") or [])
-                if ev.get("event_id")
-            ]
-            pregen_targets = list(dict.fromkeys([*run_touched_ids, *daily_refreshed_ids, *all_active_ids]))
-            if pregen_targets and (_remaining_budget() > 15.0 or not getattr(self.llm, "has_gemini_key", False)):
+            active_events_list = list(active_payload.get("events") or [])
+            if _cost_degraded():
+                # In economy / soft-cap degraded mode, prioritize today's touched + high-importance (>=4) events
+                high_imp_ids = [
+                    str(ev.get("event_id") or "")
+                    for ev in active_events_list
+                    if ev.get("event_id") and int(ev.get("importance") or 0) >= 4
+                ]
+                pregen_targets = list(dict.fromkeys([*run_touched_ids, *daily_refreshed_ids, *high_imp_ids]))[:15]
+            else:
+                all_active_ids = [
+                    str(ev.get("event_id") or "")
+                    for ev in active_events_list
+                    if ev.get("event_id")
+                ]
+                pregen_targets = list(dict.fromkeys([*run_touched_ids, *daily_refreshed_ids, *all_active_ids]))
+            if (
+                pregen_targets
+                and not _cost_hard_capped()
+                and (_remaining_budget() > 15.0 or not getattr(self.llm, "has_gemini_key", False))
+            ):
                 try:
                     from .event_analysis import pregenerate_event_analyses
 
                     pregen_budget = (
-                        360.0
+                        420.0
                         if budget_sec is None
                         else min(180.0, max(15.0, _remaining_budget() - 10.0))
                     )
@@ -2355,7 +2397,7 @@ class IntelCollector:
                         pregen_targets,
                         section="all",
                         max_events=None,
-                        max_workers=3,
+                        max_workers=2,
                         budget_seconds=pregen_budget,
                         rebuild_bundle=True,
                     )
@@ -2364,6 +2406,8 @@ class IntelCollector:
                     errors.append(f"analysis_pregen:{exc}")
 
             elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
+            cost_capped_flag = _cost_hard_capped()
+            cost_degraded_flag = _cost_degraded()
             new_state = {
                 "last_run_at": now_iso,
                 "last_mode": "daily",
@@ -2390,7 +2434,9 @@ class IntelCollector:
                 "active_14d_count": active_payload["active_count"],
                 "cooling_30d_count": active_payload["cooling_count"],
                 "last_elapsed_seconds": elapsed_seconds,
-                "last_budget_exhausted": budget_exhausted,
+                "last_budget_exhausted": budget_exhausted or cost_capped_flag,
+                "last_budget_capped": cost_capped_flag,
+                "last_economy_mode": cost_degraded_flag,
                 "serpapi_usage": serpapi_usage,
                 "last_errors": errors[:20],
             }
@@ -2411,7 +2457,9 @@ class IntelCollector:
                 "analysis_pregen": analysis_pregen,
                 "total_active_30d": active_payload["total"],
                 "elapsed_seconds": elapsed_seconds,
-                "budget_exhausted": budget_exhausted,
+                "budget_exhausted": budget_exhausted or cost_capped_flag,
+                "budget_capped": cost_capped_flag,
+                "economy_mode": cost_degraded_flag,
                 "serpapi_usage": serpapi_usage,
                 "daily_content_date": daily_content_date,
                 "daily_refreshed_event_ids": daily_refreshed_ids[:50],
@@ -2469,6 +2517,7 @@ class IntelCollector:
                         'and include the exact target Orange entity name. Return JSON: {"queries": [{"q": "...", "lang": "en"}]}'
                     ),
                     temperature=0.1,
+                    purpose="focus_expand",
                 )
                 for item in (raw.get("queries") or [])[:2]:
                     q_txt = re.sub(r"\s+", " ", str(item.get("q") or "").strip())
@@ -3530,7 +3579,7 @@ class IntelCollector:
                         scoped_touched_ids,
                         section="all",
                         max_events=len(scoped_touched_ids),
-                        max_workers=3,
+                        max_workers=2,
                         budget_seconds=scoped_budget,
                         rebuild_bundle=True,
                     )

@@ -34,7 +34,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -223,8 +223,41 @@ class DetailOnlyLLMOutput(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+_SNAPSHOT_META_PREFIXES = (
+    "# ",
+    "- **Source**:",
+    "- **URL**:",
+    "- **Source URL**:",
+    "- **Source Name**:",
+    "- **Published At**:",
+    "- **Captured At**:",
+    "- **Fetched At**:",
+    "- **Title**:",
+    "- **Content Type**:",
+)
+
+_NAV_BOILERPLATE_RE = re.compile(
+    r"^(?:\[[^\]]{1,80}\]\(/[^)]*\)|All our sites|Our international presence|Our innovation approach|"
+    r"Our governance|On the planet|On society|On our ecosystems|Orange Foundation|Orange Share|"
+    r"Investors|Shareholders|Cookie|Accept all|Privacy policy|Terms of use|Skip to content|"
+    r"ORA\s+\d+[.,]\d+\s*€)",
+    re.IGNORECASE,
+)
+
+
+def _is_predominantly_chinese(text: str) -> bool:
+    """Return True when text contains meaningful Chinese prose (avoids mixing raw English/French into Chinese bullets)."""
+    if not text:
+        return False
+    cjk_count = len(re.findall(r"[\u4e00-\u9fff]", text))
+    if cjk_count >= 8:
+        return True
+    non_ws = len(re.sub(r"\s+", "", text))
+    return non_ws > 0 and (cjk_count / non_ws) >= 0.25
+
+
 def _strip_snapshot_boilerplate(raw_text: str) -> str:
-    """Remove snapshot metadata header lines and return clean article body text."""
+    """Remove snapshot metadata headers, webpage nav chrome, and return clean article body text."""
     if not raw_text:
         return ""
     text = raw_text.replace("\r\n", "\n").strip()
@@ -238,21 +271,32 @@ def _strip_snapshot_boilerplate(raw_text: str) -> str:
     skip_header = True
     for ln in lines:
         s = ln.strip()
+        if not s:
+            if not skip_header and body_lines and body_lines[-1] != "":
+                body_lines.append("")
+            continue
         if skip_header:
-            if not s:
-                continue
-            if (
-                s.startswith("# ")
-                or s.startswith("- **Source URL**")
-                or s.startswith("- **Source Name**")
-                or s.startswith("- **Published At**")
-                or s.startswith("- **Captured At**")
-                or s.startswith("- **Title**")
-                or s == "---"
-            ):
+            if s == "---" or any(s.startswith(pfx) for pfx in _SNAPSHOT_META_PREFIXES):
                 continue
             skip_header = False
-        body_lines.append(ln)
+
+        # Drop leftover metadata lines or obvious website header/footer navigation chrome
+        if s == "---" or any(s.startswith(pfx) for pfx in _SNAPSHOT_META_PREFIXES):
+            continue
+        if _NAV_BOILERPLATE_RE.search(s):
+            continue
+        # Drop lines dominated by relative navigation links like "[About us](/en/about-us)"
+        rel_links = re.findall(r"\[[^\]]+\]\(/[^)]*\)", s)
+        if rel_links and (len(rel_links) >= 2 or len("".join(rel_links)) >= len(s) * 0.45):
+            continue
+        # Clean remaining inline Markdown links/images and heading markers
+        cleaned_ln = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", ln)
+        cleaned_ln = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned_ln)
+        cleaned_ln = re.sub(r"^\s*#{1,6}\s+", "", cleaned_ln)
+        cleaned_ln = re.sub(r"\*\*", "", cleaned_ln).strip()
+        if cleaned_ln:
+            body_lines.append(cleaned_ln)
+
     return "\n".join(body_lines).strip()
 
 
@@ -566,25 +610,32 @@ def _build_heuristic_news(
     raw_points = [str(p).strip() for p in (event.get("summary_points") or []) if str(p).strip()]
     summary = str(event.get("summary") or "").strip()
 
-    if summary:
+    joined_points = "；".join(raw_points)
+    if summary and summary != joined_points:
         lead_summary = summary
         bullet_candidates = list(raw_points)
     elif raw_points:
-        lead_summary = raw_points[0]
-        bullet_candidates = list(raw_points[1:] or raw_points)
+        first_clean = re.sub(r"^[^：:，,。]{2,10}[：:]\s*", "", raw_points[0]).strip()
+        lead_summary = first_clean or raw_points[0]
+        bullet_candidates = list(raw_points)
     else:
         lead_summary = str(event.get("title") or "")
         bullet_candidates = []
+
+    has_zh_points = any(_is_predominantly_chinese(p) for p in raw_points)
 
     if source_docs:
         seen = {c.strip() for c in bullet_candidates}
         existing_tokens = _substantive_tokens(" ".join([lead_summary, *bullet_candidates]))
         if lead_summary:
             seen.add(lead_summary.strip())
-        # Naturally expand bullets from primary snapshot sentences when they bring new facts
+        # Expand bullets from primary snapshot sentences ONLY when language matches:
+        # never mix raw English/French webpage sentences into Chinese summary bullets.
         for sent in _split_sentences(source_docs[0].get("analysis_text") or "")[:14]:
             s_clean = sent.strip()
             if not s_clean or s_clean in seen:
+                continue
+            if has_zh_points and not _is_predominantly_chinese(s_clean):
                 continue
             s_toks = _substantive_tokens(s_clean)
             if not s_toks:
@@ -813,6 +864,7 @@ def _build_llm_news(
         response_schema=NewsOnlyLLMOutput,
         deep=False,
         temperature=0.2,
+        purpose="analysis_news",
     )
     if not isinstance(parsed, dict):
         return None
@@ -917,6 +969,7 @@ def _build_llm_detail(
         response_schema=DetailOnlyLLMOutput,
         deep=False,
         temperature=0.2,
+        purpose="analysis_detail",
     )
     if not isinstance(parsed, dict):
         return None
@@ -1224,9 +1277,22 @@ def _make_bundle_item(
     }
 
 
+def _is_analysis_cache_acceptable(analysis: dict[str, Any], *, require_llm: bool) -> bool:
+    """When an LLM key is configured, reject degraded heuristic fallback caches so they auto-heal."""
+    if not isinstance(analysis, dict):
+        return False
+    if bool(analysis.get("degraded_fallback")):
+        return False
+    if require_llm and analysis.get("analysis_mode") != "llm":
+        return False
+    return True
+
+
 def _extract_cached_payload(
     raw_record: dict[str, Any] | None,
     fingerprint: str,
+    *,
+    require_llm: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]] | None] | None:
     if not isinstance(raw_record, dict):
         return None
@@ -1234,6 +1300,8 @@ def _extract_cached_payload(
         return None
     analysis = raw_record.get("analysis")
     if not isinstance(analysis, dict):
+        return None
+    if not _is_analysis_cache_acceptable(analysis, require_llm=require_llm):
         return None
     sources = raw_record.get("sources")
     return dict(analysis), (list(sources) if isinstance(sources, list) and sources else None)
@@ -1252,6 +1320,7 @@ def build_event_analysis(
     preloaded_dimensions: list[dict[str, Any]] | None = None,
     preloaded_cache: dict[str, Any] | None = None,
     mark_pregenerated: bool = False,
+    parallel_sections: bool = True,
 ) -> dict[str, Any] | None:
     """Build or load cached adaptive reading analysis with zero-snapshot-I/O cache fast-path.
 
@@ -1281,13 +1350,19 @@ def build_event_analysis(
         fp_pre = _compute_fingerprint(event, has_llm=has_llm, graph_min_sources=gmin)
         mem_key_pre = f"{archive.settings.base_dir}:{event_id}:{fp_pre}"
         quick_hit = _mem_cache_get(mem_key_pre) if should_read_cache else None
+        if quick_hit is not None and not _is_analysis_cache_acceptable(
+            quick_hit.get("analysis") if isinstance(quick_hit, dict) else {},
+            require_llm=has_llm,
+        ):
+            quick_hit = None
         if quick_hit is None and should_read_cache and preloaded_cache is not None:
-            parsed_pre = _extract_cached_payload(preloaded_cache, fp_pre)
+            parsed_pre = _extract_cached_payload(preloaded_cache, fp_pre, require_llm=has_llm)
             if parsed_pre is not None:
                 quick_hit = {"analysis": parsed_pre[0], "sources": parsed_pre[1]}
         quick_an = (quick_hit or {}).get("analysis") if isinstance(quick_hit, dict) else None
         quick_complete = bool(
             isinstance(quick_an, dict)
+            and _is_analysis_cache_acceptable(quick_an, require_llm=has_llm)
             and ((not want_news_pre) or (quick_an.get("news_ready") and quick_an.get("news")))
             and ((not want_detail_pre) or (quick_an.get("detail_ready") and quick_an.get("detail")))
         )
@@ -1337,13 +1412,17 @@ def build_event_analysis(
     cached_sources: list[dict[str, Any]] | None = None
     if should_read_cache:
         mem_hit = _mem_cache_get(mem_key)
-        if mem_hit is not None and isinstance(mem_hit.get("analysis"), dict):
+        if (
+            mem_hit is not None
+            and isinstance(mem_hit.get("analysis"), dict)
+            and _is_analysis_cache_acceptable(mem_hit["analysis"], require_llm=has_llm)
+        ):
             cached_entry = dict(mem_hit["analysis"])
             if isinstance(mem_hit.get("sources"), list) and mem_hit["sources"]:
                 cached_sources = list(mem_hit["sources"])
 
         if cached_entry is None and preloaded_cache is not None:
-            parsed = _extract_cached_payload(preloaded_cache, fingerprint)
+            parsed = _extract_cached_payload(preloaded_cache, fingerprint, require_llm=has_llm)
             if parsed is not None:
                 cached_entry, cached_sources = parsed
                 _mem_cache_put(mem_key, {"analysis": cached_entry, "sources": cached_sources})
@@ -1352,13 +1431,13 @@ def build_event_analysis(
             mem_bundle = _bundle_mem_get(archive)
             if isinstance(mem_bundle, dict) and mem_bundle.get("graph_min_sources") == gmin:
                 b_item = (mem_bundle.get("items") or {}).get(event_id)
-                parsed = _extract_cached_payload(b_item, fingerprint)
+                parsed = _extract_cached_payload(b_item, fingerprint, require_llm=has_llm)
                 if parsed is not None:
                     cached_entry, cached_sources = parsed
                     _mem_cache_put(mem_key, {"analysis": cached_entry, "sources": cached_sources})
 
         if cached_entry is None and disk_cache is not None:
-            parsed = _extract_cached_payload(disk_cache, fingerprint)
+            parsed = _extract_cached_payload(disk_cache, fingerprint, require_llm=has_llm)
             if parsed is not None:
                 cached_entry, cached_sources = parsed
                 _mem_cache_put(mem_key, {"analysis": cached_entry, "sources": cached_sources})
@@ -1373,7 +1452,7 @@ def build_event_analysis(
     need_gen_detail = want_detail and (force_refresh or not detail_ready)
 
     analysis_data: dict[str, Any] = dict(cached_entry) if cached_entry else {}
-    used_llm = analysis_data.get("analysis_mode") == "llm"
+    cached_was_llm = bool(cached_entry and cached_entry.get("analysis_mode") == "llm")
 
     if not need_gen_news and not need_gen_detail:
         # Zero-snapshot-I/O fast-path cache hit
@@ -1386,25 +1465,37 @@ def build_event_analysis(
 
         news_res: tuple[dict[str, Any], dict[str, Any]] | None = None
         detail_res: dict[str, Any] | None = None
+        news_llm_ok = bool(news_ready and cached_was_llm)
+        detail_llm_ok = bool(detail_ready and cached_was_llm)
 
-        if has_llm and need_gen_news and need_gen_detail:
-            # Generate News and Detail LLM views concurrently to halve latency
+        if has_llm and need_gen_news and need_gen_detail and parallel_sections:
+            # Interactive single-event load: generate News and Detail concurrently to halve latency
+            from backend.budget_manager import bind_cost_session, get_active_cost_session
+
+            parent_cost_session = get_active_cost_session()
+
+            def _run_news_bound() -> tuple[dict[str, Any], dict[str, Any]] | None:
+                with bind_cost_session(parent_cost_session):
+                    return _build_llm_news(llm, event, source_docs)
+
+            def _run_detail_bound() -> dict[str, Any] | None:
+                with bind_cost_session(parent_cost_session):
+                    return _build_llm_detail(llm, event, source_docs, graph_min_sources=gmin)
+
             with ThreadPoolExecutor(max_workers=2) as gen_pool:
-                fut_news = gen_pool.submit(_build_llm_news, llm, event, source_docs)
-                fut_detail = gen_pool.submit(
-                    _build_llm_detail, llm, event, source_docs, graph_min_sources=gmin
-                )
+                fut_news = gen_pool.submit(_run_news_bound)
+                fut_detail = gen_pool.submit(_run_detail_bound)
                 try:
                     news_res = fut_news.result()
                     if news_res is not None:
-                        used_llm = True
+                        news_llm_ok = True
                 except Exception as exc:
                     logger.warning("LLM news analysis failed for %s: %s", event_id, exc)
                     news_res = None
                 try:
                     detail_res = fut_detail.result()
                     if detail_res is not None:
-                        used_llm = True
+                        detail_llm_ok = True
                 except Exception as exc:
                     logger.warning("LLM detail analysis failed for %s: %s", event_id, exc)
                     detail_res = None
@@ -1413,7 +1504,7 @@ def build_event_analysis(
                 try:
                     news_res = _build_llm_news(llm, event, source_docs)
                     if news_res is not None:
-                        used_llm = True
+                        news_llm_ok = True
                 except Exception as exc:
                     logger.warning("LLM news analysis failed for %s: %s", event_id, exc)
                     news_res = None
@@ -1421,7 +1512,7 @@ def build_event_analysis(
                 try:
                     detail_res = _build_llm_detail(llm, event, source_docs, graph_min_sources=gmin)
                     if detail_res is not None:
-                        used_llm = True
+                        detail_llm_ok = True
                 except Exception as exc:
                     logger.warning("LLM detail analysis failed for %s: %s", event_id, exc)
                     detail_res = None
@@ -1446,31 +1537,47 @@ def build_event_analysis(
             analysis_data["detail"] = detail_res
             analysis_data["detail_ready"] = True
 
-        analysis_data["analysis_mode"] = "llm" if used_llm else "heuristic"
+        is_degraded_fallback = has_llm and (
+            (want_news and not news_llm_ok) or (want_detail and not detail_llm_ok)
+        )
+        all_requested_llm = has_llm and (not is_degraded_fallback)
+
+        analysis_data["analysis_mode"] = "llm" if all_requested_llm else "heuristic"
+        analysis_data["degraded_fallback"] = bool(is_degraded_fallback)
         analysis_data["from_cache"] = False
-        analysis_data["pregenerated"] = bool(mark_pregenerated)
+        analysis_data["pregenerated"] = bool(mark_pregenerated and not is_degraded_fallback)
         analysis_data["generated_at"] = utc_now_iso()
 
-        _mem_cache_put(mem_key, {"analysis": analysis_data, "sources": sources_meta})
-        persisted_doc = {
-            "event_id": event_id,
-            "fingerprint": fingerprint,
-            "last_updated_at": str(event.get("last_updated_at") or ""),
-            "schema_version": ANALYSIS_SCHEMA_VERSION,
-            "sources": sources_meta,
-            "analysis": analysis_data,
-        }
-        try:
-            archive.storage.write_json(cache_rel, persisted_doc, indent=2)
-        except Exception as exc:
-            logger.debug("Skipping analysis cache write for %s: %s", event_id, exc)
-
-        if analysis_data.get("news_ready") and analysis_data.get("detail_ready"):
-            _bundle_mem_patch_item(
-                archive,
+        if is_degraded_fallback:
+            # Never poison persistent Drive cache or 30d bundle with a transient LLM failure fallback
+            logger.warning(
+                "Skipping persistent cache write for degraded heuristic fallback on %s "
+                "(news_llm_ok=%s, detail_llm_ok=%s)",
                 event_id,
-                _make_bundle_item(event, fingerprint, analysis_data, sources_meta),
+                news_llm_ok,
+                detail_llm_ok,
             )
+        else:
+            _mem_cache_put(mem_key, {"analysis": analysis_data, "sources": sources_meta})
+            persisted_doc = {
+                "event_id": event_id,
+                "fingerprint": fingerprint,
+                "last_updated_at": str(event.get("last_updated_at") or ""),
+                "schema_version": ANALYSIS_SCHEMA_VERSION,
+                "sources": sources_meta,
+                "analysis": analysis_data,
+            }
+            try:
+                archive.storage.write_json(cache_rel, persisted_doc, indent=2)
+            except Exception as exc:
+                logger.debug("Skipping analysis cache write for %s: %s", event_id, exc)
+
+            if analysis_data.get("news_ready") and analysis_data.get("detail_ready"):
+                _bundle_mem_patch_item(
+                    archive,
+                    event_id,
+                    _make_bundle_item(event, fingerprint, analysis_data, sources_meta),
+                )
 
     return {
         "event_id": event_id,
@@ -1523,7 +1630,7 @@ def rebuild_analysis_bundle_30d(
         fp = _compute_fingerprint(ev, has_llm=has_llm, graph_min_sources=gmin)
 
         cand = fresh_items.get(eid) or existing_items.get(eid)
-        parsed = _extract_cached_payload(cand, fp)
+        parsed = _extract_cached_payload(cand, fp, require_llm=has_llm)
         if parsed is not None:
             an, srcs = parsed
             if an.get("news_ready") and an.get("detail_ready"):
@@ -1531,7 +1638,11 @@ def rebuild_analysis_bundle_30d(
                 continue
 
         mem_hit = _mem_cache_get(f"{archive.settings.base_dir}:{eid}:{fp}")
-        if mem_hit is not None and isinstance(mem_hit.get("analysis"), dict):
+        if (
+            mem_hit is not None
+            and isinstance(mem_hit.get("analysis"), dict)
+            and _is_analysis_cache_acceptable(mem_hit["analysis"], require_llm=has_llm)
+        ):
             an = mem_hit["analysis"]
             if an.get("news_ready") and an.get("detail_ready"):
                 srcs = mem_hit.get("sources") or _extract_sources_meta_light(ev)
@@ -1548,7 +1659,7 @@ def rebuild_analysis_bundle_30d(
                 raw = archive.storage.read_json(f"{ANALYSIS_CACHE_DIR_REL}/{eid_val}.json")
             except Exception:
                 return eid_val, None
-            parsed_d = _extract_cached_payload(raw, fp_val)
+            parsed_d = _extract_cached_payload(raw, fp_val, require_llm=has_llm)
             if parsed_d is None:
                 return eid_val, None
             an_d, srcs_d = parsed_d
@@ -1618,8 +1729,18 @@ def load_analysis_bundle_30d(
         and bool(raw.get("has_llm", False)) == has_llm
         and isinstance(raw.get("items"), dict)
     ):
-        _bundle_mem_put(archive, raw)
-        return raw
+        clean_items = {
+            eid: item
+            for eid, item in raw["items"].items()
+            if isinstance(item, dict)
+            and _is_analysis_cache_acceptable(
+                item.get("analysis") if isinstance(item.get("analysis"), dict) else {},
+                require_llm=has_llm,
+            )
+        }
+        cleaned = {**raw, "items": clean_items, "ready_count": len(clean_items)}
+        _bundle_mem_put(archive, cleaned)
+        return cleaned
 
     empty_bundle = {
         "schema_version": ANALYSIS_SCHEMA_VERSION,
@@ -1642,19 +1763,20 @@ def pregenerate_event_analyses(
     *,
     section: str = "all",
     max_events: int | None = None,
-    max_workers: int = 3,
+    max_workers: int = 2,
     budget_seconds: float = 360.0,
     rebuild_bundle: bool = True,
 ) -> dict[str, Any]:
     """Pre-generate BOTH News (新闻) and Detail (对照) analyses during daily batch / scoped jobs.
 
-    Idempotent & fast:
+    Idempotent, rate-limit friendly & strictly budget-bounded:
     - Loads ``active_30d.json``, ``dimensions.json``, and existing ``analytics/analysis_bundle_30d.json``
       ONCE up front.
-    - Events already matching the current v5 metadata fingerprint with required tabs ready are
-      counted as cache hits in <1ms without touching Drive or invoking the LLM.
-    - Rebuilds ``analytics/analysis_bundle_30d.json`` at the end so the frontend dashboard can
-      hydrate all active events in a single lightweight fetch with 0ms tab switching.
+    - Uses ``max_workers=2`` with ``parallel_sections=False`` so at most 2 LLM requests run concurrently
+      (avoiding 6-way Gemini RPM spikes and 429 fallbacks).
+    - Uses a bounded sliding window (``FIRST_COMPLETED``) so ``budget_seconds`` is strictly respected
+      before submitting new tasks and ``analytics/analysis_bundle_30d.json`` is always written cleanly.
+    - Auto-heals any prior degraded ``heuristic`` cache files when ``has_llm=True``.
     """
     started = time.monotonic()
     req_section = str(section or "all").strip().lower()
@@ -1727,7 +1849,7 @@ def pregenerate_event_analyses(
         ev_obj = active_by_id.get(eid)
         if ev_obj is not None and eid in bundle_items:
             fp = _compute_fingerprint(ev_obj, has_llm=has_llm, graph_min_sources=gmin)
-            parsed = _extract_cached_payload(bundle_items[eid], fp)
+            parsed = _extract_cached_payload(bundle_items[eid], fp, require_llm=has_llm)
             if parsed is not None:
                 an_cached, _ = parsed
                 n_ok = (not want_news) or bool(an_cached.get("news_ready") and an_cached.get("news"))
@@ -1737,72 +1859,98 @@ def pregenerate_event_analyses(
                     continue
         pending_targets.append(eid)
 
+    from backend.budget_manager import bind_cost_session, get_active_cost_session
+
+    parent_cost_session = get_active_cost_session()
+
+    def _cost_capped() -> bool:
+        return bool(parent_cost_session is not None and parent_cost_session.is_hard_capped())
+
     def _run_one(eid: str) -> str:
-        ev_obj = active_by_id.get(eid)
-        res = build_event_analysis(
-            archive,
-            llm,
-            cfg,
-            eid,
-            section=req_section,
-            force_refresh=False,
-            graph_min_sources=gmin,
-            preloaded_event=ev_obj,
-            preloaded_dimensions=dimensions,
-            preloaded_cache=bundle_items.get(eid),
-            mark_pregenerated=True,
-        )
-        if not res:
-            return "failed"
-        an_res = res.get("analysis") or {}
-        ev_res = res.get("event") or ev_obj
-        if ev_res and an_res.get("news_ready") and an_res.get("detail_ready"):
-            fp_res = _compute_fingerprint(ev_res, has_llm=has_llm, graph_min_sources=gmin)
-            with items_lock:
-                generated_items[eid] = _make_bundle_item(
-                    ev_res, fp_res, an_res, res.get("sources") or _extract_sources_meta_light(ev_res)
-                )
-        return "cache_hit" if an_res.get("from_cache") else "generated"
+        with bind_cost_session(parent_cost_session):
+            ev_obj = active_by_id.get(eid)
+            res = build_event_analysis(
+                archive,
+                llm,
+                cfg,
+                eid,
+                section=req_section,
+                force_refresh=False,
+                graph_min_sources=gmin,
+                preloaded_event=ev_obj,
+                preloaded_dimensions=dimensions,
+                preloaded_cache=bundle_items.get(eid),
+                mark_pregenerated=True,
+                parallel_sections=False,
+            )
+            if not res:
+                return "failed"
+            an_res = res.get("analysis") or {}
+            if an_res.get("degraded_fallback"):
+                return "failed"
+            ev_res = res.get("event") or ev_obj
+            if (
+                ev_res
+                and an_res.get("news_ready")
+                and an_res.get("detail_ready")
+                and _is_analysis_cache_acceptable(an_res, require_llm=has_llm)
+            ):
+                fp_res = _compute_fingerprint(ev_res, has_llm=has_llm, graph_min_sources=gmin)
+                with items_lock:
+                    generated_items[eid] = _make_bundle_item(
+                        ev_res, fp_res, an_res, res.get("sources") or _extract_sources_meta_light(ev_res)
+                    )
+            return "cache_hit" if an_res.get("from_cache") else "generated"
+
+    def _record_status(status: str) -> None:
+        nonlocal generated, cache_hits, failed
+        if status == "generated":
+            generated += 1
+        elif status == "cache_hit":
+            cache_hits += 1
+        else:
+            failed += 1
 
     workers = max(1, min(int(max_workers), len(pending_targets) or 1))
     if pending_targets:
         if workers == 1 or not has_llm:
             for idx, eid in enumerate(pending_targets):
-                if budget_seconds > 0 and (time.monotonic() - started) >= budget_seconds:
+                if (budget_seconds > 0 and (time.monotonic() - started) >= budget_seconds) or _cost_capped():
                     skipped_budget = len(pending_targets) - idx
                     break
                 try:
-                    status = _run_one(eid)
-                    if status == "generated":
-                        generated += 1
-                    elif status == "cache_hit":
-                        cache_hits += 1
-                    else:
-                        failed += 1
+                    _record_status(_run_one(eid))
                 except Exception as exc:
                     logger.warning("Pre-generating analysis failed for %s: %s", eid, exc)
                     failed += 1
         else:
+            # Bounded sliding-window pool: strictly enforces budget_seconds & cost hard cap
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                submitted = []
-                for idx, eid in enumerate(pending_targets):
-                    if budget_seconds > 0 and (time.monotonic() - started) >= budget_seconds:
-                        skipped_budget = len(pending_targets) - idx
-                        break
-                    submitted.append((eid, pool.submit(_run_one, eid)))
+                in_flight: dict[Any, str] = {}
+                next_idx = 0
+                total_pending = len(pending_targets)
 
-                for eid, fut in submitted:
-                    try:
-                        status = fut.result()
-                        if status == "generated":
-                            generated += 1
-                        elif status == "cache_hit":
-                            cache_hits += 1
-                        else:
+                while next_idx < total_pending or in_flight:
+                    while next_idx < total_pending and len(in_flight) < workers:
+                        if (budget_seconds > 0 and (time.monotonic() - started) >= budget_seconds) or _cost_capped():
+                            skipped_budget = total_pending - next_idx
+                            next_idx = total_pending
+                            break
+                        eid = pending_targets[next_idx]
+                        next_idx += 1
+                        in_flight[pool.submit(_run_one, eid)] = eid
+
+                    if not in_flight:
+                        break
+
+                    done, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        eid = in_flight.pop(fut)
+                        try:
+                            _record_status(fut.result())
+                        except Exception as exc:
+                            logger.warning("Pre-generating analysis failed for %s: %s", eid, exc)
                             failed += 1
-                    except Exception as exc:
-                        logger.warning("Pre-generating analysis failed for %s: %s", eid, exc)
-                        failed += 1
 
     bundle_ready_count = len(bundle_items)
     if rebuild_bundle and active_events:
@@ -1848,7 +1996,7 @@ def pregenerate_news_analyses(
     *,
     section: str = "all",
     max_events: int | None = None,
-    max_workers: int = 3,
+    max_workers: int = 2,
     budget_seconds: float = 360.0,
     rebuild_bundle: bool = True,
 ) -> dict[str, Any]:
