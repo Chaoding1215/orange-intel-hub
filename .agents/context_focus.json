@@ -1,14 +1,14 @@
 {
-  "active_milestone": "里程碑 v4（PR #31，含 PR #29 + PR #30）已合入 main 并打 Tag v4（3529f59），触发生产 Cloud Build 发布：定时刷新按日置顶、5 大核心功能独立页面解耦与同 Tab 秒回看板、展开研判 v4（内容自适应篇幅 / 官方原语种观点引句 / 关键词战略研判 / 阈值图谱对照 / 每日定时预生成 / 纯净版卡片弹窗与原生 2× Canvas 一键高清内存截图分享）均已对齐生产",
+  "active_milestone": "PR #33（含 staging PR #32）已合入 main（1336103），触发生产 Cloud Build 发布：每日批处理全量预生成「新闻 + 对照」双 Tab 与 30 天单文件汇总包（analytics/analysis_bundle_30d.json + GET /api/analysis/bundle）、缓存命中零快照 I/O、前端后台静默预取实现展开研判双 Tab 0ms 直出、主看板卡片紧凑化（移除卡片内战略意义/未来影响与观点引句框）",
   "staging_ahead_of_main_summary": [],
   "pending_next_steps": [
-    "确认生产 Cloud Run v4 最新 Revision 构建部署完成并运行正常",
+    "确认生产 Cloud Run 最新 Revision 构建部署完成，并按需执行一次生产 pregenerate-analysis Job 为存量活跃卡片生成双 Tab 汇总包",
     "后续独立规划并实现全站样式与配色主题功能模块"
   ],
   "production_state": {
-    "cloud_run_revision": "Milestone v4 / PR #31 merged to main (3529f59, 2026-12-11; includes PR #26–#30)",
+    "cloud_run_revision": "PR #33 merged to main (1336103, 2026-12-16; includes PR #32 dual-tab pregen bundle & compact dashboard cards)",
     "models": "fast=gemini-4-hydrogen / deep=gemini-4-neon",
     "search_provider": "tavily+brave+serpapi (serpapi_enabled=true, monthly_budget=240)",
-    "drive_state": "50 active cards, 102 unique active URLs, (50, 3072) aligned embeddings, 0 lingering locks (last synced 2026-12-08)"
+    "drive_state": "52 active cards (48 active_14d + 4 cooling_30d), 0 errors, last daily run 2026-12-16T07:47:19Z"
   }
 }
