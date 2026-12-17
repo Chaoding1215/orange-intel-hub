@@ -166,7 +166,7 @@ def run_job_task(
                 event_ids,
                 section="all",
                 max_events=None,
-                max_workers=3,
+                max_workers=2,
                 budget_seconds=600.0,
                 rebuild_bundle=True,
             )

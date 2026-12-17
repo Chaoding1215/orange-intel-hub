@@ -4009,16 +4009,19 @@ def test_event_adaptive_analysis_news_and_detail_modes(
         _unit_vec(7),
     )["event_id"]
 
-    # Event 3: Rich single-source security report with multi-paragraph snapshot -> expands naturally beyond 5 bullets + official quote
+    # Event 3: Rich single-source security report -> expands naturally beyond 5 bullets + official quote, zero English/nav leakage
     snap_single = "snapshots/2026-12/src_single.md"
     archive.storage.write_text(
         snap_single,
-        "# Orange Cyberdefense 2027 Security Navigator\n\n"
-        "Orange Cyberdefense published its 2027 Security Navigator showing AI accelerates attack speed while cybersecurity fundamentals remain decisive.\n\n"
-        "Revenue for the first nine months rose 12.2% year-on-year to EUR 1 billion across European enterprise clients.\n\n"
+        "# Orange Cyberdefense 2027 Security Navigator\n"
+        "- **Source**: newsroom.orange.com\n"
+        "- **URL**: https://newsroom.orange.com/cyberdefense-2027-security-report\n\n"
+        "[About us](/en/about-us) [Our impact](/en/our-impact)\n"
+        "ORA 16,58€ +0,91%\n\n"
         "Ransomware extortion incidents targeting mid-sized industrial manufacturers increased by 34% across Germany, Belgium, and Nordic corridors.\n\n"
-        "Managed Detection and Response (MDR) telemetry processed 142 billion daily security signals across 18 global SOC hubs.\n\n"
-        "Post-quantum cryptography readiness audits doubled among banking and defense agencies preparing for NIS2 compliance deadlines.",
+        "托管检测与响应（MDR）遥测平台覆盖全球 18 个安全运营中心，日均处理 1420 亿条企业网络威胁遥测信号。\n\n"
+        "面向欧洲银行与国防机构的后量子密码合规审计订单翻倍，重点支撑欧盟 NIS2 指令落地窗口期。\n\n"
+        "面向中大型制造企业的勒索软件敲诈事件同比激增 34%，德国、比利时与北欧工业走廊受冲击最为显著。",
     )
     rich_points = [
         f"核心指标{i}：Orange Cyberdefense 在 2027 安全报告中披露第 {i} 项深度安全与营收指标，包含欧洲政企客户防护响应时长、自动化检测比例及前9个月营收增长12.2%至10亿欧元等完整细节。"
@@ -4098,13 +4101,15 @@ def test_event_adaptive_analysis_news_and_detail_modes(
     assert len(sig_phrases) >= 1 and len(imp_phrases) >= 1
     assert all(len(p["keyword"]) <= 8 and len(p["note"]) <= 26 for p in sig_phrases + imp_phrases)
 
-    # Rich report naturally expands beyond 5 bullets without one-screen truncation + formatted official quote attribution
+    # Rich report naturally expands beyond 5 bullets without one-screen truncation + zero English/nav leakage
     r_rich_news = client.get(f"/api/events/{e_single}/analysis?section=news")
     assert r_rich_news.status_code == 200
     assert load_doc_calls == []
     rich_news = r_rich_news.json()["analysis"]["news"]
     assert len(rich_news["bullets"]) >= 7
     assert rich_news["char_count"] > 560
+    assert all("Ransomware extortion" not in b["detail"] for b in rich_news["bullets"])
+    assert all("/en/about-us" not in b["detail"] and "Source**:" not in b["detail"] for b in rich_news["bullets"])
     assert rich_news["source_quote"] == "AI speeds up attacks but doesn't change cybersecurity basics – Orange"
 
     # 2. Detail mode for 2-source event (< 4 threshold) -> MULTI_SOURCE_LIST (no superset translation)
@@ -4227,6 +4232,207 @@ def test_same_tab_navigation_and_instant_return_wiring() -> None:
     assert "ClipboardItem" in analysis_html
     assert "resolveHeadlineQuote" in analysis_html
     assert "主源链接" in analysis_html
+
+
+def test_degraded_heuristic_never_persisted_and_auto_heals_with_llm(
+    isolated_settings: Settings,
+) -> None:
+    """Verify: (1) boilerplate/nav & English snapshot lines never leak into Chinese heuristic news;
+    (2) transient LLM failures never persist degraded heuristic caches or pollute the 30d bundle;
+    (3) pre-existing degraded heuristic cache files auto-heal via LLM;
+    (4) bounded sliding-window pregen enforces budget_seconds and still writes the bundle."""
+    import time as _time
+    from backend.config_utils import today_utc
+    from backend.event_analysis import (
+        ANALYSIS_BUNDLE_REL,
+        ANALYSIS_CACHE_DIR_REL,
+        ANALYSIS_SCHEMA_VERSION,
+        _compute_fingerprint,
+        _strip_snapshot_boilerplate,
+        build_event_analysis,
+        clear_analysis_mem_cache,
+        pregenerate_event_analyses,
+    )
+
+    clear_analysis_mem_cache()
+    today_iso = today_utc().isoformat()
+    archive = ArchiveEngine(isolated_settings)
+
+    # 1. Verify _strip_snapshot_boilerplate strips archive_engine headers & Orange website nav chrome
+    raw_snap = (
+        "# Orange increases Djoliba capacity\n"
+        "- **Source**: orange.com\n"
+        "- **URL**: https://www.orange.com/en/press-release/djoliba\n"
+        "---\n\n"
+        "[About us](/en/about-us) [Our impact](/en/our-impact)\n"
+        "ORA 16,58€ +0,91%\n\n"
+        "From December 2026, Djoliba capacity increases sixfold from 400 Gbit/s to 2.4 Tbit/s across eight West African countries."
+    )
+    cleaned = _strip_snapshot_boilerplate(raw_snap)
+    assert "Source**:" not in cleaned
+    assert "URL**:" not in cleaned
+    assert "/en/about-us" not in cleaned
+    assert "ORA 16,58€" not in cleaned
+    assert "Djoliba capacity increases sixfold" in cleaned
+
+    snap_rel = "snapshots/2026-12/djoliba_en.md"
+    archive.storage.write_text(snap_rel, raw_snap)
+
+    created_ids: list[str] = []
+    for idx in range(4):
+        pts = [
+            f"核心事实：Orange 将西非 Djoliba 陆地光纤网络容量提升六倍至 2.4 Tbit/s（样本 {idx + 1}）。",
+            "背后动因：应对西非海缆中断风险，依托 ASON 光网络技术强化陆海互补韧性。",
+            "执行节奏：2026 年 12 月生效，2027 年扩建至几内亚比绍、塞拉利昂及刚果（金）。",
+        ]
+        eid = archive.ingest_event(
+            {
+                "title": f"Orange 将西非 Djoliba 光纤网络容量提升六倍（样本 {idx + 1}）",
+                "published_at": f"{today_iso}T08:0{idx}:00Z",
+                "published_date": today_iso,
+                "primary_bu": "OMEA",
+                "dimensions": ["NETWORK_INFRA"],
+                "importance": 5,
+                "summary": "；".join(pts),
+                "summary_points": pts,
+                "strategic_significance": "强化西非陆海互补骨干网韧性，巩固 OMEA 区域批发连接优势。",
+                "future_impact": "2027 年扩建三国后将带动西非政企与运营商专线收入增长。",
+                "source_channel": "OFFICIAL",
+                "source_name": "orange.com",
+                "original_url": f"https://www.orange.com/en/press-release/djoliba-{idx}",
+                "snapshot_path": snap_rel,
+                "evidence_quote": "From December 2026, Djoliba's capacity will increase from 400 Gbit/s to 2.4 Tbit/s.",
+            },
+            _unit_vec(idx + 3),
+        )["event_id"]
+        created_ids.append(eid)
+    archive.rebuild_active_feed()
+
+    class _FlakyAnalysisLLM:
+        has_gemini_key = True
+
+        def __init__(self, *, fail: bool = False, delay: float = 0.0) -> None:
+            self.fail = fail
+            self.delay = delay
+            self.calls = 0
+
+        def generate_json(self, prompt: str, **kwargs):
+            self.calls += 1
+            if self.delay > 0:
+                _time.sleep(self.delay)
+            if self.fail:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED: rate limit")
+            schema = kwargs.get("response_schema")
+            schema_name = getattr(schema, "__name__", "")
+            if schema_name == "NewsOnlyLLMOutput":
+                return {
+                    "news": {
+                        "source_quote": "Djoliba capacity increases sixfold to 2.4 Tbit/s – Orange",
+                        "lead_summary": "Orange 宣布将西非 Djoliba 跨境陆地光纤网络容量由 400 Gbit/s 提升六倍至 2.4 Tbit/s。",
+                        "bullets": [
+                            {"phrase": "容量跃升六倍", "detail": "覆盖西非 8 国超 1.2 万公里陆地光缆，2026 年 12 月起升至 2.4 Tbit/s。"},
+                            {"phrase": "扩建西非三国", "detail": "2027 年将延伸至几内亚比绍、塞拉利昂及刚果（金），提升陆海路由冗余。"},
+                        ],
+                    },
+                    "strategic_outlook": {
+                        "strategic_significance": "强化西非陆海互补骨干网韧性。",
+                        "future_impact": "带动西非运营商批发带宽与政企专线增长。",
+                        "significance_phrases": [{"keyword": "陆海韧性", "note": "海缆中断时快速重路由"}],
+                        "impact_phrases": [{"keyword": "三国扩建", "note": "2027年新增商用增长点"}],
+                    },
+                }
+            return {
+                "detail": {
+                    "mode_reason": "单信源官方发布，提炼核心量化事实与时间节点。",
+                    "consensus_points": [],
+                    "source_differences": [
+                        {
+                            "source_id": "src_1",
+                            "source_name": "orange.com",
+                            "unique_points": [
+                                {"tag": "数据要点", "phrase": "六倍扩容", "detail": "2026年12月起容量由400 Gbit/s增至2.4 Tbit/s。"}
+                            ],
+                        }
+                    ],
+                    "discrepancies": [],
+                }
+            }
+
+    e0 = created_ids[0]
+    failing_llm = _FlakyAnalysisLLM(fail=True)
+
+    # 2. Transient LLM failure -> returns clean Chinese fallback (zero English/nav leakage) and DOES NOT write disk cache
+    degraded_res = build_event_analysis(archive, failing_llm, isolated_settings, e0, section="all")
+    assert degraded_res is not None
+    an_deg = degraded_res["analysis"]
+    assert an_deg["degraded_fallback"] is True
+    assert an_deg["analysis_mode"] == "heuristic"
+    assert an_deg["pregenerated"] is False
+    bullets_deg = an_deg["news"]["bullets"]
+    assert len(bullets_deg) == 3
+    assert all("Djoliba capacity increases" not in b["detail"] for b in bullets_deg)
+    assert all("/en/about-us" not in b["detail"] and "Source**:" not in b["detail"] for b in bullets_deg)
+    assert archive.storage.read_json(f"{ANALYSIS_CACHE_DIR_REL}/{e0}.json") is None
+
+    # 3. Plant a legacy poisoned heuristic cache file on disk (like prod Djoliba) -> auto-heals via LLM!
+    ev0 = archive.find_event_by_id(e0)
+    assert ev0 is not None
+    fp0 = _compute_fingerprint(ev0, has_llm=True, graph_min_sources=4)
+    archive.storage.write_json(
+        f"{ANALYSIS_CACHE_DIR_REL}/{e0}.json",
+        {
+            "event_id": e0,
+            "fingerprint": fp0,
+            "last_updated_at": ev0.get("last_updated_at", ""),
+            "schema_version": ANALYSIS_SCHEMA_VERSION,
+            "analysis": {
+                "analysis_mode": "heuristic",
+                "news_ready": True,
+                "detail_ready": True,
+                "news": {"lead_summary": "poisoned", "bullets": [{"phrase": "bad", "detail": "[About us](/en/about-us)"}]},
+                "detail": {"detail_mode": "SINGLE_SOURCE_DETAIL", "source_differences": []},
+            },
+        },
+    )
+    clear_analysis_mem_cache()
+    healthy_llm = _FlakyAnalysisLLM(fail=False)
+    healed_pregen = pregenerate_event_analyses(
+        archive, healthy_llm, isolated_settings, [e0], section="all", max_workers=2, rebuild_bundle=True
+    )
+    assert healed_pregen["generated"] == 1
+    assert healed_pregen["failed"] == 0
+    assert healed_pregen["bundle_ready_count"] == 1
+
+    healed_disk = archive.storage.read_json(f"{ANALYSIS_CACHE_DIR_REL}/{e0}.json")
+    assert healed_disk is not None
+    assert healed_disk["analysis"]["analysis_mode"] == "llm"
+    assert healed_disk["analysis"]["degraded_fallback"] is False
+    assert healed_disk["analysis"]["pregenerated"] is True
+
+    # 4. Bounded sliding-window budget: tight budget stops queuing remaining events & STILL persists bundle
+    clear_analysis_mem_cache()
+    slow_llm = _FlakyAnalysisLLM(fail=False, delay=0.12)
+    bounded = pregenerate_event_analyses(
+        archive,
+        slow_llm,
+        isolated_settings,
+        created_ids,
+        section="all",
+        max_workers=2,
+        budget_seconds=0.15,
+        rebuild_bundle=True,
+    )
+    assert bounded["cache_hits"] == 1
+    assert bounded["generated"] >= 1
+    assert bounded["skipped_budget"] >= 1
+    bundle_disk = archive.storage.read_json(ANALYSIS_BUNDLE_REL)
+    assert bundle_disk is not None
+    assert bundle_disk["ready_count"] == bounded["bundle_ready_count"] >= 2
+    assert all(
+        item["analysis"]["analysis_mode"] == "llm"
+        for item in bundle_disk["items"].values()
+    )
+
 
 
 

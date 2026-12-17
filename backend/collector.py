@@ -2344,7 +2344,7 @@ class IntelCollector:
                     from .event_analysis import pregenerate_event_analyses
 
                     pregen_budget = (
-                        360.0
+                        420.0
                         if budget_sec is None
                         else min(180.0, max(15.0, _remaining_budget() - 10.0))
                     )
@@ -2355,7 +2355,7 @@ class IntelCollector:
                         pregen_targets,
                         section="all",
                         max_events=None,
-                        max_workers=3,
+                        max_workers=2,
                         budget_seconds=pregen_budget,
                         rebuild_bundle=True,
                     )
@@ -3530,7 +3530,7 @@ class IntelCollector:
                         scoped_touched_ids,
                         section="all",
                         max_events=len(scoped_touched_ids),
-                        max_workers=3,
+                        max_workers=2,
                         budget_seconds=scoped_budget,
                         rebuild_bundle=True,
                     )
