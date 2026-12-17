@@ -2093,6 +2093,7 @@
 
       <div class="command-actions">
         <button id="btn-header-toggle" class="header-collapse-btn" onclick="scrollBackToKpiTop()" title="返回顶部查看完整 KPI 与高优预警">↑ 回顶栏</button>
+        <button id="btn-open-budget" class="btn btn-dark-ghost oih-budget-badge-btn" onclick="window.OIH && window.OIH.openBudgetCenterModal()" title="LLM 预算管理中心">💰 €0.00 / €30</button>
         <button id="btn-refresh" class="btn btn-orange" onclick="triggerRefresh()" disabled title="未选定范围时不可点击：请先选择业务板块、点击热点卡片、设置筛选条件或勾选情报子集">🔄 请先选定刷新范围</button>
         <button id="btn-open-watchlist" class="btn btn-dark-ghost" onclick="openWatchlistModal()">+ 设置关注热点</button>
         <button id="btn-open-dimension" class="btn btn-dark-ghost" onclick="openDimensionModal()">+ 自定义维度</button>
@@ -2702,14 +2703,23 @@
       </div>
       <div class="modal-body">
         <div id="refresh-est-banner" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 13px;background:#F8FAFC;border:1px solid var(--border-strong);border-left:4px solid var(--cobalt);border-radius:8px;margin-bottom:12px;flex-wrap:wrap">
-          <div>
+          <div style="flex:1;min-width:180px">
             <div style="font-size:11px;font-weight:700;color:var(--text-secondary)">当前选定刷新范围</div>
             <div id="refresh-est-scope" style="font-size:13.5px;font-weight:800;color:var(--text-primary);margin-top:2px">--</div>
           </div>
-          <div style="text-align:right">
-            <div id="refresh-est-duration-label" style="font-size:11px;color:var(--text-secondary)">预估总耗时</div>
-            <div id="refresh-est-duration" style="font-size:18px;font-weight:800;color:var(--cobalt);font-family:var(--font-mono)">--</div>
+          <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">
+            <div style="text-align:right">
+              <div id="refresh-est-cost-label" style="font-size:11px;color:var(--text-secondary)">预计 LLM 成本（保守上界）</div>
+              <div id="refresh-est-cost" style="font-size:17px;font-weight:800;color:#047857;font-family:var(--font-mono)">--</div>
+            </div>
+            <div style="text-align:right">
+              <div id="refresh-est-duration-label" style="font-size:11px;color:var(--text-secondary)">预估总耗时</div>
+              <div id="refresh-est-duration" style="font-size:17px;font-weight:800;color:var(--cobalt);font-family:var(--font-mono)">--</div>
+            </div>
           </div>
+        </div>
+        <div id="refresh-budget-warn-box" style="display:none;padding:9px 12px;background:#FEF2F2;border:1px solid #FECACA;border-left:4px solid #DC2626;border-radius:8px;font-size:12px;color:#991B1B;margin-bottom:12px">
+          <strong id="refresh-budget-warn-text">⚠️ 本次保守上界成本超过 €1.00 确认阈值，点击下方按钮执行即视为确认支出。</strong>
         </div>
 
         <div class="filter-group" style="margin-bottom:12px">
@@ -2757,8 +2767,9 @@
         </div>
 
         <details style="background:#F8FAFC;border:1px solid var(--border);border-radius:8px;padding:8px 12px;margin-bottom:10px">
-          <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--text-secondary)">⏱️ 查看预计耗时明细拆解</summary>
+          <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--text-secondary)">⏱️ 查看预计耗时 &amp; 💰 LLM 成本拆解</summary>
           <div id="refresh-est-breakdown" style="margin-top:8px;display:flex;flex-direction:column;gap:5px;font-size:12px"></div>
+          <div id="refresh-est-cost-breakdown" style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border-strong);display:flex;flex-direction:column;gap:5px;font-size:12px"></div>
         </details>
 
         <div id="refresh-overlimit-box" style="display:none;padding:10px 12px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;font-size:12px;color:#92400E">
@@ -3200,6 +3211,9 @@
     }
 
     async function apiFetch(url, options = {}) {
+      if (window.OIH && typeof window.OIH.apiFetch === "function") {
+        return window.OIH.apiFetch(url, options);
+      }
       const resp = await fetch(url, options);
       const text = await resp.text();
       let data = {};
@@ -3330,6 +3344,9 @@
 
     function renderHeaderAndKpis() {
       const d = APP.dashboard;
+      if (d && d.budget_summary && window.OIH && typeof window.OIH.updateBudgetBadge === "function") {
+        window.OIH.updateBudgetBadge(d.budget_summary);
+      }
       const st = d.state || {};
       const feed = d.active_30d || { events: [], total: 0, active_count: 0, cooling_count: 0 };
       const events = feed.events || [];
@@ -5496,6 +5513,48 @@
         </div>
       `).join("");
 
+      const costEst = est.cost_estimate || null;
+      const costEl = document.getElementById("refresh-est-cost");
+      const costLbl = document.getElementById("refresh-est-cost-label");
+      const warnBox = document.getElementById("refresh-budget-warn-box");
+      const warnTxt = document.getElementById("refresh-budget-warn-text");
+      const costBdEl = document.getElementById("refresh-est-cost-breakdown");
+      if (costEst && costEl) {
+        const fmt = (v) => (window.OIH ? window.OIH.formatEur(v) : `€${Number(v || 0).toFixed(3)}`);
+        const highEur = Number(costEst.estimated_high_eur ?? costEst.estimated_eur ?? 0);
+        const midEur = Number(costEst.estimated_eur ?? 0);
+        const thr = Number(costEst.confirm_threshold_eur ?? 1.0);
+        costEl.textContent = `${fmt(midEur)}（上界 ${fmt(highEur)}）`;
+        costEl.style.color = costEst.requires_confirmation ? "#DC2626" : "#047857";
+        if (costLbl) {
+          costLbl.textContent = costEst.requires_confirmation
+            ? `预计 LLM 成本（超 €${thr.toFixed(2)} 需确认）`
+            : `预计 LLM 成本（阈值 ≤ €${thr.toFixed(2)}）`;
+        }
+        if (warnBox) {
+          warnBox.style.display = costEst.requires_confirmation ? "block" : "none";
+          if (warnTxt && costEst.requires_confirmation) {
+            warnTxt.textContent = `⚠️ 本次保守上界成本约 ${fmt(highEur)}（超过 €${thr.toFixed(2)} 确认阈值），执行前将弹出二次确认或点击确认按钮继续。`;
+          }
+        }
+        if (costBdEl) {
+          const cSteps = Array.isArray(costEst.breakdown) ? costEst.breakdown : [];
+          costBdEl.innerHTML = cSteps.length
+            ? `<div style="font-weight:700;color:var(--text-secondary);margin-bottom:2px">💰 LLM 成本预测明细（预计 ${Number(costEst.total_estimated_calls || 0)} 次调用）：</div>` +
+              cSteps.map(s => `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                  <span style="color:var(--text-secondary)">• ${esc(s.step)} <code style="font-size:11px;color:#64748B">(${esc(s.model)})</code></span>
+                  <span style="font-family:var(--font-mono);font-weight:700;color:var(--text-primary)">${fmt(s.cost_eur)}</span>
+                </div>
+              `).join("")
+            : `<div style="color:var(--text-muted)">无预计付费 LLM 调用（€0.00）</div>`;
+        }
+      } else {
+        if (costEl) costEl.textContent = "--";
+        if (warnBox) warnBox.style.display = "none";
+        if (costBdEl) costBdEl.innerHTML = "";
+      }
+
       const sugs = est.narrowing_suggestions || [
         "点击单张热点卡片或细分板块子网定向刷新（预计约 45 秒）",
         "在上方填写补充焦点即可进入聚焦优先模式，屏蔽泛化默认词",
@@ -5756,6 +5815,14 @@
         const pct = _estimateDisplayProgress(j);
         const icon = j.status === "completed" ? "✅" : (j.status === "failed" ? "⚠️" : `<span class="spinner" style="width:12px;height:12px;border-width:2px;margin-right:4px"></span>`);
         const elapsedText = `${Math.round(Number(j.elapsed_seconds || 0))}s`;
+        const fmt = (v) => (window.OIH ? window.OIH.formatEur(v) : `€${Number(v || 0).toFixed(3)}`);
+        const costObj = j.llm_cost || (j.result && j.result.llm_cost) || null;
+        const liveCostTag = (j.status === "running" && j.live_cost_eur != null && Number(j.live_cost_eur) > 0)
+          ? ` · 已耗 ${fmt(j.live_cost_eur)}`
+          : "";
+        const costBtn = (j.status === "completed" && costObj && (Number(costObj.total_calls || 0) > 0 || Number(costObj.actual_eur || 0) > 0))
+          ? `<button type="button" class="async-job-btn" style="background:rgba(5,150,105,0.24);color:#6EE7B7" onclick="openAsyncJobCostDetail(${jsArg(j.job_id)})">💰 ${fmt(costObj.actual_eur)} 明细</button>`
+          : "";
         const actionBtn = (j.status === "completed" && j._actionLabel)
           ? `<button type="button" class="async-job-btn" onclick="triggerAsyncJobAction(${jsArg(j.job_id)})">${esc(j._actionLabel)}</button>`
           : "";
@@ -5770,12 +5837,20 @@
             <div class="async-job-stage">${esc(j.status === "failed" ? (j.error || j.stage || "执行失败") : (j.stage || "处理中..."))}</div>
             <div class="async-job-bar"><div class="async-job-bar-fill" style="width:${pct}%"></div></div>
             <div class="async-job-actions">
-              <span>${j.status === "running" ? `后台运行中（可继续浏览看板）· 已耗时 ${elapsedText}` : `耗时 ${elapsedText}`}</span>
-              ${actionBtn}
+              <span>${j.status === "running" ? `后台运行中（可继续浏览看板）· 已耗时 ${elapsedText}${liveCostTag}` : `耗时 ${elapsedText}`}</span>
+              <span style="display:inline-flex;gap:6px;align-items:center">${costBtn}${actionBtn}</span>
             </div>
           </div>
         `;
       }).join("");
+    }
+
+    function openAsyncJobCostDetail(jobId) {
+      const job = APP.asyncJobs && APP.asyncJobs[jobId];
+      const costObj = job && (job.llm_cost || (job.result && job.result.llm_cost));
+      if (costObj && window.OIH && typeof window.OIH.openCostDetailModal === "function") {
+        window.OIH.openCostDetailModal(costObj);
+      }
     }
 
     function dismissAsyncJob(jobId) {
@@ -5811,7 +5886,7 @@
 
       await Promise.all(running.map(async (localJob) => {
         try {
-          const fresh = await apiFetch(`/api/jobs/${encodeURIComponent(localJob.job_id)}`);
+          const fresh = await apiFetch(`/api/jobs/${encodeURIComponent(localJob.job_id)}`, { silentCost: true });
           const prev = APP.asyncJobs[localJob.job_id] || {};
           const merged = { ...prev, ...fresh, _seq: prev._seq, _dismissed: prev._dismissed, _actionLabel: prev._actionLabel };
           APP.asyncJobs[localJob.job_id] = merged;
@@ -5819,6 +5894,10 @@
           if (fresh.status === "completed" || fresh.status === "failed") {
             const h = APP.asyncJobHandlers && APP.asyncJobHandlers[localJob.job_id];
             if (fresh.status === "completed") {
+              const costObj = merged.llm_cost || (merged.result && merged.result.llm_cost);
+              if (costObj && window.OIH && (Number(costObj.total_calls || 0) > 0 || Number(costObj.actual_eur || 0) > 0)) {
+                window.OIH.notifyTaskCost(costObj);
+              }
               if (h && typeof h.onComplete === "function") {
                 await h.onComplete(merged);
               }
@@ -5826,7 +5905,7 @@
                 if (APP.asyncJobs[localJob.job_id] && !APP.asyncJobs[localJob.job_id]._actionLabel) {
                   dismissAsyncJob(localJob.job_id);
                 }
-              }, 8000);
+              }, 10000);
             } else {
               if (h && typeof h.onError === "function") {
                 h.onError(merged);

@@ -483,6 +483,7 @@ class SourceDrilldownEngine:
             response_schema=EntityExtractionLLMOutput,
             deep=False,
             temperature=0.15,
+            purpose="drilldown_entities",
         )
         parsed = EntityExtractionLLMOutput.model_validate(raw)
 
@@ -945,6 +946,7 @@ class SourceDrilldownEngine:
             response_schema=EntityEvolutionLLMOutput,
             deep=True,
             temperature=0.2,
+            purpose="drilldown_evolution",
         )
         parsed = EntityEvolutionLLMOutput.model_validate(raw)
 

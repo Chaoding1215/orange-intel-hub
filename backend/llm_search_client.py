@@ -244,6 +244,60 @@ class LLMSearchClient:
     # 1. Structured JSON & Text Generation (google-genai)
     # -----------------------------------------------------------------------
 
+    def _record_usage_to_session(
+        self,
+        *,
+        session: Any | None,
+        model: str,
+        operation: str,
+        purpose: str,
+        response: Any | None = None,
+        prompt_text: str = "",
+        output_text: str = "",
+        grounding_requests: int = 0,
+        latency_ms: int = 0,
+        degraded_from: str | None = None,
+        is_local_free: bool = False,
+    ) -> None:
+        if session is None:
+            return
+        from backend.budget_manager import estimate_tokens_from_text, extract_usage_metadata
+
+        meta = extract_usage_metadata(response) if response is not None else {}
+        if meta and ("prompt_token_count" in meta or "candidates_token_count" in meta or "total_token_count" in meta):
+            in_tok = int(meta.get("prompt_token_count", 0))
+            cached_tok = int(meta.get("cached_content_token_count", 0))
+            out_tok = int(meta.get("candidates_token_count", 0))
+            th_tok = int(meta.get("thoughts_token_count", 0))
+            if in_tok == 0 and out_tok == 0 and meta.get("total_token_count"):
+                in_tok = estimate_tokens_from_text(prompt_text)
+                out_tok = max(0, int(meta["total_token_count"]) - in_tok)
+            token_source = "usage_metadata"
+        else:
+            in_tok = estimate_tokens_from_text(prompt_text)
+            cached_tok = 0
+            out_tok = estimate_tokens_from_text(output_text) if operation != "embedding" else 0
+            th_tok = 0
+            token_source = "local_free" if is_local_free else "fallback_estimated"
+
+        try:
+            session.record_call(
+                model=model,
+                operation=operation,
+                purpose=purpose or "llm_call",
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                thoughts_tokens=th_tok,
+                cached_input_tokens=cached_tok,
+                grounding_requests=grounding_requests,
+                token_source=token_source,
+                latency_ms=latency_ms,
+                degraded_from=degraded_from,
+                is_local_free=is_local_free,
+            )
+        except Exception as exc:
+            logger.debug("Failed to record LLM cost to session: %s", exc)
+
     def generate_json(
         self,
         prompt: str,
@@ -253,9 +307,30 @@ class LLMSearchClient:
         deep: bool = False,
         temperature: float = 0.2,
         max_retries: int = 3,
+        purpose: str | None = None,
     ) -> Any:
         """Invoke Gemini and return parsed structured JSON (dict/list)."""
-        model = self._model_name(deep=deep)
+        from backend.budget_manager import get_active_cost_session
+
+        session = get_active_cost_session()
+        eff_purpose = purpose or "llm_call"
+        if session is not None:
+            session.check_can_invoke(purpose=eff_purpose, operation="generate_json")
+
+        requested_model = self._model_name(deep=deep)
+        model = requested_model
+        degraded_from: str | None = None
+        if deep and session is not None and session.should_downgrade_deep():
+            model = self.settings.gemini_model_fast
+            if model != requested_model:
+                degraded_from = requested_model
+                logger.info(
+                    "Budget guardrail degraded deep model %s -> %s (purpose=%s)",
+                    requested_model,
+                    model,
+                    eff_purpose,
+                )
+
         config_kwargs: dict[str, Any] = {
             "temperature": temperature,
             "response_mime_type": "application/json",
@@ -283,16 +358,30 @@ class LLMSearchClient:
         if not active_models:
             raise RuntimeError("429 RESOURCE_EXHAUSTED: all configured Gemini text models have reached daily quota")
 
+        prompt_for_est = f"{system_instruction or ''}\n{prompt}"
         last_err: Exception | None = None
         for current_model in active_models:
             for attempt in range(max_retries):
+                t0 = time.monotonic()
                 try:
                     response = self.genai_client.models.generate_content(
                         model=current_model,
                         contents=prompt,
                         config=config,
                     )
+                    latency_ms = int((time.monotonic() - t0) * 1000)
                     raw_text = response.text or ""
+                    self._record_usage_to_session(
+                        session=session,
+                        model=current_model,
+                        operation="generate_json",
+                        purpose=eff_purpose,
+                        response=response,
+                        prompt_text=prompt_for_est,
+                        output_text=raw_text,
+                        latency_ms=latency_ms,
+                        degraded_from=degraded_from or (requested_model if current_model != requested_model else None),
+                    )
                     cleaned = _strip_json_fences(raw_text)
                     if not cleaned:
                         raise ValueError("Empty JSON response from Gemini")
@@ -331,23 +420,53 @@ class LLMSearchClient:
         deep: bool = False,
         temperature: float = 0.3,
         max_retries: int = 3,
+        purpose: str | None = None,
     ) -> str:
         """Invoke Gemini for Markdown or narrative text generation."""
-        model = self._model_name(deep=deep)
+        from backend.budget_manager import get_active_cost_session
+
+        session = get_active_cost_session()
+        eff_purpose = purpose or "llm_call"
+        if session is not None:
+            session.check_can_invoke(purpose=eff_purpose, operation="generate_text")
+
+        requested_model = self._model_name(deep=deep)
+        model = requested_model
+        degraded_from: str | None = None
+        if deep and session is not None and session.should_downgrade_deep():
+            model = self.settings.gemini_model_fast
+            if model != requested_model:
+                degraded_from = requested_model
+
         config_kwargs: dict[str, Any] = {"temperature": temperature}
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
         config = types.GenerateContentConfig(**config_kwargs)
 
+        prompt_for_est = f"{system_instruction or ''}\n{prompt}"
         last_err: Exception | None = None
         for attempt in range(max_retries):
+            t0 = time.monotonic()
             try:
                 response = self.genai_client.models.generate_content(
                     model=model,
                     contents=prompt,
                     config=config,
                 )
-                return (response.text or "").strip()
+                latency_ms = int((time.monotonic() - t0) * 1000)
+                text_out = (response.text or "").strip()
+                self._record_usage_to_session(
+                    session=session,
+                    model=model,
+                    operation="generate_text",
+                    purpose=eff_purpose,
+                    response=response,
+                    prompt_text=prompt_for_est,
+                    output_text=text_out,
+                    latency_ms=latency_ms,
+                    degraded_from=degraded_from or (requested_model if model != requested_model else None),
+                )
+                return text_out
             except Exception as exc:
                 last_err = exc
                 err_str = str(exc)
@@ -896,6 +1015,12 @@ class LLMSearchClient:
         language: str | None = None,
     ) -> list[SearchResult]:
         """Use Gemini native Google Search Grounding; extract ONLY real URLs from grounding_metadata."""
+        from backend.budget_manager import get_active_cost_session
+
+        session = get_active_cost_session()
+        if session is not None:
+            session.check_can_invoke(purpose="gemini_grounding", operation="grounding")
+
         time_hint = f" Focus on news and official announcements from the last {days} days." if days else ""
         lang_hint = f" Search primarily in language '{language}'." if language else ""
         prompt = (
@@ -910,13 +1035,28 @@ class LLMSearchClient:
             dict.fromkeys([self.settings.gemini_model_fast, "gemini-3.5-flash-lite"])
         )
         response = None
+        used_model = candidate_models[0]
         last_exc: Exception | None = None
         for model_name in candidate_models:
+            t0 = time.monotonic()
             try:
                 response = self.genai_client.models.generate_content(
                     model=model_name,
                     contents=prompt,
                     config=config,
+                )
+                used_model = model_name
+                latency_ms = int((time.monotonic() - t0) * 1000)
+                self._record_usage_to_session(
+                    session=session,
+                    model=used_model,
+                    operation="grounding",
+                    purpose="gemini_grounding",
+                    response=response,
+                    prompt_text=prompt,
+                    output_text=(response.text or ""),
+                    grounding_requests=1,
+                    latency_ms=latency_ms,
                 )
                 break
             except Exception as exc:
@@ -1010,11 +1150,15 @@ class LLMSearchClient:
         return mat[0]
 
     def _embed_gemini(self, texts: list[str]) -> np.ndarray:
+        from backend.budget_manager import get_active_cost_session
+
+        session = get_active_cost_session()
         model = self._resolved_gemini_embed_model or self.settings.gemini_embedding_model
         vectors: list[list[float]] = []
         batch_size = 32
         for start in range(0, len(texts), batch_size):
             batch = texts[start : start + batch_size]
+            t0 = time.monotonic()
             try:
                 resp = self.genai_client.models.embed_content(model=model, contents=batch)
             except Exception as exc:
@@ -1025,15 +1169,30 @@ class LLMSearchClient:
                     resp = self.genai_client.models.embed_content(model=model, contents=batch)
                 else:
                     raise
+            latency_ms = int((time.monotonic() - t0) * 1000)
             if not resp.embeddings:
                 raise RuntimeError("Gemini embed_content returned empty embeddings")
+            self._record_usage_to_session(
+                session=session,
+                model=model,
+                operation="embedding",
+                purpose="embedding",
+                response=resp,
+                prompt_text="\n".join(batch),
+                output_text="",
+                latency_ms=latency_ms,
+            )
             for emb in resp.embeddings:
                 vectors.append(list(emb.values))
         return _l2_normalize(np.asarray(vectors, dtype=np.float32))
 
     def _embed_ollama(self, texts: list[str]) -> np.ndarray:
+        from backend.budget_manager import get_active_cost_session
+
+        session = get_active_cost_session()
         base = self.settings.ollama_base_url
         model = self.settings.ollama_embedding_model
+        t0 = time.monotonic()
         try:
             resp = self._http.post(
                 f"{base}/api/embed",
@@ -1044,6 +1203,15 @@ class LLMSearchClient:
                 data = resp.json()
                 embs = data.get("embeddings")
                 if embs and len(embs) == len(texts):
+                    self._record_usage_to_session(
+                        session=session,
+                        model=f"ollama:{model}",
+                        operation="embedding",
+                        purpose="embedding",
+                        prompt_text="\n".join(texts),
+                        latency_ms=int((time.monotonic() - t0) * 1000),
+                        is_local_free=True,
+                    )
                     return _l2_normalize(np.asarray(embs, dtype=np.float32))
         except Exception as exc:
             logger.debug("Ollama /api/embed failed, trying legacy /api/embeddings: %s", exc)
@@ -1061,4 +1229,13 @@ class LLMSearchClient:
             if not vec:
                 raise RuntimeError(f"Ollama returned empty embedding for model {model}")
             vectors.append(vec)
+        self._record_usage_to_session(
+            session=session,
+            model=f"ollama:{model}",
+            operation="embedding",
+            purpose="embedding",
+            prompt_text="\n".join(texts),
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            is_local_free=True,
+        )
         return _l2_normalize(np.asarray(vectors, dtype=np.float32))

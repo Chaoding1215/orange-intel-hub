@@ -864,6 +864,7 @@ def _build_llm_news(
         response_schema=NewsOnlyLLMOutput,
         deep=False,
         temperature=0.2,
+        purpose="analysis_news",
     )
     if not isinstance(parsed, dict):
         return None
@@ -968,6 +969,7 @@ def _build_llm_detail(
         response_schema=DetailOnlyLLMOutput,
         deep=False,
         temperature=0.2,
+        purpose="analysis_detail",
     )
     if not isinstance(parsed, dict):
         return None
@@ -1468,11 +1470,21 @@ def build_event_analysis(
 
         if has_llm and need_gen_news and need_gen_detail and parallel_sections:
             # Interactive single-event load: generate News and Detail concurrently to halve latency
+            from backend.budget_manager import bind_cost_session, get_active_cost_session
+
+            parent_cost_session = get_active_cost_session()
+
+            def _run_news_bound() -> tuple[dict[str, Any], dict[str, Any]] | None:
+                with bind_cost_session(parent_cost_session):
+                    return _build_llm_news(llm, event, source_docs)
+
+            def _run_detail_bound() -> dict[str, Any] | None:
+                with bind_cost_session(parent_cost_session):
+                    return _build_llm_detail(llm, event, source_docs, graph_min_sources=gmin)
+
             with ThreadPoolExecutor(max_workers=2) as gen_pool:
-                fut_news = gen_pool.submit(_build_llm_news, llm, event, source_docs)
-                fut_detail = gen_pool.submit(
-                    _build_llm_detail, llm, event, source_docs, graph_min_sources=gmin
-                )
+                fut_news = gen_pool.submit(_run_news_bound)
+                fut_detail = gen_pool.submit(_run_detail_bound)
                 try:
                     news_res = fut_news.result()
                     if news_res is not None:
@@ -1847,40 +1859,48 @@ def pregenerate_event_analyses(
                     continue
         pending_targets.append(eid)
 
+    from backend.budget_manager import bind_cost_session, get_active_cost_session
+
+    parent_cost_session = get_active_cost_session()
+
+    def _cost_capped() -> bool:
+        return bool(parent_cost_session is not None and parent_cost_session.is_hard_capped())
+
     def _run_one(eid: str) -> str:
-        ev_obj = active_by_id.get(eid)
-        res = build_event_analysis(
-            archive,
-            llm,
-            cfg,
-            eid,
-            section=req_section,
-            force_refresh=False,
-            graph_min_sources=gmin,
-            preloaded_event=ev_obj,
-            preloaded_dimensions=dimensions,
-            preloaded_cache=bundle_items.get(eid),
-            mark_pregenerated=True,
-            parallel_sections=False,
-        )
-        if not res:
-            return "failed"
-        an_res = res.get("analysis") or {}
-        if an_res.get("degraded_fallback"):
-            return "failed"
-        ev_res = res.get("event") or ev_obj
-        if (
-            ev_res
-            and an_res.get("news_ready")
-            and an_res.get("detail_ready")
-            and _is_analysis_cache_acceptable(an_res, require_llm=has_llm)
-        ):
-            fp_res = _compute_fingerprint(ev_res, has_llm=has_llm, graph_min_sources=gmin)
-            with items_lock:
-                generated_items[eid] = _make_bundle_item(
-                    ev_res, fp_res, an_res, res.get("sources") or _extract_sources_meta_light(ev_res)
-                )
-        return "cache_hit" if an_res.get("from_cache") else "generated"
+        with bind_cost_session(parent_cost_session):
+            ev_obj = active_by_id.get(eid)
+            res = build_event_analysis(
+                archive,
+                llm,
+                cfg,
+                eid,
+                section=req_section,
+                force_refresh=False,
+                graph_min_sources=gmin,
+                preloaded_event=ev_obj,
+                preloaded_dimensions=dimensions,
+                preloaded_cache=bundle_items.get(eid),
+                mark_pregenerated=True,
+                parallel_sections=False,
+            )
+            if not res:
+                return "failed"
+            an_res = res.get("analysis") or {}
+            if an_res.get("degraded_fallback"):
+                return "failed"
+            ev_res = res.get("event") or ev_obj
+            if (
+                ev_res
+                and an_res.get("news_ready")
+                and an_res.get("detail_ready")
+                and _is_analysis_cache_acceptable(an_res, require_llm=has_llm)
+            ):
+                fp_res = _compute_fingerprint(ev_res, has_llm=has_llm, graph_min_sources=gmin)
+                with items_lock:
+                    generated_items[eid] = _make_bundle_item(
+                        ev_res, fp_res, an_res, res.get("sources") or _extract_sources_meta_light(ev_res)
+                    )
+            return "cache_hit" if an_res.get("from_cache") else "generated"
 
     def _record_status(status: str) -> None:
         nonlocal generated, cache_hits, failed
@@ -1895,7 +1915,7 @@ def pregenerate_event_analyses(
     if pending_targets:
         if workers == 1 or not has_llm:
             for idx, eid in enumerate(pending_targets):
-                if budget_seconds > 0 and (time.monotonic() - started) >= budget_seconds:
+                if (budget_seconds > 0 and (time.monotonic() - started) >= budget_seconds) or _cost_capped():
                     skipped_budget = len(pending_targets) - idx
                     break
                 try:
@@ -1904,7 +1924,7 @@ def pregenerate_event_analyses(
                     logger.warning("Pre-generating analysis failed for %s: %s", eid, exc)
                     failed += 1
         else:
-            # Bounded sliding-window pool: strictly enforces budget_seconds & caps concurrent LLM calls
+            # Bounded sliding-window pool: strictly enforces budget_seconds & cost hard cap
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 in_flight: dict[Any, str] = {}
                 next_idx = 0
@@ -1912,7 +1932,7 @@ def pregenerate_event_analyses(
 
                 while next_idx < total_pending or in_flight:
                     while next_idx < total_pending and len(in_flight) < workers:
-                        if budget_seconds > 0 and (time.monotonic() - started) >= budget_seconds:
+                        if (budget_seconds > 0 and (time.monotonic() - started) >= budget_seconds) or _cost_capped():
                             skipped_budget = total_pending - next_idx
                             next_idx = total_pending
                             break
