@@ -1589,7 +1589,11 @@ def test_cloud_configs_cloud_run_auth_409_and_job_runner(
 
     sync_res = sync_configs_to_cloud(cloud_settings)
     assert sync_res["synced"] is True
-    assert set(sync_res["uploaded"]) == {"config/watchlist.json", "config/dimensions.json"}
+    assert set(sync_res["uploaded"]) == {
+        "config/watchlist.json",
+        "config/dimensions.json",
+        "config/budget_policy.json",
+    }
 
     wl = load_watchlist(cloud_settings)
     assert len(wl) >= 4
@@ -4434,5 +4438,293 @@ def test_degraded_heuristic_never_persisted_and_auto_heals_with_llm(
     )
 
 
+def test_budget_pricing_thoughts_cache_and_threadpool_session(isolated_settings: Settings) -> None:
+    """Verify exact USD->EUR token pricing (including thinking tokens & cached input),
+    thread-pool CostSession aggregation, and atomic JSONL ledger + summary persistence."""
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.archive_engine import ArchiveEngine
+    from backend.budget_manager import (
+        BudgetManager,
+        DEFAULT_BUDGET_POLICY,
+        bind_cost_session,
+        calculate_call_cost,
+        get_active_cost_session,
+    )
+
+    # 1. Exact pricing verification: gemini-4-neon (input $1.25/1M, cached $0.3125/1M, output/thoughts $10.00/1M, rate 0.92)
+    cost = calculate_call_cost(
+        model="gemini-4-neon",
+        policy=DEFAULT_BUDGET_POLICY,
+        input_tokens=100_000,
+        cached_input_tokens=40_000,
+        output_tokens=10_000,
+        thoughts_tokens=5_000,
+    )
+    # non-cached in = 60k * 1.25 / 1M = 0.075; cached = 40k * 0.3125 / 1M = 0.0125; out+thoughts = 15k * 10 / 1M = 0.15
+    # total USD = 0.2375; EUR = 0.2375 * 0.92 = 0.2185
+    assert abs(cost["cost_usd"] - 0.2375) < 1e-6
+    assert abs(cost["cost_eur"] - 0.2185) < 1e-6
+
+    # Local Ollama embedding must be €0.00
+    free_cost = calculate_call_cost(
+        model="ollama:bge-m3",
+        policy=DEFAULT_BUDGET_POLICY,
+        input_tokens=50_000,
+        is_local_free=True,
+    )
+    assert free_cost["cost_eur"] == 0.0
+
+    # 2. Multi-threaded CostSession aggregation & zero-DB JSONL ledger persistence
+    archive = ArchiveEngine(isolated_settings)
+    bm = BudgetManager(isolated_settings, storage=archive.storage, archive=archive)
+
+    with bm.track_task(
+        task_type="drilldown",
+        label="并发钻取测试",
+        trigger_source="interactive",
+        estimate={"estimated_eur": 0.25, "estimated_high_eur": 0.36},
+    ) as session:
+        parent = get_active_cost_session()
+        assert parent is session
+
+        def _worker(idx: int) -> None:
+            with bind_cost_session(parent):
+                s = get_active_cost_session()
+                assert s is session
+                s.record_call(
+                    model="gemini-4-hydrogen" if idx == 0 else "gemini-4-neon",
+                    operation="generate_json",
+                    purpose="drilldown_entities" if idx == 0 else "drilldown_evolution",
+                    input_tokens=10_000,
+                    output_tokens=2_000,
+                    thoughts_tokens=1_000 if idx > 0 else 0,
+                )
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(_worker, [0, 1, 2]))
+
+    summary = session.summarize(include_calls=True)
+    assert summary["total_calls"] == 3
+    assert summary["actual_eur"] > 0
+    assert len(summary["by_model"]) == 2
+    assert len(summary["by_purpose"]) == 2
+
+    # Ledger & hot summary persisted on disk
+    hot = bm.get_summary(include_recent=True)
+    assert hot["today_calls"] == 3
+    assert hot["month_tasks"] == 1
+    assert abs(hot["month_eur"] - summary["actual_eur"]) < 1e-5
+    ledger = bm.get_ledger(limit=10)
+    assert ledger["total"] == 1
+    assert ledger["items"][0]["task_id"] == session.task_id
 
 
+def test_budget_api_409_confirmation_gate_and_actual_cost_summary(isolated_settings: Settings) -> None:
+    """Verify > €1.00 conservative upper-bound triggers HTTP 409 BUDGET_CONFIRMATION_REQUIRED,
+    retried request with X-Budget-Confirmed + token succeeds, and returns itemized llm_cost."""
+    from fastapi.testclient import TestClient
+    from backend.app import create_app
+    from backend.archive_engine import ArchiveEngine
+    from backend.budget_manager import get_active_cost_session
+    from backend.config_utils import today_utc
+
+    class _TrackedStubLLM(DeterministicStubLLM):
+        has_gemini_key = True
+
+        def generate_text(self, prompt: str, **kwargs: Any) -> str:
+            session = get_active_cost_session()
+            if session is not None:
+                session.record_call(
+                    model=isolated_settings.gemini_model_fast,
+                    operation="generate_text",
+                    purpose=str(kwargs.get("purpose") or "export_brief"),
+                    input_tokens=4500,
+                    output_tokens=900,
+                )
+            return "管理层执行摘要：Orange Group 加速推进 5G SA 与光纤协同。"
+
+    archive = ArchiveEngine(isolated_settings)
+    ev = archive.ingest_event(
+        {
+            "title": "Orange 法国推进 5G SA 商用网络升级",
+            "published_at": f"{today_utc().isoformat()}T08:00:00Z",
+            "published_date": today_utc().isoformat(),
+            "primary_bu": "FRANCE",
+            "related_bus": ["FRANCE"],
+            "dimensions": ["NETWORK_TECH"],
+            "importance": 4,
+            "summary_points": ["Orange 法国升级 5G SA 核心网"],
+            "evidence_quote": "Orange France advances 5G SA core rollout.",
+            "source_channel": "OFFICIAL",
+            "source_name": "Orange Newsroom",
+            "original_url": "https://newsroom.orange.com/budget-gate-test-1",
+        },
+        np.ones(8, dtype=np.float32),
+        raw_content="Orange France advances 5G SA core network rollout across Paris and Lyon.",
+    )["event"]
+    archive.rebuild_active_feed()
+
+    app = create_app(settings=isolated_settings, llm_client=_TrackedStubLLM())
+    client = TestClient(app)
+
+    # 1. Verify policy GET/PUT & raise fast model price temporarily so conservative upper bound > €1.00
+    pol_r = client.get("/api/budget/policy")
+    assert pol_r.status_code == 200
+    assert pol_r.json()["confirm_threshold_eur"] == 1.0
+    assert pol_r.json()["confirm_basis"] == "upper_bound"
+
+    # Raise output price to simulate a > €1.00 task cleanly
+    upd_r = client.put(
+        "/api/budget/policy",
+        json={
+            "confirm_threshold_eur": 1.0,
+            "pricing_usd_per_1m": {
+                isolated_settings.gemini_model_fast: {"input": 200.0, "output": 1000.0, "cached_input": 50.0}
+            },
+        },
+    )
+    assert upd_r.status_code == 200
+
+    # 2. Pre-flight estimate endpoint confirms requires_confirmation=True (conservative upper bound > €1.00)
+    est_r = client.post(
+        "/api/budget/estimate",
+        json={"task_type": "export_brief", "params": {"event_ids": [ev["event_id"]], "use_llm": True}},
+    )
+    assert est_r.status_code == 200
+    est_data = est_r.json()
+    assert est_data["requires_confirmation"] is True
+    assert est_data["estimated_high_eur"] > 1.0
+    assert est_data["confirm_token"]
+
+    # 3. Unconfirmed trigger must be blocked with HTTP 409 BUDGET_CONFIRMATION_REQUIRED
+    blocked = client.post(
+        "/api/archive/export-brief",
+        json={"event_ids": [ev["event_id"]], "use_llm": True},
+    )
+    assert blocked.status_code == 409
+    detail = blocked.json()["detail"]
+    assert detail["code"] == "BUDGET_CONFIRMATION_REQUIRED"
+    assert detail["estimate"]["estimated_high_eur"] > 1.0
+    token = detail["estimate"]["confirm_token"]
+
+    # 4. Confirmed retry succeeds and returns itemized actual llm_cost
+    ok_r = client.post(
+        "/api/archive/export-brief",
+        json={"event_ids": [ev["event_id"]], "use_llm": True},
+        headers={"X-Budget-Confirmed": "true", "X-Budget-Confirm-Token": token},
+    )
+    assert ok_r.status_code == 200
+    payload = ok_r.json()
+    assert "llm_cost" in payload
+    cost = payload["llm_cost"]
+    assert cost["total_calls"] == 1
+    assert cost["actual_eur"] > 0
+    assert cost["by_model"][0]["model"] == isolated_settings.gemini_model_fast
+    assert cost["by_purpose"][0]["purpose"] == "export_brief"
+
+    # 5. Summary, ledger & dashboard budget_summary reflect the spend
+    sum_r = client.get("/api/budget/summary")
+    assert sum_r.status_code == 200
+    assert sum_r.json()["month_calls"] == 1
+    assert sum_r.json()["month_eur"] > 0
+
+    dash_r = client.get("/api/dashboard")
+    assert dash_r.status_code == 200
+    assert dash_r.json()["budget_summary"]["month_calls"] == 1
+
+
+def test_scheduled_batch_strategy_a_auto_degrade_and_hard_cap(isolated_settings: Settings) -> None:
+    """Verify Strategy A (auto_degrade) switches scheduled daily jobs to economy mode when over cap,
+    downgrades deep->fast on runtime soft cap, and enforces hard cap cleanly without crashing."""
+    from types import SimpleNamespace
+    from backend.archive_engine import ArchiveEngine
+    from backend.budget_manager import BudgetHardCapExceededError, BudgetManager
+    from backend.cloud_job import run_job_task
+    from backend.llm_search_client import LLMSearchClient
+
+    archive = ArchiveEngine(isolated_settings)
+    bm = BudgetManager(isolated_settings, storage=archive.storage, archive=archive)
+
+    # 1. Force tight daily_run_hard_cap_eur to trigger Strategy A auto_degrade preflight
+    bm.save_policy(
+        {
+            "batch_policy": {
+                "strategy": "auto_degrade",
+                "daily_run_soft_warn_eur": 0.01,
+                "daily_run_hard_cap_eur": 0.02,
+                "daily_total_cap_eur": 3.0,
+                "monthly_total_cap_eur": 30.0,
+            }
+        }
+    )
+
+    class _KeyedFakeLLM(DeterministicStubLLM):
+        has_gemini_key = True
+
+    bm_keyed = BudgetManager(isolated_settings, storage=archive.storage, archive=archive, llm_client=_KeyedFakeLLM())
+    eval_res = bm_keyed.evaluate_scheduled_batch("daily", {"bu": "ALL"})
+    assert eval_res["strategy"] == "auto_degrade"
+    assert eval_res["decision"] == "run_degraded"
+    assert eval_res["economy_mode"] is True
+    assert "preflight_auto_degrade" in eval_res["actions"]
+
+    # 2. Verify LLMSearchClient runtime deep->fast downgrade on soft cap & BudgetHardCapExceededError on hard cap
+    cfg_with_key = Settings(
+        **{
+            **isolated_settings.__dict__,
+            "gemini_api_key": "test_dummy_key_for_unit_test",
+        }
+    )
+    real_client = LLMSearchClient(cfg_with_key)
+    called_models: list[str] = []
+
+    class _FakeGenAIModels:
+        def generate_content(self, *, model: str, contents: str, config: Any) -> Any:
+            called_models.append(model)
+            return SimpleNamespace(
+                text='{"ok": true}',
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=200_000,
+                    candidates_token_count=50_000,
+                    thoughts_token_count=0,
+                    cached_content_token_count=0,
+                    total_token_count=250_000,
+                ),
+            )
+
+    real_client._genai_local.client = SimpleNamespace(models=_FakeGenAIModels())
+
+    with bm.track_task(
+        task_type="daily",
+        label="测试运行时降级与硬熔断",
+        trigger_source="scheduled",
+        soft_cap_eur=0.05,
+        hard_cap_eur=0.10,
+        initial_degraded_mode=True,
+    ) as session:
+        # First call requests deep=True, but initial_degraded_mode=True -> must downgrade to fast model!
+        out = real_client.generate_json("test prompt", deep=True, purpose="multi_source_resynthesis")
+        assert out == {"ok": True}
+        assert called_models[-1] == cfg_with_key.gemini_model_fast
+        # Call cost (~200k*0.30 + 50k*2.50)/1M * 0.92 = €0.1702 > €0.10 hard cap!
+        assert session.is_hard_capped() is True
+        # Second call must raise BudgetHardCapExceededError cleanly
+        with pytest.raises(BudgetHardCapExceededError):
+            real_client.generate_json("should block", deep=False, purpose="analysis_news")
+
+    assert session.summarize()["calls"][0].get("degraded_from") == cfg_with_key.gemini_model_deep
+
+    # 3. Verify cloud_job daily task runs cleanly and persists scheduled ledger record with budget_evaluation
+    job_res = run_job_task(
+        "daily",
+        bu="FRANCE",
+        skip_rss=True,
+        skip_search=True,
+        settings=isolated_settings,
+        llm_client=DeterministicStubLLM(),
+    )
+    assert job_res["status"] == "ok"
+    assert "budget_evaluation" in job_res
+    assert job_res["budget_evaluation"]["strategy"] == "auto_degrade"
+    assert "llm_cost" in job_res
+    assert job_res["llm_cost"]["trigger_source"] == "scheduled"

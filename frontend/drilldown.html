@@ -553,8 +553,11 @@
 
       const tick = async () => {
         try {
-          const st = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+          const st = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}`, { silentCost: true });
           const stageText = st.stage || "正在执行四步定向钻取...";
+          const liveCostStr = (st.live_cost_eur != null && Number(st.live_cost_eur) > 0)
+            ? ` · 当前累计 LLM 成本 ${OIH.formatEur(st.live_cost_eur)}（${Number(st.live_calls || 0)} 次调用）`
+            : "";
           if (st.status === "running") {
             pct = Math.min(92, Math.max(pct + 6, Number(st.progress || 0)));
             const stepIdx = pct < 40 ? 2 : (pct < 70 ? 3 : 4);
@@ -562,7 +565,7 @@
             reportEl.innerHTML = `
               <div class="empty-state" style="padding:30px 18px">
                 <div style="margin-bottom:8px"><span class="spinner"></span> ${esc(stageText)}</div>
-                <div style="font-size:11.5px;color:var(--text-muted)">后台任务运行中（可随时返回主看板，完成后可在历史记录查看）</div>
+                <div style="font-size:11.5px;color:var(--text-muted)">后台任务运行中（可随时返回主看板，完成后可在历史记录查看）${esc(liveCostStr)}</div>
                 <div class="dd-progress-bar"><div class="dd-progress-fill" style="width:${pct}%"></div></div>
               </div>
             `;
@@ -573,6 +576,10 @@
           setRunButtonsDisabled(false);
           if (st.status === "completed" && st.result) {
             await applyCompletedReport(st.result);
+            const costObj = st.llm_cost || st.result.llm_cost;
+            if (costObj && (Number(costObj.total_calls || 0) > 0 || Number(costObj.actual_eur || 0) > 0)) {
+              OIH.notifyTaskCost(costObj);
+            }
             showToast(
               st.result.from_cache
                 ? "已命中同参数历史钻取缓存（可点击「🔄 强制重跑」刷新）"

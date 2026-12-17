@@ -23,6 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from backend.archive_engine import ArchiveEngine, VALID_BUS, _cosine_similarities
+from backend.budget_manager import BudgetConfirmationRequiredError, BudgetManager
 from backend.storage_backend import StorageWriteLockError
 from backend.collector import (
     IntelCollector,
@@ -60,6 +61,22 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+class BudgetEstimateRequest(BaseModel):
+    task_type: str
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class BudgetPolicyUpdateRequest(BaseModel):
+    usd_to_eur_rate: float | None = None
+    confirm_threshold_eur: float | None = None
+    confirm_basis: str | None = None
+    upper_bound_multiplier: float | None = None
+    grounding_usd_per_1k_requests: float | None = None
+    alert_webhook_url: str | None = None
+    batch_policy: dict[str, Any] | None = None
+    pricing_usd_per_1m: dict[str, Any] | None = None
+
+
 class RefreshRequest(BaseModel):
     scope_type: str = ""  # watchlist | bu | sub_unit | filtered_subset
     bu: str = "ALL"
@@ -80,6 +97,8 @@ class RefreshRequest(BaseModel):
     matched_count: int = 0
     fast_mode: bool = False
     confirmed_over_limit: bool = False
+    budget_confirmed: bool = False
+    budget_confirm_token: str | None = None
     skip_rss: bool = False
     skip_search: bool = False
 
@@ -610,12 +629,14 @@ def create_app(
     collector = IntelCollector(cfg, archive=archive, llm_client=llm)
     cluster_engine = RetrievalClusterEngine(cfg, archive=archive, llm_client=llm)
     drilldown_engine = SourceDrilldownEngine(cfg, archive=archive, llm=llm)
+    budget_manager = BudgetManager(cfg, storage=archive.storage, archive=archive, llm_client=llm, collector=collector)
 
     app = FastAPI(
         title="Orange Group Global Intelligence Hub",
         version="1.0.0",
         description="Local zero-database intelligence hub for Orange Group (Trust the Future 2026-2028).",
     )
+    app.state.budget_manager = budget_manager
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -654,6 +675,79 @@ def create_app(
             status_code=409,
             content={"detail": {"message": str(exc), "holder": exc.holder}},
         )
+
+    @app.exception_handler(BudgetConfirmationRequiredError)
+    async def handle_budget_confirm_error(_request: Request, exc: BudgetConfirmationRequiredError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": {
+                    "code": "BUDGET_CONFIRMATION_REQUIRED",
+                    "message": exc.message,
+                    "estimate": exc.estimate,
+                }
+            },
+        )
+
+    def _extract_budget_confirm(request: Request | None, payload: Any | None = None) -> tuple[bool, str | None]:
+        confirmed = False
+        token: str | None = None
+        if payload is not None:
+            if bool(getattr(payload, "budget_confirmed", False)):
+                confirmed = True
+            t = getattr(payload, "budget_confirm_token", None)
+            if t:
+                token = str(t).strip()
+        if request is not None:
+            hdr_c = (request.headers.get("X-Budget-Confirmed") or "").strip().lower()
+            if hdr_c in ("1", "true", "yes"):
+                confirmed = True
+            hdr_t = (request.headers.get("X-Budget-Confirm-Token") or "").strip()
+            if hdr_t and not token:
+                token = hdr_t
+            q_c = (request.query_params.get("budget_confirmed") or "").strip().lower()
+            if q_c in ("1", "true", "yes"):
+                confirmed = True
+            q_t = (request.query_params.get("budget_confirm_token") or "").strip()
+            if q_t and not token:
+                token = q_t
+        return confirmed, token
+
+    # -----------------------------------------------------------------------
+    # 0. LLM Budget Management & Cost Telemetry API
+    # -----------------------------------------------------------------------
+
+    @app.post("/api/budget/estimate")
+    def estimate_llm_budget(req: BudgetEstimateRequest) -> dict[str, Any]:
+        return budget_manager.estimate_task(req.task_type, req.params, include_budget_context=True)
+
+    @app.get("/api/budget/summary")
+    def get_llm_budget_summary(recent_limit: int = 25) -> dict[str, Any]:
+        return budget_manager.get_summary(include_recent=True, recent_limit=max(1, min(100, int(recent_limit))))
+
+    @app.get("/api/budget/ledger")
+    def get_llm_budget_ledger(
+        month: str | None = None,
+        limit: int = 60,
+        task_type: str | None = None,
+        trigger_source: str | None = None,
+    ) -> dict[str, Any]:
+        return budget_manager.get_ledger(
+            month=month,
+            limit=limit,
+            task_type=task_type,
+            trigger_source=trigger_source,
+        )
+
+    @app.get("/api/budget/policy")
+    def get_llm_budget_policy() -> dict[str, Any]:
+        return budget_manager.load_policy(force_reload=True)
+
+    @app.put("/api/budget/policy")
+    def update_llm_budget_policy(req: BudgetPolicyUpdateRequest) -> dict[str, Any]:
+        patch = {k: v for k, v in req.model_dump().items() if v is not None}
+        updated = budget_manager.save_policy(patch)
+        return {"status": "ok", "policy": updated}
 
     @app.get("/health")
     @app.get("/healthz")
@@ -952,16 +1046,17 @@ def create_app(
                 "auto_archive_days": cfg.auto_archive_days,
                 "dedup_similarity_threshold": cfg.dedup_similarity_threshold,
             },
+            "budget_summary": budget_manager.get_summary(include_recent=False),
         }
 
     # -----------------------------------------------------------------------
-    # 2. Scoped Incremental Refresh + Pre-Flight Duration Estimation
+    # 2. Scoped Incremental Refresh + Pre-Flight Duration & Cost Estimation
     # -----------------------------------------------------------------------
 
     @app.post("/api/refresh/estimate")
     def estimate_refresh(payload: RefreshRequest | None = None) -> dict[str, Any]:
         req = payload or RefreshRequest()
-        return collector.estimate_scoped_refresh(
+        est = collector.estimate_scoped_refresh(
             scope_type=req.scope_type,
             bu=req.bu,
             sub_unit=req.sub_unit,
@@ -983,9 +1078,16 @@ def create_app(
             skip_rss=req.skip_rss,
             skip_search=req.skip_search,
         )
+        if est.get("valid_scope"):
+            est["cost_estimate"] = budget_manager.estimate_task(
+                "refresh",
+                {**req.model_dump(), "scoped_estimate": est},
+                include_budget_context=True,
+            )
+        return est
 
     @app.post("/api/refresh")
-    def trigger_refresh(payload: RefreshRequest | None = None) -> dict[str, Any]:
+    def trigger_refresh(request: Request, payload: RefreshRequest | None = None) -> dict[str, Any]:
         req = payload or RefreshRequest()
         est = collector.estimate_scoped_refresh(
             scope_type=req.scope_type,
@@ -1019,30 +1121,45 @@ def create_app(
                     "estimate": est,
                 },
             )
+        b_confirmed, b_token = _extract_budget_confirm(request, req)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "refresh",
+            {**req.model_dump(), "scoped_estimate": est},
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
+        scope_label = est.get("scope_label") or req.bu or "选定范围"
         try:
-            result = collector.run_scoped_refresh(
-                scope_type=req.scope_type,
-                bu=req.bu,
-                sub_unit=req.sub_unit,
-                watchlist_id=req.watchlist_id,
-                keyword=req.keyword,
-                custom_keywords=req.custom_keywords,
-                extra_focus=req.extra_focus,
-                lookback_days=req.lookback_days,
-                include_default_queries=req.include_default_queries,
-                dimensions=req.dimensions,
-                source_name=req.source_name,
-                source_channel=req.source_channel,
-                date_filter=req.date_filter,
-                only_multi_source=req.only_multi_source,
-                only_pdf=req.only_pdf,
-                event_ids=req.event_ids,
-                matched_count=req.matched_count,
-                fast_mode=req.fast_mode,
-                skip_rss=req.skip_rss,
-                skip_search=req.skip_search,
-                max_runtime_seconds=210.0,
-            )
+            with budget_manager.track_task(
+                task_type="refresh",
+                label=f"定向刷新 · {scope_label}",
+                trigger_source="interactive",
+                estimate=cost_est,
+            ) as cost_session:
+                result = collector.run_scoped_refresh(
+                    scope_type=req.scope_type,
+                    bu=req.bu,
+                    sub_unit=req.sub_unit,
+                    watchlist_id=req.watchlist_id,
+                    keyword=req.keyword,
+                    custom_keywords=req.custom_keywords,
+                    extra_focus=req.extra_focus,
+                    lookback_days=req.lookback_days,
+                    include_default_queries=req.include_default_queries,
+                    dimensions=req.dimensions,
+                    source_name=req.source_name,
+                    source_channel=req.source_channel,
+                    date_filter=req.date_filter,
+                    only_multi_source=req.only_multi_source,
+                    only_pdf=req.only_pdf,
+                    event_ids=req.event_ids,
+                    matched_count=req.matched_count,
+                    fast_mode=req.fast_mode,
+                    skip_rss=req.skip_rss,
+                    skip_search=req.skip_search,
+                    max_runtime_seconds=210.0,
+                )
+            result["llm_cost"] = cost_session.summarize(include_calls=True)
             return result
         except StorageWriteLockError:
             raise
@@ -1084,21 +1201,36 @@ def create_app(
     @app.get("/api/events/{event_id}/analysis")
     def get_event_adaptive_analysis(
         event_id: str,
+        request: Request,
         section: str = "all",
         force: bool = False,
     ) -> dict[str, Any]:
         from .event_analysis import build_event_analysis
 
-        payload = build_event_analysis(
-            archive,
-            llm,
-            cfg,
-            event_id,
-            section=section,
-            force_refresh=force,
+        b_confirmed, b_token = _extract_budget_confirm(request)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "analysis",
+            {"event_id": event_id, "section": section, "force": force},
+            confirmed=b_confirmed,
+            confirm_token=b_token,
         )
-        if not payload:
-            raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
+        with budget_manager.track_task(
+            task_type="analysis",
+            label=f"展开研判 · {event_id[:16]}",
+            trigger_source="interactive",
+            estimate=cost_est,
+        ) as cost_session:
+            payload = build_event_analysis(
+                archive,
+                llm,
+                cfg,
+                event_id,
+                section=section,
+                force_refresh=force,
+            )
+            if not payload:
+                raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
+        payload["llm_cost"] = cost_session.summarize(include_calls=True)
         return payload
 
     @app.get("/api/events/{event_id}/markdown")
@@ -1320,19 +1452,35 @@ def create_app(
     # -----------------------------------------------------------------------
 
     @app.post("/api/watchlist/preview-cluster")
-    def preview_watchlist_cluster(req: WatchlistClusterPreviewRequest) -> dict[str, Any]:
+    def preview_watchlist_cluster(req: WatchlistClusterPreviewRequest, request: Request) -> dict[str, Any]:
+        b_confirmed, b_token = _extract_budget_confirm(request, req)
+        q_str = " ".join([req.title or "", *(req.keywords or [])]).strip()
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "watchlist_preview",
+            {"query": q_str},
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
         active_feed, active_embs = archive.load_active_feed()
         active_events = active_feed.get("events") or []
-        return _discover_watchlist_cluster(
-            active_events=active_events,
-            active_embs=active_embs,
-            llm=llm,
-            anchor_event_id=req.anchor_event_id,
-            title=req.title,
-            primary_bu=req.primary_bu,
-            keywords=req.keywords,
-            max_matches=max(1, min(30, int(req.max_matches or 15))),
-        )
+        with budget_manager.track_task(
+            task_type="watchlist_preview",
+            label=f"热点预览聚类 · {(req.title or '选定热点')[:18]}",
+            trigger_source="interactive",
+            estimate=cost_est,
+        ) as cost_session:
+            res = _discover_watchlist_cluster(
+                active_events=active_events,
+                active_embs=active_embs,
+                llm=llm,
+                anchor_event_id=req.anchor_event_id,
+                title=req.title,
+                primary_bu=req.primary_bu,
+                keywords=req.keywords,
+                max_matches=max(1, min(30, int(req.max_matches or 15))),
+            )
+        res["llm_cost"] = cost_session.summarize(include_calls=True)
+        return res
 
     def _bg_link_watchlist_monthly(
         wl_id: str,
@@ -1568,8 +1716,36 @@ def create_app(
     # -----------------------------------------------------------------------
 
     @app.post("/api/dimensions/analyze")
-    def analyze_dimension_overlap(req: DimensionAnalyzeRequest) -> dict[str, Any]:
+    def analyze_dimension_overlap(req: DimensionAnalyzeRequest, request: Request) -> dict[str, Any]:
+        import contextlib
+
         dimensions = load_dimensions(cfg)
+        b_confirmed, b_token = _extract_budget_confirm(request, req)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "dimension_analyze",
+            {"dimension_count": len(dimensions)},
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
+        _cost_stack = contextlib.ExitStack()
+        cost_session = _cost_stack.enter_context(
+            budget_manager.track_task(
+                task_type="dimension_analyze",
+                label=f"维度重叠分析 · {(req.label or '')[:18]}",
+                trigger_source="interactive",
+                estimate=cost_est,
+            )
+        )
+        try:
+            return _analyze_dimension_overlap_impl(req, dimensions, cost_session)
+        finally:
+            _cost_stack.close()
+
+    def _analyze_dimension_overlap_impl(
+        req: DimensionAnalyzeRequest,
+        dimensions: list[dict[str, Any]],
+        cost_session: Any,
+    ) -> dict[str, Any]:
         active_feed, active_embs = archive.load_active_feed()
         active_events = active_feed.get("events") or []
 
@@ -1722,6 +1898,7 @@ def create_app(
                     response_schema=DimensionRewriteSuggestionSchema,
                     deep=False,
                     temperature=0.2,
+                    purpose="dimension_rewrite",
                 )
             except Exception as exc:
                 logger.warning("LLM dimension rewrite suggestion failed: %s", exc)
@@ -1769,6 +1946,7 @@ def create_app(
             "per_dimension_overlaps": per_dimension,
             "overlapping_samples": dedup_samples[:8],
             "rewrite_suggestion": rewrite_suggestion,
+            "llm_cost": cost_session.summarize(include_calls=True),
         }
 
     @app.post("/api/dimensions")
@@ -1850,6 +2028,35 @@ def create_app(
         if not entries:
             raise HTTPException(status_code=400, detail="No valid intelligence items could be parsed from input.")
 
+        import contextlib
+
+        b_confirmed, b_token = _extract_budget_confirm(request)
+        avg_chars = int(sum(len(e.get("content") or "") for e in entries) / max(1, len(entries)))
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "private_inspect",
+            {"entry_count": len(entries), "avg_chars": avg_chars},
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
+        _cost_stack = contextlib.ExitStack()
+        cost_session = _cost_stack.enter_context(
+            budget_manager.track_task(
+                task_type="private_inspect",
+                label=f"私有信源审核 · {len(entries)} 条",
+                trigger_source="interactive",
+                estimate=cost_est,
+            )
+        )
+        try:
+            return _inspect_private_entries_impl(entries, raw_text, cost_session)
+        finally:
+            _cost_stack.close()
+
+    def _inspect_private_entries_impl(
+        entries: list[dict[str, Any]],
+        raw_text: str,
+        cost_session: Any,
+    ) -> dict[str, Any]:
         dimensions = load_dimensions(cfg)
         taxonomy = load_taxonomy(cfg)
         term_map = taxonomy.get("terminology_map") or {}
@@ -1949,6 +2156,7 @@ def create_app(
                         response_schema=PrivateInspectLLMSchema,
                         deep=False,
                         temperature=0.1,
+                        purpose="private_inspect",
                     )
                     norm_title = normalize_terminology(judged.get("normalized_title") or norm_title, term_map)
                     if judged.get("primary_bu", "").upper() in VALID_BUS:
@@ -2031,10 +2239,13 @@ def create_app(
                 "verified_or_exclusive": sum(1 for x in inspected_items if x["verdict"] == "VERIFIED_OR_EXCLUSIVE"),
             },
             "items": inspected_items,
+            "llm_cost": cost_session.summarize(include_calls=True),
         }
 
     @app.post("/api/private-source/commit")
-    def commit_private_source(req: PrivateCommitRequest) -> dict[str, Any]:
+    def commit_private_source(req: PrivateCommitRequest, request: Request) -> dict[str, Any]:
+        from backend.budget_manager import bind_cost_session
+
         # Pre-compute embeddings in parallel BEFORE acquiring the Drive write lock
         prepared: list[tuple[Any, str, str, str]] = []
         discarded_count = 0
@@ -2050,71 +2261,115 @@ def create_app(
                 raw_body += f"\n\n---\n### 入库复核备注\n{item.conflict_note}\n"
             prepared.append((item, ver_status, pub_date, raw_body))
 
-        def _embed_prepared(entry: tuple[Any, str, str, str]) -> np.ndarray:
-            item, _, _, raw_body = entry
-            embed_text = f"{item.title}\n{' '.join(item.summary_points)}\n{raw_body[:1000]}"
-            try:
-                return llm.embed_text(embed_text)
-            except Exception as exc:
-                logger.warning("Embedding failed during private commit, using deterministic hash vector fallback: %s", exc)
-                rng = np.random.default_rng(int(short_hash(embed_text, 8), 16))
-                return rng.standard_normal(768).astype(np.float32)
+        b_confirmed, b_token = _extract_budget_confirm(request, req)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "private_commit",
+            {"item_count": len(prepared)},
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
 
-        if len(prepared) > 1:
-            with ThreadPoolExecutor(max_workers=min(4, len(prepared))) as pool:
-                embeddings = list(pool.map(_embed_prepared, prepared))
-        else:
-            embeddings = [_embed_prepared(e) for e in prepared]
+        with budget_manager.track_task(
+            task_type="private_commit",
+            label=f"私有信源入库 · {len(prepared)} 条",
+            trigger_source="interactive",
+            estimate=cost_est,
+        ) as cost_session:
+            def _embed_prepared(entry: tuple[Any, str, str, str]) -> np.ndarray:
+                item, _, _, raw_body = entry
+                embed_text = f"{item.title}\n{' '.join(item.summary_points)}\n{raw_body[:1000]}"
+                with bind_cost_session(cost_session):
+                    try:
+                        return llm.embed_text(embed_text)
+                    except Exception as exc:
+                        logger.warning("Embedding failed during private commit, using deterministic hash vector fallback: %s", exc)
+                        rng = np.random.default_rng(int(short_hash(embed_text, 8), 16))
+                        return rng.standard_normal(768).astype(np.float32)
 
-        with archive.storage.write_lock(owner="api.commit_private_source", ttl_seconds=180, wait_timeout_seconds=25.0):
-            committed: list[dict[str, Any]] = []
+            if len(prepared) > 1:
+                with ThreadPoolExecutor(max_workers=min(4, len(prepared))) as pool:
+                    embeddings = list(pool.map(_embed_prepared, prepared))
+            else:
+                embeddings = [_embed_prepared(e) for e in prepared]
 
-            for (item, ver_status, pub_date, raw_body), embedding in zip(prepared, embeddings):
-                local_uri = f"private://local/{pub_date}/{short_hash(item.title + item.content + utc_now_iso(), 12)}"
-                snap_path = archive.write_snapshot(
-                    raw_body,
-                    source_name=item.source_name,
-                    original_url=local_uri,
-                    published_date=pub_date,
-                    title=item.title,
-                )
+            with archive.storage.write_lock(owner="api.commit_private_source", ttl_seconds=180, wait_timeout_seconds=25.0):
+                committed: list[dict[str, Any]] = []
 
-                raw_event = {
-                    "title": item.title,
-                    "title_original": item.title,
-                    "published_at": f"{pub_date}T00:00:00Z",
-                    "published_date": pub_date,
-                    "primary_bu": item.primary_bu.upper() if item.primary_bu.upper() in VALID_BUS else "GROUP",
-                    "related_bus": item.related_bus or [item.primary_bu.upper()],
-                    "dimensions": item.dimensions,
-                    "importance": item.importance,
-                    "summary_points": item.summary_points or [raw_body[:200]],
-                    "evidence_quote": item.evidence_quote or raw_body[:240],
-                    "language": "zh",
-                    "source_channel": "PRIVATE_LOCAL",
-                    "source_name": item.source_name or "本地私有信源",
-                    "original_url": local_uri,
-                    "snapshot_path": snap_path,
-                    "verification_status": ver_status,
-                }
+                for (item, ver_status, pub_date, raw_body), embedding in zip(prepared, embeddings):
+                    local_uri = f"private://local/{pub_date}/{short_hash(item.title + item.content + utc_now_iso(), 12)}"
+                    snap_path = archive.write_snapshot(
+                        raw_body,
+                        source_name=item.source_name,
+                        original_url=local_uri,
+                        published_date=pub_date,
+                        title=item.title,
+                    )
 
-                res = archive.ingest_event(raw_event, embedding, raw_content=raw_body, skip_semantic_dedup=True)
-                committed.append(res["event"])
+                    raw_event = {
+                        "title": item.title,
+                        "title_original": item.title,
+                        "published_at": f"{pub_date}T00:00:00Z",
+                        "published_date": pub_date,
+                        "primary_bu": item.primary_bu.upper() if item.primary_bu.upper() in VALID_BUS else "GROUP",
+                        "related_bus": item.related_bus or [item.primary_bu.upper()],
+                        "dimensions": item.dimensions,
+                        "importance": item.importance,
+                        "summary_points": item.summary_points or [raw_body[:200]],
+                        "evidence_quote": item.evidence_quote or raw_body[:240],
+                        "language": "zh",
+                        "source_channel": "PRIVATE_LOCAL",
+                        "source_name": item.source_name or "本地私有信源",
+                        "original_url": local_uri,
+                        "snapshot_path": snap_path,
+                        "verification_status": ver_status,
+                    }
 
-            active_feed = archive.rebuild_active_feed()
-            return {
-                "committed_count": len(committed),
-                "discarded_count": discarded_count,
-                "committed_events": committed,
-                "total_active_30d": active_feed["total"],
-            }
+                    res = archive.ingest_event(raw_event, embedding, raw_content=raw_body, skip_semantic_dedup=True)
+                    committed.append(res["event"])
+
+                active_feed = archive.rebuild_active_feed()
+        return {
+            "committed_count": len(committed),
+            "discarded_count": discarded_count,
+            "committed_events": committed,
+            "total_active_30d": active_feed["total"],
+            "llm_cost": cost_session.summarize(include_calls=True),
+        }
 
     # -----------------------------------------------------------------------
     # 7. Historical Archive Query (DuckDB + Semantic) & Brief Export
     # -----------------------------------------------------------------------
 
     @app.post("/api/archive/query")
-    def query_archive(req: ArchiveQueryRequest) -> dict[str, Any]:
+    def query_archive(req: ArchiveQueryRequest, request: Request) -> dict[str, Any]:
+        if req.semantic_query and req.semantic_query.strip():
+            b_confirmed, b_token = _extract_budget_confirm(request, req)
+            cost_est = budget_manager.enforce_confirmation_gate(
+                "archive_query",
+                {"semantic_query": req.semantic_query},
+                confirmed=b_confirmed,
+                confirm_token=b_token,
+            )
+            with budget_manager.track_task(
+                task_type="archive_query",
+                label=f"归档语义检索 · {req.semantic_query.strip()[:18]}",
+                trigger_source="interactive",
+                estimate=cost_est,
+            ) as cost_session:
+                res = cluster_engine.query_archive(
+                    bu=req.bu,
+                    dimension=req.dimension,
+                    source_channel=req.source_channel,
+                    date_from=req.date_from,
+                    date_to=req.date_to,
+                    keyword=req.keyword,
+                    semantic_query=req.semantic_query,
+                    min_importance=req.min_importance,
+                    watchlist_id=req.watchlist_id,
+                    limit=req.limit,
+                )
+            res["llm_cost"] = cost_session.summarize(include_calls=True)
+            return res
         return cluster_engine.query_archive(
             bu=req.bu,
             dimension=req.dimension,
@@ -2129,35 +2384,80 @@ def create_app(
         )
 
     @app.post("/api/archive/export-brief")
-    def export_archive_brief(req: ExportBriefRequest) -> dict[str, Any]:
+    def export_archive_brief(req: ExportBriefRequest, request: Request) -> dict[str, Any]:
         if not req.event_ids:
             raise HTTPException(status_code=400, detail="Select at least one event_id to export.")
-        return cluster_engine.export_brief_markdown(
-            req.event_ids,
-            brief_title=req.brief_title,
-            use_llm=req.use_llm,
+        b_confirmed, b_token = _extract_budget_confirm(request, req)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "export_brief",
+            {"event_ids": req.event_ids, "use_llm": req.use_llm},
+            confirmed=b_confirmed,
+            confirm_token=b_token,
         )
+        with budget_manager.track_task(
+            task_type="export_brief",
+            label=f"专题简报导出 · {len(req.event_ids)} 条",
+            trigger_source="interactive",
+            estimate=cost_est,
+        ) as cost_session:
+            res = cluster_engine.export_brief_markdown(
+                req.event_ids,
+                brief_title=req.brief_title,
+                use_llm=req.use_llm,
+            )
+        res["llm_cost"] = cost_session.summarize(include_calls=True)
+        return res
 
     # -----------------------------------------------------------------------
     # 8. Secondary Clustering Analytics
     # -----------------------------------------------------------------------
 
     @app.post("/api/analytics/cluster")
-    def trigger_clustering(payload: ClusterRunRequest | None = None) -> dict[str, Any]:
+    def trigger_clustering(request: Request, payload: ClusterRunRequest | None = None) -> dict[str, Any]:
         req = payload or ClusterRunRequest()
-        return cluster_engine.run_clustering(
-            months=req.months,
-            use_llm_insights=req.use_llm_insights,
+        b_confirmed, b_token = _extract_budget_confirm(request, req)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "cluster",
+            {"months": req.months, "use_llm_insights": req.use_llm_insights},
+            confirmed=b_confirmed,
+            confirm_token=b_token,
         )
+        with budget_manager.track_task(
+            task_type="cluster",
+            label=f"二次语义聚类 · 近 {req.months} 个月",
+            trigger_source="interactive",
+            estimate=cost_est,
+        ) as cost_session:
+            res = cluster_engine.run_clustering(
+                months=req.months,
+                use_llm_insights=req.use_llm_insights,
+            )
+        res["llm_cost"] = cost_session.summarize(include_calls=True)
+        return res
 
     @app.get("/api/sources")
     def get_sources_registry() -> dict[str, Any]:
         return archive.load_sources_registry()
 
     @app.post("/api/analytics/resynthesize")
-    def trigger_resynthesize() -> dict[str, Any]:
+    def trigger_resynthesize(request: Request) -> dict[str, Any]:
+        b_confirmed, b_token = _extract_budget_confirm(request)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "resynthesize",
+            {"months": 3},
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
         with archive.storage.write_lock(owner="api.resynthesize", ttl_seconds=600, wait_timeout_seconds=30.0):
-            return collector.cross_link_and_resynthesize(months=3)
+            with budget_manager.track_task(
+                task_type="resynthesize",
+                label="多源交叉重合成 · 近 3 个月",
+                trigger_source="interactive",
+                estimate=cost_est,
+            ) as cost_session:
+                res = collector.cross_link_and_resynthesize(months=3)
+        res["llm_cost"] = cost_session.summarize(include_calls=True)
+        return res
 
     # -----------------------------------------------------------------------
     # 9. Targeted Active Source Drill-Down (Entity Stance & 1-Year Evolution)
@@ -2166,16 +2466,32 @@ def create_app(
     @app.post("/api/events/{event_id}/drilldown/entities")
     def extract_drilldown_entities(
         event_id: str,
+        request: Request,
         payload: DrilldownEntitiesRequest | None = None,
     ) -> dict[str, Any]:
         req = payload or DrilldownEntitiesRequest()
+        b_confirmed, b_token = _extract_budget_confirm(request, req)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "drilldown_entities",
+            {"event_id": event_id, "max_entities": req.max_entities},
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
         try:
-            return drilldown_engine.extract_source_entities(
-                event_id,
-                source_id=req.source_id or None,
-                topic_override=req.topic_override,
-                max_entities=req.max_entities,
-            )
+            with budget_manager.track_task(
+                task_type="drilldown_entities",
+                label=f"信源实体提取 · {event_id[:16]}",
+                trigger_source="interactive",
+                estimate=cost_est,
+            ) as cost_session:
+                res = drilldown_engine.extract_source_entities(
+                    event_id,
+                    source_id=req.source_id or None,
+                    topic_override=req.topic_override,
+                    max_entities=req.max_entities,
+                )
+            res["llm_cost"] = cost_session.summarize(include_calls=True)
+            return res
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
@@ -2185,20 +2501,41 @@ def create_app(
     @app.post("/api/events/{event_id}/drilldown")
     def run_source_drilldown(
         event_id: str,
+        request: Request,
         payload: DrilldownRunRequest | None = None,
     ) -> dict[str, Any]:
         req = payload or DrilldownRunRequest()
+        b_confirmed, b_token = _extract_budget_confirm(request, req)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "drilldown",
+            {
+                "event_id": event_id,
+                "focus_entities": req.focus_entities,
+                "max_entities": req.max_entities,
+                "force_refresh": req.force_refresh,
+            },
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
         try:
-            return drilldown_engine.run_drilldown(
-                event_id,
-                source_id=req.source_id or None,
-                focus_entities=req.focus_entities or None,
-                topic_override=req.topic_override,
-                lookback_days=req.lookback_days,
-                max_entities=req.max_entities,
-                enable_web_trace=req.enable_web_trace,
-                force_refresh=req.force_refresh,
-            )
+            with budget_manager.track_task(
+                task_type="drilldown",
+                label=f"信源深度钻取 · {event_id[:16]}",
+                trigger_source="interactive",
+                estimate=cost_est,
+            ) as cost_session:
+                res = drilldown_engine.run_drilldown(
+                    event_id,
+                    source_id=req.source_id or None,
+                    focus_entities=req.focus_entities or None,
+                    topic_override=req.topic_override,
+                    lookback_days=req.lookback_days,
+                    max_entities=req.max_entities,
+                    enable_web_trace=req.enable_web_trace,
+                    force_refresh=req.force_refresh,
+                )
+            res["llm_cost"] = cost_session.summarize(include_calls=True)
+            return res
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except StorageWriteLockError:
@@ -2237,6 +2574,9 @@ def create_app(
         started_mono = float(rec.get("_started_mono") or time.monotonic())
         ended_mono = rec.get("_ended_mono")
         elapsed = round(max(0.0, (float(ended_mono) if ended_mono is not None else time.monotonic()) - started_mono), 1)
+        cost_session_ref = rec.get("_cost_session")
+        live_cost_eur = cost_session_ref.actual_eur if cost_session_ref is not None else None
+        live_calls = cost_session_ref.total_calls if cost_session_ref is not None else None
         out = {
             "job_id": rec["job_id"],
             "kind": rec["kind"],
@@ -2248,6 +2588,10 @@ def create_app(
             "updated_at": rec["updated_at"],
             "elapsed_seconds": elapsed,
             "estimated_seconds": rec.get("estimated_seconds"),
+            "estimated_cost_eur": rec.get("estimated_cost_eur"),
+            "live_cost_eur": live_cost_eur,
+            "live_calls": live_calls,
+            "llm_cost": rec.get("llm_cost"),
             "meta": rec.get("meta") or {},
             "error": rec.get("error"),
             "error_status": rec.get("error_status"),
@@ -2264,9 +2608,11 @@ def create_app(
         estimated_seconds: int | None,
         runner: Any,
         meta: dict[str, Any] | None = None,
+        cost_estimate: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         job_id = f"job_{kind}_{uuid.uuid4().hex[:10]}"
         now_iso = utc_now_iso()
+        est_cost = float((cost_estimate or {}).get("estimated_eur", 0.0))
         rec: dict[str, Any] = {
             "job_id": job_id,
             "kind": kind,
@@ -2278,7 +2624,10 @@ def create_app(
             "updated_at": now_iso,
             "_started_mono": time.monotonic(),
             "_ended_mono": None,
+            "_cost_session": None,
             "estimated_seconds": estimated_seconds,
+            "estimated_cost_eur": est_cost,
+            "llm_cost": None,
             "meta": meta or {},
             "result": None,
             "error": None,
@@ -2302,8 +2651,22 @@ def create_app(
                     cur["updated_at"] = utc_now_iso()
 
         def _worker() -> None:
+            cost_summary: dict[str, Any] | None = None
             try:
-                res = runner(_set_stage)
+                with budget_manager.track_task(
+                    task_type=kind,
+                    label=label,
+                    trigger_source="interactive",
+                    estimate=cost_estimate,
+                ) as cost_session:
+                    with jobs_lock:
+                        cur = jobs_store.get(job_id)
+                        if cur:
+                            cur["_cost_session"] = cost_session
+                    res = runner(_set_stage)
+                cost_summary = cost_session.summarize(include_calls=True)
+                if isinstance(res, dict):
+                    res["llm_cost"] = cost_summary
                 with jobs_lock:
                     cur = jobs_store.get(job_id)
                     if cur:
@@ -2311,6 +2674,8 @@ def create_app(
                         cur["stage"] = "执行完成"
                         cur["progress"] = 100
                         cur["result"] = res
+                        cur["llm_cost"] = cost_summary
+                        cur["_cost_session"] = None
                         cur["updated_at"] = utc_now_iso()
                         cur["_ended_mono"] = time.monotonic()
             except StorageWriteLockError as exc:
@@ -2321,6 +2686,7 @@ def create_app(
                         cur["stage"] = "云端写锁占用"
                         cur["error"] = str(exc)
                         cur["error_status"] = 409
+                        cur["_cost_session"] = None
                         cur["updated_at"] = utc_now_iso()
                         cur["_ended_mono"] = time.monotonic()
             except LookupError as exc:
@@ -2331,6 +2697,7 @@ def create_app(
                         cur["stage"] = "目标不存在"
                         cur["error"] = str(exc)
                         cur["error_status"] = 404
+                        cur["_cost_session"] = None
                         cur["updated_at"] = utc_now_iso()
                         cur["_ended_mono"] = time.monotonic()
             except Exception as exc:
@@ -2342,6 +2709,7 @@ def create_app(
                         cur["stage"] = "执行失败"
                         cur["error"] = str(exc)
                         cur["error_status"] = 500
+                        cur["_cost_session"] = None
                         cur["updated_at"] = utc_now_iso()
                         cur["_ended_mono"] = time.monotonic()
 
@@ -2369,7 +2737,7 @@ def create_app(
             return _serialize_job(rec, include_result=True)
 
     @app.post("/api/refresh/async", status_code=202)
-    def trigger_refresh_async(payload: RefreshRequest | None = None) -> dict[str, Any]:
+    def trigger_refresh_async(request: Request, payload: RefreshRequest | None = None) -> dict[str, Any]:
         req = payload or RefreshRequest()
         est = collector.estimate_scoped_refresh(
             scope_type=req.scope_type,
@@ -2403,6 +2771,13 @@ def create_app(
                     "estimate": est,
                 },
             )
+        b_confirmed, b_token = _extract_budget_confirm(request, req)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "refresh",
+            {**req.model_dump(), "scoped_estimate": est},
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
 
         scope_label = est.get("scope_label") or req.bu or "选定范围"
         est_sec = int(est.get("fast_mode_estimated_seconds") or est.get("estimated_seconds") or 45) if req.fast_mode else int(est.get("estimated_seconds") or 45)
@@ -2442,11 +2817,19 @@ def create_app(
             estimated_seconds=est_sec,
             runner=_run_refresh,
             meta={"scope_label": scope_label, "fast_mode": bool(req.fast_mode)},
+            cost_estimate=cost_est,
         )
 
     @app.post("/api/analytics/cluster/async", status_code=202)
-    def trigger_clustering_async(payload: ClusterRunRequest | None = None) -> dict[str, Any]:
+    def trigger_clustering_async(request: Request, payload: ClusterRunRequest | None = None) -> dict[str, Any]:
         req = payload or ClusterRunRequest()
+        b_confirmed, b_token = _extract_budget_confirm(request, req)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "cluster",
+            {"months": req.months, "use_llm_insights": req.use_llm_insights},
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
 
         def _run_cluster(set_stage: Any) -> dict[str, Any]:
             set_stage(f"并发加载近 {req.months} 个月归档向量并执行 UMAP / HDBSCAN 聚类...", 32)
@@ -2464,11 +2847,13 @@ def create_app(
             estimated_seconds=25,
             runner=_run_cluster,
             meta={"months": req.months},
+            cost_estimate=cost_est,
         )
 
     @app.post("/api/events/{event_id}/drilldown/async", status_code=202)
     def run_source_drilldown_async(
         event_id: str,
+        request: Request,
         payload: DrilldownRunRequest | None = None,
     ) -> dict[str, Any]:
         req = payload or DrilldownRunRequest()
@@ -2476,6 +2861,19 @@ def create_app(
         if not ev:
             raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found")
         ev_title = str(ev.get("title") or event_id)[:28]
+
+        b_confirmed, b_token = _extract_budget_confirm(request, req)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "drilldown",
+            {
+                "event_id": event_id,
+                "focus_entities": req.focus_entities,
+                "max_entities": req.max_entities,
+                "force_refresh": req.force_refresh,
+            },
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
 
         def _run_dd(set_stage: Any) -> dict[str, Any]:
             set_stage("正在识别实体、检索一年归档与实时联网发声...", 30)
@@ -2499,6 +2897,7 @@ def create_app(
             estimated_seconds=35,
             runner=_run_dd,
             meta={"event_id": event_id, "event_title": ev.get("title") or event_id},
+            cost_estimate=cost_est,
         )
 
     return app

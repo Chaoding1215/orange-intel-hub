@@ -274,6 +274,7 @@ class RetrievalClusterEngine:
                     f"严格遵守术语规范（Orange España / Orange Business / OMEA），禁止编造 URL。\n\n{digest}",
                     deep=False,
                     temperature=0.2,
+                    purpose="export_brief",
                 )
             except Exception as exc:
                 logger.warning("LLM brief synthesis skipped: %s", exc)
@@ -414,6 +415,7 @@ class RetrievalClusterEngine:
                     response_schema=ClusterInsightSchema,
                     deep=True,
                     temperature=0.2,
+                    purpose="cluster_insight",
                 )
                 return {
                     "cluster_name": out.get("cluster_name") or f"{top_bu} · {top_dim} 专题 #{cluster_id + 1}",
@@ -599,9 +601,17 @@ class RetrievalClusterEngine:
         ]
         insights_by_cid: dict[int, dict[str, Any]] = {}
         if non_noise_jobs:
+            from backend.budget_manager import bind_cost_session, get_active_cost_session
+
+            parent_cost_session = get_active_cost_session()
+
+            def _describe_with_session(cid_arg: int, evs_arg: list[dict[str, Any]]) -> dict[str, Any]:
+                with bind_cost_session(parent_cost_session):
+                    return self._describe_cluster(cid_arg, evs_arg, use_llm_insights=use_llm_insights)
+
             with ThreadPoolExecutor(max_workers=4) as pool:
                 futs = {
-                    cid: pool.submit(self._describe_cluster, cid, c_evs, use_llm_insights=use_llm_insights)
+                    cid: pool.submit(_describe_with_session, cid, c_evs)
                     for cid, c_evs in non_noise_jobs
                 }
                 for cid, fut in futs.items():

@@ -482,15 +482,18 @@ def save_watchlist(settings: Settings, watchlist: list[dict[str, Any]], *, stora
 
 
 def sync_configs_to_cloud(settings: Settings, *, force_overwrite: bool = False, storage: Any | None = None) -> dict[str, Any]:
-    """Ensure dynamic configs (watchlist.json, dimensions.json) exist on Google Drive."""
+    """Ensure dynamic configs (watchlist.json, dimensions.json, and budget_policy.json if present) exist on Google Drive."""
     store = storage if storage is not None else _get_cloud_config_storage(settings)
     if store is None:
         return {"synced": False, "reason": "STORAGE_BACKEND is not gdrive"}
 
     synced_files: list[str] = []
-    for name in ("watchlist.json", "dimensions.json"):
+    targets: list[tuple[str, Any]] = [("watchlist.json", []), ("dimensions.json", [])]
+    if (settings.config_dir / "budget_policy.json").exists():
+        targets.append(("budget_policy.json", {}))
+    for name, default_val in targets:
         rel = f"config/{name}"
-        local_data = read_json(settings.config_dir / name, default=[])
+        local_data = read_json(settings.config_dir / name, default=default_val)
         if force_overwrite or not store.exists(rel):
             store.write_json(rel, local_data)
             synced_files.append(rel)

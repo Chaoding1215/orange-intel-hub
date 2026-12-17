@@ -1,8 +1,10 @@
 {
-  "active_milestone": "PR #33（含 staging PR #32）已合入 main（1336103），触发生产 Cloud Build 发布：每日批处理全量预生成「新闻 + 对照」双 Tab 与 30 天单文件汇总包（analytics/analysis_bundle_30d.json + GET /api/analysis/bundle）、缓存命中零快照 I/O、前端后台静默预取实现展开研判双 Tab 0ms 直出、主看板卡片紧凑化（移除卡片内战略意义/未来影响与观点引句框）",
-  "staging_ahead_of_main_summary": [],
+  "active_milestone": "PR #34 已合入 staging 验证：修复生产首次 v5 全量预生成暴露的降级缓存污染与英文/导航碎片混入问题（禁止降级 heuristic 落盘并自动自愈历史脏缓存、过滤快照头与网页导航并禁止外语混入中文要点、批处理降为双并发限流 + 滑动窗口严格执行 budget_seconds 保障 analysis_bundle_30d.json 稳定落盘）",
+  "staging_ahead_of_main_summary": [
+    "PR #34：研判预生成稳健性修复（降级缓存拦截与自愈、快照头/导航与英文隔离、2并发限流 + 有界预算截断与汇总包稳健落盘，待 Staging 验证后经确认再合入 main）"
+  ],
   "pending_next_steps": [
-    "确认生产 Cloud Run 最新 Revision 构建部署完成，并按需执行一次生产 pregenerate-analysis Job 为存量活跃卡片生成双 Tab 汇总包",
+    "在 Staging 环境验证 PR #34 部署与 pregenerate-analysis 执行结果，确认后再将 staging 合入 main 发布生产并在生产自动治愈 Djoliba 等历史降级卡片",
     "后续独立规划并实现全站样式与配色主题功能模块"
   ],
   "production_state": {
