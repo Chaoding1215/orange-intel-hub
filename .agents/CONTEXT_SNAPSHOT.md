@@ -1,6 +1,6 @@
 # Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)
 
-> **Last Overwritten**: `2026-12-21 14:27 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
+> **Last Overwritten**: `2026-12-21 15:22 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
 
 ## 1. 当前焦点与待办 (Active Focus)
 - **当前阶段**: PR #40 已合入 main 重新触发生产构建（e29fe82；PR #39 已以 [skip ci] 同步至 staging 90579f3）：修复 Cloud Build step 1 python:3.12-slim 容器无 node 二进制导致的单测失败，正式发布 PR #37/#38 全套定时任务降本与主动余弦噪音过滤、1-1/1-2 合并防膨胀护栏（含漏跑 >30h 平滑放宽至 3 天）、Lane B 隔日/按周轮询、双 Tab 研判分级预生成及首屏焦点与日期跨度优化
@@ -9,15 +9,18 @@
 - **下一步**: 后续独立规划并实现全站样式与配色主题功能模块
 
 ## 2. 分支与发布拓扑 (Live Git & Runtime State)
-- **本地当前分支**: `dev`（工作区: `1 uncommitted file(s)`）
-- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）
-- **`dev`**: `ca26475 fix(ci): guard optional node probe in backend tests for python:3.12-slim Cloud Build`
+- **本地当前分支**: `dev`（工作区: `clean`）
+- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）；`dev` 领先 `origin/staging` 1 个提交
+- **`dev`**: `c919c34 chore(context): update snapshot after PR #39/#40 Cloud Build pytest fix [skip ci]`
 - **`origin/staging`**: `90579f3 Merge pull request #39 from Chaoding1215/dev [skip ci]`
 - **`origin/main`**: `e29fe82 Merge pull request #40 from Chaoding1215/staging`
 - **测试与语法**: Backend `44 collected (tests/test_backend_core.py)` | Frontend JS `OK (node --check, 2 script block)`
 - **Production Cloud Run**: `PR #40 merged to main (e29fe82, 2026-12-21; fixes Cloud Build pytest node guard on top of PR #37/#38 daily cost optimization, cosine noise filter, Lane B schedule, tiered pregen & focus priority/date span upgrades)` | Models: `fast=gemini-4-hydrogen / deep=gemini-4-neon`
 - **Search Stack**: `tavily+brave+serpapi (serpapi_enabled=true, monthly_budget=240)`
 - **Production Drive Health**: 52 active cards (48 active_14d + 4 cooling_30d), 0 errors, last daily run 2026-12-16T07:47:19Z
+
+### `dev` 领先 `origin/staging` 的提交
+- `c919c34 chore(context): update snapshot after PR #39/#40 Cloud Build pytest fix [skip ci]`
 
 ## 3. 最近 PR 记录 (Recent PRs)
 - #40 [`MERGED` → `main`] fix(ci): 修复 Cloud Build step 1 无 node 环境下单测失败并重新触发生产构建（PR #39）
