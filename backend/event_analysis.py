@@ -1633,7 +1633,7 @@ def rebuild_analysis_bundle_30d(
         parsed = _extract_cached_payload(cand, fp, require_llm=has_llm)
         if parsed is not None:
             an, srcs = parsed
-            if an.get("news_ready") and an.get("detail_ready"):
+            if an.get("news_ready") or an.get("detail_ready"):
                 items[eid] = _make_bundle_item(ev, fp, an, srcs or _extract_sources_meta_light(ev))
                 continue
 
@@ -1644,7 +1644,7 @@ def rebuild_analysis_bundle_30d(
             and _is_analysis_cache_acceptable(mem_hit["analysis"], require_llm=has_llm)
         ):
             an = mem_hit["analysis"]
-            if an.get("news_ready") and an.get("detail_ready"):
+            if an.get("news_ready") or an.get("detail_ready"):
                 srcs = mem_hit.get("sources") or _extract_sources_meta_light(ev)
                 items[eid] = _make_bundle_item(ev, fp, an, srcs)
                 continue
@@ -1663,7 +1663,7 @@ def rebuild_analysis_bundle_30d(
             if parsed_d is None:
                 return eid_val, None
             an_d, srcs_d = parsed_d
-            if not (an_d.get("news_ready") and an_d.get("detail_ready")):
+            if not (an_d.get("news_ready") or an_d.get("detail_ready")):
                 return eid_val, None
             return eid_val, _make_bundle_item(ev_obj, fp_val, an_d, srcs_d or _extract_sources_meta_light(ev_obj))
 
@@ -1762,33 +1762,44 @@ def pregenerate_event_analyses(
     event_ids: list[str],
     *,
     section: str = "all",
+    section_by_event_id: dict[str, str] | None = None,
     max_events: int | None = None,
     max_workers: int = 2,
     budget_seconds: float = 360.0,
     rebuild_bundle: bool = True,
 ) -> dict[str, Any]:
-    """Pre-generate BOTH News (新闻) and Detail (对照) analyses during daily batch / scoped jobs.
+    """Pre-generate News (新闻) and/or Detail (对照) analyses during daily batch / scoped jobs.
 
-    Idempotent, rate-limit friendly & strictly budget-bounded:
-    - Loads ``active_30d.json``, ``dimensions.json``, and existing ``analytics/analysis_bundle_30d.json``
-      ONCE up front.
-    - Uses ``max_workers=2`` with ``parallel_sections=False`` so at most 2 LLM requests run concurrently
-      (avoiding 6-way Gemini RPM spikes and 429 fallbacks).
-    - Uses a bounded sliding window (``FIRST_COMPLETED``) so ``budget_seconds`` is strictly respected
-      before submitting new tasks and ``analytics/analysis_bundle_30d.json`` is always written cleanly.
-    - Auto-heals any prior degraded ``heuristic`` cache files when ``has_llm=True``.
+    Supports tiered per-event section routing via ``section_by_event_id`` (e.g. ``"all"`` for today's
+    touched & ★4–5 high-priority cards, ``"news"`` for regular ★1–3 cards whose Detail tab loads on demand).
     """
     started = time.monotonic()
     req_section = str(section or "all").strip().lower()
     if req_section not in ("news", "detail", "all"):
         req_section = "all"
 
+    sec_map: dict[str, str] = {}
+    if isinstance(section_by_event_id, dict):
+        for k, v in section_by_event_id.items():
+            sv = str(v or "").strip().lower()
+            if sv in ("news", "detail", "all"):
+                sec_map[str(k).strip()] = sv
+
+    def _section_for(eid: str) -> str:
+        return sec_map.get(eid, req_section)
+
     unique_ids = list(dict.fromkeys(str(eid).strip() for eid in (event_ids or []) if str(eid).strip()))
     targets = unique_ids if max_events is None else unique_ids[: max(0, int(max_events))]
+    tiered_mode = bool(sec_map) and len({_section_for(eid) for eid in targets}) > 1
+    full_dual_targets_count = sum(1 for eid in targets if _section_for(eid) == "all")
+    news_only_targets_count = sum(1 for eid in targets if _section_for(eid) == "news")
 
     if not targets:
         return {
-            "section": req_section,
+            "section": "tiered" if tiered_mode else req_section,
+            "tiered_mode": tiered_mode,
+            "full_dual_targets_count": 0,
+            "news_only_targets_count": 0,
             "attempted": 0,
             "generated": 0,
             "cache_hits": 0,
@@ -1840,12 +1851,12 @@ def pregenerate_event_analyses(
     generated_items: dict[str, dict[str, Any]] = {}
     items_lock = threading.Lock()
 
-    want_news = req_section in ("news", "all")
-    want_detail = req_section in ("detail", "all")
-
     # Separate instant bundle hits from events that need disk check / generation
     pending_targets: list[str] = []
     for eid in targets:
+        ev_sec = _section_for(eid)
+        want_news = ev_sec in ("news", "all")
+        want_detail = ev_sec in ("detail", "all")
         ev_obj = active_by_id.get(eid)
         if ev_obj is not None and eid in bundle_items:
             fp = _compute_fingerprint(ev_obj, has_llm=has_llm, graph_min_sources=gmin)
@@ -1868,13 +1879,16 @@ def pregenerate_event_analyses(
 
     def _run_one(eid: str) -> str:
         with bind_cost_session(parent_cost_session):
+            ev_sec = _section_for(eid)
+            want_n = ev_sec in ("news", "all")
+            want_d = ev_sec in ("detail", "all")
             ev_obj = active_by_id.get(eid)
             res = build_event_analysis(
                 archive,
                 llm,
                 cfg,
                 eid,
-                section=req_section,
+                section=ev_sec,
                 force_refresh=False,
                 graph_min_sources=gmin,
                 preloaded_event=ev_obj,
@@ -1889,10 +1903,13 @@ def pregenerate_event_analyses(
             if an_res.get("degraded_fallback"):
                 return "failed"
             ev_res = res.get("event") or ev_obj
+            n_ready = (not want_n) or bool(an_res.get("news_ready"))
+            d_ready = (not want_d) or bool(an_res.get("detail_ready"))
             if (
                 ev_res
-                and an_res.get("news_ready")
-                and an_res.get("detail_ready")
+                and n_ready
+                and d_ready
+                and (an_res.get("news_ready") or an_res.get("detail_ready"))
                 and _is_analysis_cache_acceptable(an_res, require_llm=has_llm)
             ):
                 fp_res = _compute_fingerprint(ev_res, has_llm=has_llm, graph_min_sources=gmin)
@@ -1975,7 +1992,10 @@ def pregenerate_event_analyses(
 
     elapsed = round(time.monotonic() - started, 2)
     summary = {
-        "section": req_section,
+        "section": "tiered" if tiered_mode else req_section,
+        "tiered_mode": tiered_mode,
+        "full_dual_targets_count": full_dual_targets_count,
+        "news_only_targets_count": news_only_targets_count,
         "attempted": generated + cache_hits + failed,
         "generated": generated,
         "cache_hits": cache_hits,

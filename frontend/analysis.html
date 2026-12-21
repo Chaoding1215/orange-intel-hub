@@ -2372,13 +2372,17 @@
           renderSheet();
           const hasNews = Boolean(STATE.analysis && STATE.analysis.news_ready && STATE.analysis.news);
           const hasDetail = Boolean(STATE.analysis && STATE.analysis.detail_ready && STATE.analysis.detail);
-          if (hasNews && hasDetail) return;
+          if (hasNews && (STATE.activeTab !== "detail" || hasDetail)) return;
+          if (hasNews && STATE.activeTab === "detail" && !hasDetail) {
+            await ensureDetailLoaded(false);
+            return;
+          }
           await loadAllAnalysis(false);
           return;
         }
       }
 
-      // 2. Instant 0ms hydrate from pre-generated daily batch bundle (BOTH 新闻 & 对照 ready, 0 network calls!)
+      // 2. Instant 0ms hydrate from pre-generated daily batch bundle (News ready -> 0ms open; Detail loads lazily if tiered)
       const bundleHit = getCachedBundleAnalysis(EVENT_ID, expectedUpdatedAt);
       if (bundleHit && bundleHit.analysis && seedEvent) {
         applyAnalysisResponse(
@@ -2395,7 +2399,11 @@
         renderSheet();
         const hasNews = Boolean(STATE.analysis && STATE.analysis.news_ready && STATE.analysis.news);
         const hasDetail = Boolean(STATE.analysis && STATE.analysis.detail_ready && STATE.analysis.detail);
-        if (hasNews && hasDetail) return;
+        if (hasNews && (STATE.activeTab !== "detail" || hasDetail)) return;
+        if (hasNews && STATE.activeTab === "detail" && !hasDetail) {
+          await ensureDetailLoaded(false);
+          return;
+        }
         await loadAllAnalysis(false);
         return;
       }

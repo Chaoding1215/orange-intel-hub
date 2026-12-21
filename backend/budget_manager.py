@@ -57,6 +57,18 @@ DEFAULT_BUDGET_POLICY: dict[str, Any] = {
         "monthly_total_cap_eur": 30.0,
         "monthly_warn_ratio": 0.8,
         "degrade_trigger_ratio": 0.7,
+        "daily_search_days": 1,
+        "daily_block_stale_merge": True,
+        "daily_high_dup_official_only": True,
+        "daily_high_dup_similarity_threshold": 0.90,
+        "daily_high_dup_text_overlap_threshold": 0.72,
+        "daily_max_sources_per_card": 5,
+        "daily_noise_cosine_threshold": 0.55,
+        "daily_resynthesis_deep_min_importance": 4,
+        "daily_tavily_open_web_depth": "basic",
+        "daily_vendor_lane_schedule": "alternate_days",  # alternate_days | weekly | daily | off
+        "daily_pregen_tiered_enabled": True,
+        "daily_pregen_detail_min_importance": 4,
     },
     "pricing_usd_per_1m": {
         "gemini-4-hydrogen": {
@@ -274,6 +286,32 @@ def sanitize_policy(raw: dict[str, Any] | None) -> dict[str, Any]:
     bp["monthly_total_cap_eur"] = round(max(1.0, float(bp.get("monthly_total_cap_eur", 30.0))), 4)
     bp["monthly_warn_ratio"] = round(max(0.1, min(0.99, float(bp.get("monthly_warn_ratio", 0.8)))), 3)
     bp["degrade_trigger_ratio"] = round(max(0.1, min(0.99, float(bp.get("degrade_trigger_ratio", 0.7)))), 3)
+    bp["daily_search_days"] = int(max(1, min(7, int(bp.get("daily_search_days", 1)))))
+    bp["daily_block_stale_merge"] = bool(bp.get("daily_block_stale_merge", True))
+    bp["daily_high_dup_official_only"] = bool(bp.get("daily_high_dup_official_only", True))
+    bp["daily_high_dup_similarity_threshold"] = round(
+        max(0.75, min(0.99, float(bp.get("daily_high_dup_similarity_threshold", 0.90)))), 3
+    )
+    bp["daily_high_dup_text_overlap_threshold"] = round(
+        max(0.40, min(0.98, float(bp.get("daily_high_dup_text_overlap_threshold", 0.72)))), 3
+    )
+    bp["daily_max_sources_per_card"] = int(max(2, min(15, int(bp.get("daily_max_sources_per_card", 5)))))
+    bp["daily_noise_cosine_threshold"] = round(
+        max(0.0, min(0.95, float(bp.get("daily_noise_cosine_threshold", 0.55)))), 3
+    )
+    bp["daily_resynthesis_deep_min_importance"] = int(
+        max(1, min(6, int(bp.get("daily_resynthesis_deep_min_importance", 4))))
+    )
+    t_depth = str(bp.get("daily_tavily_open_web_depth") or "basic").strip().lower()
+    bp["daily_tavily_open_web_depth"] = t_depth if t_depth in ("basic", "advanced") else "basic"
+    v_sched = str(bp.get("daily_vendor_lane_schedule") or "alternate_days").strip().lower()
+    bp["daily_vendor_lane_schedule"] = (
+        v_sched if v_sched in ("alternate_days", "weekly", "daily", "off") else "alternate_days"
+    )
+    bp["daily_pregen_tiered_enabled"] = bool(bp.get("daily_pregen_tiered_enabled", True))
+    bp["daily_pregen_detail_min_importance"] = int(
+        max(1, min(6, int(bp.get("daily_pregen_detail_min_importance", 4))))
+    )
     pol["batch_policy"] = bp
 
     pricing = pol.get("pricing_usd_per_1m") or {}
@@ -1300,16 +1338,26 @@ class BudgetManager:
             active_wl = [w for w in wl if str(w.get("status", "")).upper() != "ARCHIVED"]
             wl_cnt = len(active_wl) if bu_filter == "ALL" else sum(1 for w in active_wl if w.get("primary_bu") == bu_filter)
 
-            cand_est = int(min(60, max(8, bu_cnt * 6 + wl_cnt * 2)))
+            bp = pol.get("batch_policy") or {}
+            search_days = max(1, int(bp.get("daily_search_days", 1)))
+            noise_thresh = float(bp.get("daily_noise_cosine_threshold", 0.55))
+            deep_min_imp = int(bp.get("daily_resynthesis_deep_min_importance", 4))
+
+            # Tighter same-day window + cosine noise filter cuts low-relevance/stale candidate extractions
+            base_per_bu = 4 if search_days <= 1 else 6
+            cand_est = int(min(45, max(6, bu_cnt * base_per_bu + wl_cnt * 2)))
+            if noise_thresh >= 0.45:
+                cand_est = int(max(5, round(cand_est * 0.80)))
             if economy_mode:
-                cand_est = int(max(6, round(cand_est * 0.75)))
-            followup_calls = 0 if (economy_mode or p.get("no_followup")) else min(3, max(1, bu_cnt // 2))
-            resyn_cnt = min(8, max(2, cand_est // 5))
-            pregen_cnt = min(15, max(4, cand_est // 2)) if economy_mode else min(28, max(8, cand_est))
+                cand_est = int(max(4, round(cand_est * 0.75)))
+            followup_calls = 0 if (economy_mode or p.get("no_followup")) else min(2, max(1, bu_cnt // 3))
+            resyn_cnt = min(5, max(1, cand_est // 6))
+            pregen_cnt = min(10, max(3, cand_est // 2)) if economy_mode else min(18, max(5, cand_est))
+            use_deep_resyn = (not economy_mode) and (deep_min_imp <= 5)
 
             steps.append(
                 self._step_cost(
-                    step=f"每日候选正文结构化提取（预计 {cand_est} 条）",
+                    step=f"每日候选正文结构化提取（预计 {cand_est} 条，{search_days}d 窗口）",
                     purpose="article_extract",
                     model=fast_m,
                     calls=cand_est,
@@ -1320,11 +1368,11 @@ class BudgetManager:
             )
             steps.append(
                 self._step_cost(
-                    step=f"每日语义向量化去重（预计 {cand_est} 条）",
+                    step=f"每日语义噪音初筛与去重向量化（预计 {cand_est + bu_cnt * 6} 条）",
                     purpose="embedding",
                     model=emb_m,
-                    calls=cand_est,
-                    avg_input_tokens=320,
+                    calls=cand_est + bu_cnt * 6,
+                    avg_input_tokens=260,
                     avg_output_tokens=0,
                     policy=pol,
                     is_local_free=is_local_emb,
@@ -1344,24 +1392,35 @@ class BudgetManager:
                 )
             steps.append(
                 self._step_cost(
-                    step=f"多源交叉重合成（{resyn_cnt} 条，{'经济降级 fast' if economy_mode else 'deep'}）",
+                    step=f"增量多源交叉重合成（{resyn_cnt} 条，{'fast' if not use_deep_resyn else f'★{deep_min_imp}+ deep'}）",
                     purpose="multi_source_resynthesis",
-                    model=fast_m if economy_mode else deep_m,
+                    model=deep_m if use_deep_resyn else fast_m,
                     calls=resyn_cnt,
-                    avg_input_tokens=4500,
-                    avg_output_tokens=1000,
-                    avg_thoughts_tokens=0 if economy_mode else 850,
+                    avg_input_tokens=4200,
+                    avg_output_tokens=950,
+                    avg_thoughts_tokens=700 if use_deep_resyn else 0,
                     policy=pol,
                 )
             )
+            pregen_tiered = bool(bp.get("daily_pregen_tiered_enabled", True))
+            pregen_detail_min_imp = int(bp.get("daily_pregen_detail_min_importance", 4))
+            pregen_calls = (
+                int(max(pregen_cnt, round(pregen_cnt * 1.35)))
+                if pregen_tiered
+                else pregen_cnt * 2
+            )
             steps.append(
                 self._step_cost(
-                    step=f"双 Tab 研判预生成（预计 {pregen_cnt} 条 × 2 段）",
+                    step=(
+                        f"分级研判预生成（预计 {pregen_cnt} 条，当日/★{pregen_detail_min_imp}+ 双 Tab，其余仅新闻）"
+                        if pregen_tiered
+                        else f"当日增量双 Tab 研判预生成（预计 {pregen_cnt} 条 × 2 段）"
+                    ),
                     purpose="analysis_news",
                     model=fast_m,
-                    calls=pregen_cnt * 2,
-                    avg_input_tokens=3200,
-                    avg_output_tokens=1000,
+                    calls=pregen_calls,
+                    avg_input_tokens=3000,
+                    avg_output_tokens=950,
                     policy=pol,
                 )
             )

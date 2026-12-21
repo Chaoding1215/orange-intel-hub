@@ -1313,7 +1313,64 @@
               </div>
             </div>
 
-            <h4 style="font-size:12.5px;font-weight:800;color:#334155;margin:10px 0 6px">2. 模型单价基准表（USD / 1M tokens，保存后立即生效）</h4>
+            <h4 style="font-size:12.5px;font-weight:800;color:#334155;margin:12px 0 6px">2. 定时任务降本与语义噪音过滤策略（Daily Job 生效）</h4>
+            <div class="oih-bgt-form-grid">
+              <div class="oih-bgt-field">
+                <label>定时任务默认检索天数（1=仅搜当日，减少旧闻）</label>
+                <input type="number" step="1" min="1" max="7" name="daily_search_days" value="${Number(bp.daily_search_days ?? 1)}" />
+              </div>
+              <div class="oih-bgt-field">
+                <label>语义余弦相似度噪音过滤阈值（0.00–0.95，0 为关闭）</label>
+                <input type="number" step="0.01" min="0" max="0.95" name="daily_noise_cosine_threshold" value="${Number(bp.daily_noise_cosine_threshold ?? 0.55).toFixed(2)}" />
+              </div>
+              <div class="oih-bgt-field">
+                <label>高度重复判定余弦阈值（仅官方渠道可合并）</label>
+                <input type="number" step="0.01" min="0.75" max="0.99" name="daily_high_dup_similarity_threshold" value="${Number(bp.daily_high_dup_similarity_threshold ?? 0.90).toFixed(2)}" />
+              </div>
+              <div class="oih-bgt-field">
+                <label>单卡片最大信源上限 / Open-Web 搜索深度</label>
+                <div style="display:flex;gap:8px">
+                  <input type="number" step="1" min="2" max="15" name="daily_max_sources_per_card" value="${Number(bp.daily_max_sources_per_card ?? 5)}" style="width:82px" title="单卡片非官方信源聚合上限" />
+                  <select name="daily_tavily_open_web_depth" style="flex:1">
+                    <option value="basic" ${(bp.daily_tavily_open_web_depth || "basic") === "basic" ? "selected" : ""}>basic（省 50% 额度）</option>
+                    <option value="advanced" ${bp.daily_tavily_open_web_depth === "advanced" ? "selected" : ""}>advanced（深度全文）</option>
+                  </select>
+                </div>
+              </div>
+              <div class="oih-bgt-field">
+                <label>Vendor 联合通稿车道（Lane B）轮询频率</label>
+                <select name="daily_vendor_lane_schedule">
+                  <option value="alternate_days" ${(bp.daily_vendor_lane_schedule || "alternate_days") === "alternate_days" ? "selected" : ""}>隔日轮询（推荐 · 省 50% Lane B）</option>
+                  <option value="weekly" ${bp.daily_vendor_lane_schedule === "weekly" ? "selected" : ""}>按周轮询（每周一 / 周四）</option>
+                  <option value="daily" ${bp.daily_vendor_lane_schedule === "daily" ? "selected" : ""}>每日执行</option>
+                  <option value="off" ${bp.daily_vendor_lane_schedule === "off" ? "selected" : ""}>关闭 Lane B</option>
+                </select>
+              </div>
+              <div class="oih-bgt-field">
+                <label>双 Tab 研判全量预生成重要度门槛（低优仅预生成新闻 Tab）</label>
+                <select name="daily_pregen_detail_min_importance">
+                  <option value="4" ${Number(bp.daily_pregen_detail_min_importance ?? 4) === 4 ? "selected" : ""}>★4–5 高优 + 当日增量双 Tab（推荐）</option>
+                  <option value="5" ${Number(bp.daily_pregen_detail_min_importance ?? 4) === 5 ? "selected" : ""}>仅 ★5 + 当日增量双 Tab（极致省费）</option>
+                  <option value="3" ${Number(bp.daily_pregen_detail_min_importance ?? 4) === 3 ? "selected" : ""}>★3–5 + 当日增量双 Tab</option>
+                </select>
+              </div>
+              <div class="oih-bgt-field" style="grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:14px;padding-top:4px">
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;color:#1E293B">
+                  <input type="checkbox" name="daily_block_stale_merge" ${bp.daily_block_stale_merge !== false ? "checked" : ""} />
+                  <span>发布日期早于定时任务当天的信源不参与合并（漏跑 &gt;30h 自动平滑放宽至最多 3 天）</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;color:#1E293B">
+                  <input type="checkbox" name="daily_high_dup_official_only" ${bp.daily_high_dup_official_only !== false ? "checked" : ""} />
+                  <span>新信源与已有信源内容高度重复时，仅保留官方渠道参与合并</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;color:#1E293B">
+                  <input type="checkbox" name="daily_pregen_tiered_enabled" ${bp.daily_pregen_tiered_enabled !== false ? "checked" : ""} />
+                  <span>启用双 Tab 研判分级预生成（普通卡片仅预生成「新闻」，「对照」点开按需生成）</span>
+                </label>
+              </div>
+            </div>
+
+            <h4 style="font-size:12.5px;font-weight:800;color:#334155;margin:10px 0 6px">3. 模型单价基准表（USD / 1M tokens，保存后立即生效）</h4>
             <table class="oih-bgt-table">
               <thead><tr><th>模型名</th><th>输入 \$/1M</th><th>输出/思考 \$/1M</th><th>缓存输入 \$/1M</th></tr></thead>
               <tbody>
@@ -1384,6 +1441,16 @@
               daily_run_hard_cap_eur: Number(fd.get("daily_run_hard_cap_eur") || 1.5),
               daily_total_cap_eur: Number(fd.get("daily_total_cap_eur") || 3.0),
               monthly_total_cap_eur: Number(fd.get("monthly_total_cap_eur") || 30.0),
+              daily_search_days: Number(fd.get("daily_search_days") || 1),
+              daily_noise_cosine_threshold: Number(fd.get("daily_noise_cosine_threshold") ?? 0.55),
+              daily_high_dup_similarity_threshold: Number(fd.get("daily_high_dup_similarity_threshold") || 0.90),
+              daily_max_sources_per_card: Number(fd.get("daily_max_sources_per_card") || 5),
+              daily_tavily_open_web_depth: String(fd.get("daily_tavily_open_web_depth") || "basic"),
+              daily_vendor_lane_schedule: String(fd.get("daily_vendor_lane_schedule") || "alternate_days"),
+              daily_pregen_detail_min_importance: Number(fd.get("daily_pregen_detail_min_importance") || 4),
+              daily_block_stale_merge: Boolean(form.querySelector('input[name="daily_block_stale_merge"]')?.checked),
+              daily_high_dup_official_only: Boolean(form.querySelector('input[name="daily_high_dup_official_only"]')?.checked),
+              daily_pregen_tiered_enabled: Boolean(form.querySelector('input[name="daily_pregen_tiered_enabled"]')?.checked),
             },
             pricing_usd_per_1m: pricingPatch,
           };
