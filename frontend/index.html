@@ -2393,8 +2393,8 @@
 
         <div class="archive-filters-grid">
           <div>
-            <div class="filter-label">业务板块 (BU)</div>
-            <select id="arch-bu" class="select">
+            <div class="filter-label">业务板块 (主板块)</div>
+            <select id="arch-bu" class="select" onchange="markArchiveFiltersDirty()">
               <option value="ALL">全部板块</option>
               <option value="GROUP">GROUP · 集团整体</option>
               <option value="FRANCE">FRANCE · 法国</option>
@@ -2405,11 +2405,11 @@
           </div>
           <div>
             <div class="filter-label">内容维度</div>
-            <select id="arch-dim" class="select"></select>
+            <select id="arch-dim" class="select" onchange="markArchiveFiltersDirty()"></select>
           </div>
           <div>
             <div class="filter-label">信源渠道</div>
-            <select id="arch-channel" class="select">
+            <select id="arch-channel" class="select" onchange="markArchiveFiltersDirty()">
               <option value="ALL">全部渠道</option>
               <option value="OFFICIAL">官方发布</option>
               <option value="PARTNER">合作伙伴/监管</option>
@@ -2420,15 +2420,15 @@
           </div>
           <div>
             <div class="filter-label">起始日期</div>
-            <input type="date" id="arch-date-from" class="input" />
+            <input type="date" id="arch-date-from" class="input" onchange="markArchiveFiltersDirty()" />
           </div>
           <div>
             <div class="filter-label">截止日期</div>
-            <input type="date" id="arch-date-to" class="input" />
+            <input type="date" id="arch-date-to" class="input" onchange="markArchiveFiltersDirty()" />
           </div>
           <div>
             <div class="filter-label">最低星级</div>
-            <select id="arch-min-imp" class="select">
+            <select id="arch-min-imp" class="select" onchange="markArchiveFiltersDirty()">
               <option value="1">全部 (★1+)</option>
               <option value="3">★3+</option>
               <option value="4">★4+ 高优</option>
@@ -2440,13 +2440,29 @@
         <div class="archive-search-row">
           <div>
             <div class="filter-label">SQL 关键词过滤（回车直查）</div>
-            <input type="text" id="arch-keyword" class="input" placeholder="如：Orange España、铜缆退网、Mistral..." onkeydown="if(event.key==='Enter') runArchiveQuery()" />
+            <input type="text" id="arch-keyword" class="input" placeholder="如：Orange España、铜缆退网、Mistral..." oninput="markArchiveFiltersDirty()" onkeydown="if(event.key==='Enter') runArchiveQuery()" />
           </div>
           <div>
             <div class="filter-label">语义向量重排查询（可选，回车直查）</div>
-            <input type="text" id="arch-semantic" class="input" placeholder="如：欧洲主权云政企合规进展 / 非洲卫星回传合作..." onkeydown="if(event.key==='Enter') runArchiveQuery()" />
+            <input type="text" id="arch-semantic" class="input" placeholder="如：欧洲主权云政企合规进展 / 非洲卫星回传合作..." oninput="markArchiveFiltersDirty()" onkeydown="if(event.key==='Enter') runArchiveQuery()" />
           </div>
-          <button id="btn-run-archive-query" class="btn btn-primary" onclick="runArchiveQuery()">🔍 执行 DuckDB 混合回调</button>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <button id="btn-run-archive-query" class="btn btn-primary" onclick="runArchiveQuery()">🔍 执行 DuckDB 混合回调</button>
+            <button type="button" class="btn btn-outline" onclick="resetArchiveFilters()" title="重置所有历史归档筛选条件并重新查询">重置</button>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;flex-wrap:wrap;gap:8px">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-secondary);cursor:pointer;user-select:none" title="默认严格仅返回所选主板块 (primary_bu)；勾选后同时包含跨板块关联 (related_bus) 命中的情报">
+              <input type="checkbox" id="arch-include-related" onchange="markArchiveFiltersDirty()" />
+              包含跨板块关联 (related_bus)
+            </label>
+            <span id="arch-dirty-hint" style="display:none;font-size:11.5px;font-weight:700;color:#B45309;background:#FFFBEB;border:1px solid #FDE68A;padding:2px 8px;border-radius:999px">
+              ⚠️ 筛选条件已变更，请点击「执行 DuckDB 混合回调」刷新列表
+            </span>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-muted)">默认严格匹配主板块与全部已选条件</div>
         </div>
 
         <div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px">
@@ -2467,10 +2483,17 @@
             全选当前结果
           </label>
           <span style="font-size:12.5px;color:var(--text-secondary)">
-            命中 <strong id="arch-total-count">0</strong> 条 · 已勾选 <strong id="arch-selected-count" style="color:var(--orange-dark)">0</strong> 条
+            命中 <strong id="arch-total-count">0</strong> 条<span id="arch-truncated-hint" style="display:none;color:#B45309;font-weight:700"></span> · 已勾选 <strong id="arch-selected-count" style="color:var(--orange-dark)">0</strong> 条
           </span>
+          <span id="arch-applied-summary" style="display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11.5px"></span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <select id="arch-sort" class="select" style="width:auto" onchange="onArchiveSortChange()" title="排序方式与实时情报看板保持一致">
+            <option value="date_desc">按发布时间降序</option>
+            <option value="imp_desc">按重要度星级降序</option>
+            <option value="density_desc">按信息密度降序</option>
+            <option value="semantic_desc" id="arch-sort-semantic-opt" style="display:none" disabled>按语义相似度降序</option>
+          </select>
           <button class="btn btn-sm btn-outline" id="btn-arch-mode-timeline" onclick="setArchiveMode('timeline')">时间轴视图</button>
           <button class="btn btn-sm btn-outline" id="btn-arch-mode-table" onclick="setArchiveMode('table')">表格视图</button>
           <button class="btn btn-sm btn-orange" id="btn-export-brief" onclick="exportSelectedBrief()">📑 一键导出勾选简报 (MD)</button>
@@ -2478,6 +2501,7 @@
       </div>
 
       <div id="arch-results-container"></div>
+      <nav class="live-pagination-bar" id="arch-pagination-bar" aria-label="历史归档结果分页" style="display:none"></nav>
 
       <!-- Archived Watchlist Recovery Panel -->
       <div class="archived-wl-box">
@@ -2873,6 +2897,16 @@
       analyticsCollapsed: Boolean(INITIAL_PREFS.analyticsCollapsed),
       headerManualExpanded: false,
       archiveResults: [],
+      archiveTotalMatched: 0,
+      archiveAppliedFilters: null,
+      archiveSemanticReranked: false,
+      archivePage: 1,
+      archivePageSize: [10, 20, 50].includes(Number(INITIAL_PREFS.archivePageSize)) ? Number(INITIAL_PREFS.archivePageSize) : 10,
+      archiveSort: ["date_desc", "imp_desc", "density_desc"].includes(INITIAL_PREFS.archiveSort) ? INITIAL_PREFS.archiveSort : "date_desc",
+      archiveQueriedOnce: false,
+      archiveQuerySeq: 0,
+      archiveAbortController: null,
+      pendingArchDim: null,
       archiveMode: INITIAL_PREFS.archiveMode || "timeline",
       archiveSelectedIds: new Set(),
       selectedClusterId: null,
@@ -2900,6 +2934,8 @@
             watchlistCollapsed: APP.watchlistCollapsed,
             analyticsCollapsed: APP.analyticsCollapsed,
             archiveMode: APP.archiveMode,
+            archivePageSize: APP.archivePageSize,
+            archiveSort: ["date_desc", "imp_desc", "density_desc"].includes(APP.archiveSort) ? APP.archiveSort : "date_desc",
             hideClusterNoise: APP.hideClusterNoise,
             starredIds: [...APP.starredIds].slice(-300),
             readIds: [...APP.readIds].slice(-500),
@@ -3201,6 +3237,10 @@
         tBtn.className = APP.archiveMode === "timeline" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
         tblBtn.className = APP.archiveMode === "table" ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
       }
+      const archSortEl = document.getElementById("arch-sort");
+      if (archSortEl && ["date_desc", "imp_desc", "density_desc"].includes(APP.archiveSort)) {
+        archSortEl.value = APP.archiveSort;
+      }
       updateRefreshButtonLabel();
       updateBatchArchiveButton();
       initStickyHeaderObserver();
@@ -3470,7 +3510,7 @@
       }
     }
 
-    function switchView(viewName) {
+    function switchView(viewName, options = {}) {
       APP.activeView = viewName;
       document.querySelectorAll(".view-tab").forEach(btn => {
         btn.classList.toggle("active", btn.dataset.view === viewName);
@@ -3478,8 +3518,11 @@
       document.querySelectorAll(".view-section").forEach(sec => {
         sec.classList.toggle("active", sec.id === `view-${viewName}`);
       });
-      if (viewName === "archive" && APP.archiveResults.length === 0) {
-        runArchiveQuery();
+      if (viewName === "archive" && !APP.archiveQueriedOnce) {
+        runArchiveQuery({
+          keepPage: Boolean(options && options.keepArchivePage),
+          preserveSort: Boolean(options && options.preserveArchiveSort),
+        });
       }
       if (viewName === "cluster") {
         renderClusterView();
@@ -4559,10 +4602,12 @@
 
       // Sync Archive Dimension select as well
       const archDimSel = document.getElementById("arch-dim");
-      const prevVal = archDimSel.value || "ALL";
+      const prevVal = APP.pendingArchDim || archDimSel.value || "ALL";
       archDimSel.innerHTML = `<option value="ALL">全部维度</option>` +
         dims.map(d => `<option value="${esc(d.code)}">${esc(d.label)} (${esc(d.code)})</option>`).join("");
-      archDimSel.value = prevVal;
+      const hasPrev = [...archDimSel.options].some(o => o.value === prevVal);
+      archDimSel.value = hasPrev ? prevVal : "ALL";
+      APP.pendingArchDim = null;
     }
 
     function toggleDimFilter(code, checked) {
@@ -6390,39 +6435,310 @@
     // =========================================================================
     // Historical Archive Retrieval (DuckDB + Semantic + Brief Export)
     // =========================================================================
-    async function runArchiveQuery() {
+    function getArchiveDimensionLabel(code) {
+      const c = String(code || "").trim().toUpperCase();
+      if (!c) return "";
+      const dims = (APP.dashboard && APP.dashboard.dimensions) || [];
+      const found = dims.find(d => String(d.code || "").trim().toUpperCase() === c);
+      return found ? found.label : c;
+    }
+
+    function markArchiveFiltersDirty() {
+      const hint = document.getElementById("arch-dirty-hint");
+      if (hint && APP.archiveQueriedOnce) {
+        hint.style.display = "inline-flex";
+      }
+    }
+
+    function clearArchiveFiltersDirty() {
+      const hint = document.getElementById("arch-dirty-hint");
+      if (hint) hint.style.display = "none";
+    }
+
+    function resetArchiveFilters() {
+      const setVal = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.value = val;
+      };
+      setVal("arch-bu", "ALL");
+      setVal("arch-dim", "ALL");
+      setVal("arch-channel", "ALL");
+      setVal("arch-date-from", "");
+      setVal("arch-date-to", "");
+      setVal("arch-min-imp", "1");
+      setVal("arch-keyword", "");
+      setVal("arch-semantic", "");
+      const incEl = document.getElementById("arch-include-related");
+      if (incEl) incEl.checked = false;
+      APP.pendingArchDim = null;
+      clearArchiveFiltersDirty();
+      runArchiveQuery();
+    }
+
+    function renderArchiveAppliedSummary(applied) {
+      const el = document.getElementById("arch-applied-summary");
+      if (!el) return;
+      if (!applied || typeof applied !== "object") {
+        el.innerHTML = "";
+        return;
+      }
+      const tags = [];
+      if (applied.bu && applied.bu !== "ALL") {
+        const buPrefix = applied.include_related_bu ? "主/关联板块" : "主板块";
+        tags.push(`${buPrefix}: ${applied.bu}`);
+      }
+      if (applied.dimension && applied.dimension !== "ALL") {
+        tags.push(`维度: ${getArchiveDimensionLabel(applied.dimension)}`);
+      }
+      if (applied.source_channel && applied.source_channel !== "ALL") {
+        tags.push(`渠道: ${CHANNEL_LABELS[applied.source_channel] || applied.source_channel}`);
+      }
+      if (applied.date_from || applied.date_to) {
+        tags.push(`日期: ${applied.date_from || "不限"} ~ ${applied.date_to || "不限"}`);
+      }
+      if (Number(applied.min_importance || 1) > 1) {
+        tags.push(`星级: ★${applied.min_importance}+`);
+      }
+      if (applied.keyword) {
+        tags.push(`关键词: ${applied.keyword}`);
+      }
+      if (applied.semantic_query) {
+        tags.push(`语义重排: ${applied.semantic_query}`);
+      }
+      if (!tags.length) {
+        el.innerHTML = `<span class="badge badge-dim">条件: 全量历史归档</span>`;
+        return;
+      }
+      el.innerHTML = tags.map(t => `<span class="badge badge-dim">${esc(t)}</span>`).join("");
+    }
+
+    function getArchiveSortMode() {
+      const el = document.getElementById("arch-sort");
+      return (el && el.value) || APP.archiveSort || "date_desc";
+    }
+
+    function syncArchiveSortSelect(semanticReranked, autoSelectSemantic = false) {
+      APP.archiveSemanticReranked = Boolean(semanticReranked);
+      const sel = document.getElementById("arch-sort");
+      const semOpt = document.getElementById("arch-sort-semantic-opt");
+      if (!sel || !semOpt) return;
+      if (APP.archiveSemanticReranked) {
+        semOpt.style.display = "";
+        semOpt.disabled = false;
+        if (autoSelectSemantic) {
+          sel.value = "semantic_desc";
+        }
+      } else {
+        semOpt.style.display = "none";
+        semOpt.disabled = true;
+        if (sel.value === "semantic_desc") {
+          sel.value = ["date_desc", "imp_desc", "density_desc"].includes(APP.archiveSort) ? APP.archiveSort : "date_desc";
+        }
+      }
+    }
+
+    function onArchiveSortChange() {
+      const mode = getArchiveSortMode();
+      if (["date_desc", "imp_desc", "density_desc"].includes(mode)) {
+        APP.archiveSort = mode;
+        savePrefs();
+      }
+      APP.archivePage = 1;
+      renderArchiveResults();
+    }
+
+    function onArchivePageSizeChange(newSize) {
+      const sz = Number(newSize);
+      APP.archivePageSize = [10, 20, 50].includes(sz) ? sz : 10;
+      APP.archivePage = 1;
+      savePrefs();
+      renderArchiveResults();
+    }
+
+    function goToArchivePage(page) {
+      APP.archivePage = Math.max(1, Number(page) || 1);
+      renderArchiveResults();
+      const anchor = document.querySelector("#view-archive .feed-toolbar");
+      if (anchor && typeof anchor.scrollIntoView === "function") {
+        anchor.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+
+    function sortArchiveResults(rows) {
+      const sortMode = getArchiveSortMode();
+      const effectiveSortTime = (ev) => {
+        const latestDay = String(ev.latest_source_date || ev.published_date || "").slice(0, 10);
+        const pubAt = String(ev.published_at || "");
+        if (latestDay && (!pubAt || latestDay > pubAt.slice(0, 10))) {
+          return `${latestDay}T23:59:59Z`;
+        }
+        return pubAt || (latestDay ? `${latestDay}T00:00:00Z` : "");
+      };
+      const compareArchiveEvents = (a, b) => {
+        if (sortMode === "semantic_desc" && APP.archiveSemanticReranked) {
+          const sa = (a.semantic_score !== undefined && a.semantic_score !== null) ? Number(a.semantic_score) : -1;
+          const sb = (b.semantic_score !== undefined && b.semantic_score !== null) ? Number(b.semantic_score) : -1;
+          if (sb !== sa) return sb - sa;
+          return effectiveSortTime(b).localeCompare(effectiveSortTime(a));
+        }
+        if (sortMode === "imp_desc") {
+          return (Number(b.importance || 0) - Number(a.importance || 0))
+            || (Number(b.info_density_score || 0) - Number(a.info_density_score || 0))
+            || effectiveSortTime(b).localeCompare(effectiveSortTime(a));
+        }
+        if (sortMode === "density_desc") {
+          return (Number(b.info_density_score || 0) - Number(a.info_density_score || 0))
+            || effectiveSortTime(b).localeCompare(effectiveSortTime(a))
+            || (Number(b.importance || 0) - Number(a.importance || 0));
+        }
+        return effectiveSortTime(b).localeCompare(effectiveSortTime(a))
+          || (Number(b.importance || 0) - Number(a.importance || 0));
+      };
+      return [...rows].sort(compareArchiveEvents);
+    }
+
+    function renderArchivePaginationBar({ page, totalPages, totalItems, pageSize }) {
+      const bar = document.getElementById("arch-pagination-bar");
+      if (!bar) return;
+      if (!totalItems) {
+        bar.style.display = "none";
+        bar.innerHTML = "";
+        return;
+      }
+
+      const startNum = (page - 1) * pageSize + 1;
+      const endNum = Math.min(totalItems, page * pageSize);
+
+      const pagesToShow = new Set([1, totalPages, page - 1, page, page + 1].filter(p => p >= 1 && p <= totalPages));
+      const sortedPages = [...pagesToShow].sort((a, b) => a - b);
+      let pageBtns = "";
+      let prevP = 0;
+      for (const p of sortedPages) {
+        if (prevP && p - prevP > 1) {
+          pageBtns += `<span class="pagination-ellipsis">…</span>`;
+        }
+        pageBtns += `<button type="button" class="pagination-btn ${p === page ? "active" : ""}" onclick="goToArchivePage(${p})">${p}</button>`;
+        prevP = p;
+      }
+
+      const sortLabels = {
+        date_desc: "按发布时间降序",
+        imp_desc: "按重要度星级降序",
+        density_desc: "按信息密度降序",
+        semantic_desc: "按语义相似度降序",
+      };
+      const curSortLabel = sortLabels[getArchiveSortMode()] || "按发布时间降序";
+
+      bar.style.display = "flex";
+      bar.innerHTML = `
+        <div class="pagination-meta">
+          <span>显示第 <strong>${startNum}–${endNum}</strong> 条 / 共 <strong>${totalItems}</strong> 条（第 <strong>${page}</strong> / ${totalPages} 页）</span>
+          <span>排序：${esc(curSortLabel)}</span>
+          <label style="display:inline-flex;align-items:center;gap:4px">
+            每页
+            <select class="select" style="width:auto;padding:2px 6px;font-size:11.5px;height:26px" onchange="onArchivePageSizeChange(this.value)">
+              <option value="10" ${pageSize === 10 ? "selected" : ""}>10 条</option>
+              <option value="20" ${pageSize === 20 ? "selected" : ""}>20 条</option>
+              <option value="50" ${pageSize === 50 ? "selected" : ""}>50 条</option>
+            </select>
+          </label>
+        </div>
+        <div class="pagination-controls">
+          <button type="button" class="pagination-btn" onclick="goToArchivePage(1)" ${page <= 1 ? "disabled" : ""} title="第一页">«</button>
+          <button type="button" class="pagination-btn" onclick="goToArchivePage(${page - 1})" ${page <= 1 ? "disabled" : ""}>‹ 上一页</button>
+          ${pageBtns}
+          <button type="button" class="pagination-btn" onclick="goToArchivePage(${page + 1})" ${page >= totalPages ? "disabled" : ""}>下一页 ›</button>
+          <button type="button" class="pagination-btn" onclick="goToArchivePage(${totalPages})" ${page >= totalPages ? "disabled" : ""} title="最后一页">»</button>
+        </div>
+      `;
+    }
+
+    async function runArchiveQuery(options = {}) {
+      const keepPage = Boolean(options && options.keepPage);
+      const preserveSort = Boolean(options && options.preserveSort);
+      const dateFrom = (document.getElementById("arch-date-from").value || "").trim();
+      const dateTo = (document.getElementById("arch-date-to").value || "").trim();
+      if (dateFrom && dateTo && dateFrom > dateTo) {
+        showToast("起始日期不能晚于截止日期，请调整后重试", "error");
+        return;
+      }
+
       const btn = document.getElementById("btn-run-archive-query");
+      const seq = ++APP.archiveQuerySeq;
+      if (APP.archiveAbortController) {
+        try { APP.archiveAbortController.abort(); } catch {}
+      }
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      APP.archiveAbortController = controller;
+
       btn.disabled = true;
       btn.textContent = "⏳ 查询中...";
+      clearArchiveFiltersDirty();
       try {
+        const dimEl = document.getElementById("arch-dim");
+        const incEl = document.getElementById("arch-include-related");
+        const curSort = getArchiveSortMode();
+        const sqlSortBy = ["date_desc", "imp_desc", "density_desc"].includes(curSort) ? curSort : "date_desc";
         const body = {
-          bu: document.getElementById("arch-bu").value,
-          dimension: document.getElementById("arch-dim").value || "ALL",
-          source_channel: document.getElementById("arch-channel").value,
-          date_from: document.getElementById("arch-date-from").value || null,
-          date_to: document.getElementById("arch-date-to").value || null,
+          bu: document.getElementById("arch-bu").value || "ALL",
+          include_related_bu: Boolean(incEl && incEl.checked),
+          dimension: (dimEl && dimEl.value) || APP.pendingArchDim || "ALL",
+          source_channel: document.getElementById("arch-channel").value || "ALL",
+          date_from: dateFrom || null,
+          date_to: dateTo || null,
           min_importance: Number(document.getElementById("arch-min-imp").value || 1),
           keyword: document.getElementById("arch-keyword").value.trim() || null,
           semantic_query: document.getElementById("arch-semantic").value.trim() || null,
-          limit: 100,
+          sort_by: sqlSortBy,
+          limit: 500,
         };
         const res = await apiFetch("/api/archive/query", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
+          ...(controller ? { signal: controller.signal } : {}),
         });
-        APP.archiveResults = res.events || [];
+        // Discard stale responses if a newer query has already been triggered
+        if (seq !== APP.archiveQuerySeq) return;
+
+        APP.archiveQueriedOnce = true;
+        APP.archiveResults = Array.isArray(res.events) ? res.events : [];
+        APP.archiveTotalMatched = Number(res.total_matched ?? res.total ?? APP.archiveResults.length);
+        APP.archiveAppliedFilters = res.applied_filters || body;
+        if (!keepPage) {
+          APP.archivePage = 1;
+        }
+        syncArchiveSortSelect(Boolean(res.semantic_reranked), Boolean(res.semantic_reranked) && !preserveSort);
         APP.archiveSelectedIds.clear();
         document.getElementById("arch-select-all").checked = false;
         document.getElementById("arch-sql-display").textContent = res.executed_sql || "";
         document.getElementById("arch-semantic-badge").style.display = res.semantic_reranked ? "inline-flex" : "none";
         document.getElementById("arch-total-count").textContent = res.total || 0;
+        const truncEl = document.getElementById("arch-truncated-hint");
+        if (truncEl) {
+          if (res.truncated && APP.archiveTotalMatched > APP.archiveResults.length) {
+            truncEl.textContent = `（仅展示前 ${APP.archiveResults.length} / 共 ${APP.archiveTotalMatched} 条）`;
+            truncEl.style.display = "inline";
+          } else {
+            truncEl.textContent = "";
+            truncEl.style.display = "none";
+          }
+        }
+        renderArchiveAppliedSummary(APP.archiveAppliedFilters);
         renderArchiveResults();
       } catch (err) {
+        if (seq !== APP.archiveQuerySeq) return;
+        if (err && (err.name === "AbortError" || err.budgetCancelled)) {
+          if (err.budgetCancelled) showToast(err.message || "已取消语义重排检索", "info");
+          return;
+        }
         showToast(`归档查询失败: ${err.message}`, "error");
       } finally {
-        btn.disabled = false;
-        btn.textContent = "🔍 执行 DuckDB 混合回调";
+        if (seq === APP.archiveQuerySeq) {
+          APP.archiveAbortController = null;
+          btn.disabled = false;
+          btn.textContent = "🔍 执行 DuckDB 混合回调";
+        }
       }
     }
 
@@ -6438,6 +6754,10 @@
       if (checked) APP.archiveSelectedIds.add(id);
       else APP.archiveSelectedIds.delete(id);
       document.getElementById("arch-selected-count").textContent = APP.archiveSelectedIds.size;
+      const selAll = document.getElementById("arch-select-all");
+      if (selAll) {
+        selAll.checked = APP.archiveResults.length > 0 && APP.archiveSelectedIds.size === APP.archiveResults.length;
+      }
     }
 
     function toggleArchiveSelectAll(checked) {
@@ -6450,11 +6770,33 @@
     function renderArchiveResults() {
       document.getElementById("arch-selected-count").textContent = APP.archiveSelectedIds.size;
       const container = document.getElementById("arch-results-container");
-      const rows = APP.archiveResults;
-      if (!rows.length) {
+      const rawRows = APP.archiveResults || [];
+      if (!rawRows.length) {
         container.innerHTML = `<div class="empty-state">当前归档条件下暂无记录。</div>`;
+        renderArchivePaginationBar({ page: 1, totalPages: 1, totalItems: 0, pageSize: APP.archivePageSize || 10 });
         return;
       }
+
+      const sortedRows = sortArchiveResults(rawRows);
+      const pageSize = Math.max(1, Number(APP.archivePageSize || 10));
+      const totalPages = Math.max(1, Math.ceil(sortedRows.length / pageSize));
+      APP.archivePage = Math.max(1, Math.min(Number(APP.archivePage || 1), totalPages));
+      const startIdx = (APP.archivePage - 1) * pageSize;
+      const rows = sortedRows.slice(startIdx, startIdx + pageSize);
+
+      const applied = APP.archiveAppliedFilters || {};
+      const appliedBu = (applied.bu && applied.bu !== "ALL") ? String(applied.bu).toUpperCase() : "";
+      const hasSemanticScore = ev => ev.semantic_score !== undefined && ev.semantic_score !== null && Number.isFinite(Number(ev.semantic_score));
+      const hasDensityScore = ev => ev.info_density_score !== undefined && ev.info_density_score !== null && Number.isFinite(Number(ev.info_density_score));
+      const renderCrossBuBadge = ev => {
+        if (!appliedBu || !applied.include_related_bu) return "";
+        if (String(ev.primary_bu || "").toUpperCase() === appliedBu) return "";
+        return `<span class="badge badge-cooling" style="margin-left:4px" title="该条主板块为 ${esc(ev.primary_bu)}，通过关联板块 (related_bus) 命中 ${esc(appliedBu)}">关联: ${esc(appliedBu)}</span>`;
+      };
+      const renderDimBadges = ev => {
+        const dims = Array.isArray(ev.dimensions) ? ev.dimensions : [];
+        return dims.slice(0, 3).map(d => `<span class="badge badge-dim" style="font-size:10.5px">${esc(getArchiveDimensionLabel(d))}</span>`).join("");
+      };
 
       if (APP.archiveMode === "table") {
         container.innerHTML = `
@@ -6463,9 +6805,9 @@
               <tr>
                 <th style="width:34px">选</th>
                 <th style="width:95px">日期</th>
-                <th style="width:82px">板块</th>
+                <th style="width:96px">板块</th>
                 <th>标题与要点</th>
-                <th style="width:80px">重要度</th>
+                <th style="width:94px">重要度 / 密度</th>
                 <th style="width:110px">渠道 / 信源</th>
                 <th style="width:90px">操作</th>
               </tr>
@@ -6473,17 +6815,26 @@
             <tbody>
               ${rows.map(ev => `
                 <tr>
-                  <td><input type="checkbox" ${APP.archiveSelectedIds.has(ev.event_id) ? "checked" : ""} onchange="toggleArchiveSelect('${esc(ev.event_id)}', this.checked)" /></td>
+                  <td><input type="checkbox" ${APP.archiveSelectedIds.has(ev.event_id) ? "checked" : ""} onchange="toggleArchiveSelect(${jsArg(ev.event_id)}, this.checked)" /></td>
                   <td style="font-family:var(--font-mono);font-size:11.5px">${esc(ev.published_date)}</td>
-                  <td><span class="badge badge-bu-${esc(ev.primary_bu)}">${esc(ev.primary_bu)}</span></td>
+                  <td>
+                    <span class="badge badge-bu-${esc(ev.primary_bu)}">${esc(ev.primary_bu)}</span>
+                    ${renderCrossBuBadge(ev)}
+                  </td>
                   <td>
                     <div style="font-weight:700">${esc(ev.title)}</div>
                     <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px">${esc((ev.summary || "").slice(0, 140))}</div>
-                    ${ev.semantic_score !== undefined ? `<span class="badge badge-active" style="margin-top:4px">语义分 ${(ev.semantic_score * 100).toFixed(1)}%</span>` : ""}
+                    <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">
+                      ${renderDimBadges(ev)}
+                      ${hasSemanticScore(ev) ? `<span class="badge badge-active">语义分 ${(Number(ev.semantic_score) * 100).toFixed(1)}%</span>` : ""}
+                    </div>
                   </td>
-                  <td>${starsHtml(ev.importance)}</td>
-                  <td style="font-size:11.5px">${esc(ev.source_name || "")}<br><span style="color:var(--text-muted)">${esc(ev.source_channel)}</span></td>
-                  <td><button class="btn btn-xs btn-outline" onclick="openAuditDrawer('${esc(ev.event_id)}')">审计 MD</button></td>
+                  <td>
+                    <div>${starsHtml(ev.importance)}</div>
+                    ${hasDensityScore(ev) ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px">密度 ${Number(ev.info_density_score)}</div>` : ""}
+                  </td>
+                  <td style="font-size:11.5px">${esc(ev.source_name || "")}<br><span style="color:var(--text-muted)">${esc(CHANNEL_LABELS[ev.source_channel] || ev.source_channel)}</span></td>
+                  <td><button class="btn btn-xs btn-outline" onclick="openAuditDrawer(${jsArg(ev.event_id)})">审计 MD</button></td>
                 </tr>
               `).join("")}
             </tbody>
@@ -6494,18 +6845,21 @@
           <div class="event-card" style="padding:12px 16px">
             <div style="display:flex;align-items:flex-start;gap:10px">
               <input type="checkbox" style="margin-top:4px;accent-color:var(--orange)" ${APP.archiveSelectedIds.has(ev.event_id) ? "checked" : ""}
-                onchange="toggleArchiveSelect('${esc(ev.event_id)}', this.checked)" />
+                onchange="toggleArchiveSelect(${jsArg(ev.event_id)}, this.checked)" />
               <div style="flex:1">
                 <div class="event-card-head">
                   <div class="event-badges">
                     <span style="font-family:var(--font-mono);font-weight:700;font-size:12px;color:var(--orange-dark)">${esc(ev.published_date)}</span>
                     <span class="badge badge-bu-${esc(ev.primary_bu)}">${esc(ev.primary_bu)}</span>
+                    ${renderCrossBuBadge(ev)}
                     <span class="badge badge-dim">${esc(CHANNEL_LABELS[ev.source_channel] || ev.source_channel)}</span>
-                    ${ev.semantic_score !== undefined ? `<span class="badge badge-active">语义相似度 ${(ev.semantic_score * 100).toFixed(1)}%</span>` : ""}
+                    ${renderDimBadges(ev)}
+                    ${hasDensityScore(ev) ? `<span class="badge badge-dim" title="信息密度评分 (0-100)">密度 ${Number(ev.info_density_score)}</span>` : ""}
+                    ${hasSemanticScore(ev) ? `<span class="badge badge-active">语义相似度 ${(Number(ev.semantic_score) * 100).toFixed(1)}%</span>` : ""}
                   </div>
                   <div style="display:flex;align-items:center;gap:8px">
                     ${starsHtml(ev.importance)}
-                    <button class="btn btn-xs btn-outline" onclick="openAuditDrawer('${esc(ev.event_id)}')">📄 审计 MD</button>
+                    <button class="btn btn-xs btn-outline" onclick="openAuditDrawer(${jsArg(ev.event_id)})">📄 审计 MD</button>
                   </div>
                 </div>
                 <div style="font-weight:800;font-size:14px;margin-bottom:4px">${esc(ev.title)}</div>
@@ -6515,6 +6869,13 @@
           </div>
         `).join("") + `</div>`;
       }
+
+      renderArchivePaginationBar({
+        page: APP.archivePage,
+        totalPages,
+        totalItems: sortedRows.length,
+        pageSize,
+      });
     }
 
     function exportSelectedBrief() {
@@ -6955,6 +7316,10 @@
             const el = document.getElementById(id);
             return el ? el.value : "";
           };
+          const checkedOf = id => {
+            const el = document.getElementById(id);
+            return Boolean(el && el.checked);
+          };
           window.OIH.saveNavState({
             activeView: APP.activeView || "live",
             selectedBU: APP.selectedBU || "ALL",
@@ -6976,6 +7341,17 @@
             liveDensity: valOf("live-density") || "all",
             liveChannel: valOf("live-channel") || "ALL",
             liveSort: valOf("live-sort") || "daily_pin",
+            archBu: valOf("arch-bu") || "ALL",
+            archIncludeRelated: checkedOf("arch-include-related"),
+            archDim: valOf("arch-dim") || APP.pendingArchDim || "ALL",
+            archChannel: valOf("arch-channel") || "ALL",
+            archDateFrom: valOf("arch-date-from") || "",
+            archDateTo: valOf("arch-date-to") || "",
+            archMinImp: valOf("arch-min-imp") || "1",
+            archKeyword: valOf("arch-keyword") || "",
+            archSemantic: valOf("arch-semantic") || "",
+            archSort: valOf("arch-sort") || APP.archiveSort || "date_desc",
+            archPage: APP.archivePage || 1,
             scrollY: window.scrollY || 0,
           });
         }
@@ -7017,8 +7393,29 @@
         setVal("live-channel", st.liveChannel || "ALL");
         setVal("live-sort", st.liveSort || "daily_pin");
 
+        // Restore historical archive filter controls before switchView("archive") fires runArchiveQuery()
+        setVal("arch-bu", st.archBu || "ALL");
+        const incEl = document.getElementById("arch-include-related");
+        if (incEl) incEl.checked = Boolean(st.archIncludeRelated);
+        APP.pendingArchDim = st.archDim || "ALL";
+        setVal("arch-dim", st.archDim || "ALL");
+        setVal("arch-channel", st.archChannel || "ALL");
+        setVal("arch-date-from", st.archDateFrom || "");
+        setVal("arch-date-to", st.archDateTo || "");
+        setVal("arch-min-imp", st.archMinImp || "1");
+        setVal("arch-keyword", st.archKeyword || "");
+        setVal("arch-semantic", st.archSemantic || "");
+        APP.archivePage = Math.max(1, Number(st.archPage) || 1);
+        if (st.archSort && ["date_desc", "imp_desc", "density_desc"].includes(st.archSort)) {
+          APP.archiveSort = st.archSort;
+          setVal("arch-sort", st.archSort);
+        }
+
         if (st.activeView && st.activeView !== "live") {
-          switchView(st.activeView);
+          switchView(st.activeView, {
+            keepArchivePage: st.activeView === "archive",
+            preserveArchiveSort: st.activeView === "archive" && Boolean(st.archSort && st.archSort !== "semantic_desc"),
+          });
         }
         return Number(st.scrollY || 0);
       } catch {

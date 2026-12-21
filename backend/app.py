@@ -203,6 +203,7 @@ class PrivateCommitRequest(BaseModel):
 
 class ArchiveQueryRequest(BaseModel):
     bu: str | None = None
+    include_related_bu: bool = False
     dimension: str | None = None
     source_channel: str | None = None
     date_from: str | None = None
@@ -211,6 +212,7 @@ class ArchiveQueryRequest(BaseModel):
     semantic_query: str | None = None
     min_importance: int | None = None
     watchlist_id: str | None = None
+    sort_by: str | None = "date_desc"
     limit: int = 100
 
 
@@ -2442,6 +2444,7 @@ def create_app(
             ) as cost_session:
                 res = cluster_engine.query_archive(
                     bu=req.bu,
+                    include_related_bu=req.include_related_bu,
                     dimension=req.dimension,
                     source_channel=req.source_channel,
                     date_from=req.date_from,
@@ -2450,12 +2453,14 @@ def create_app(
                     semantic_query=req.semantic_query,
                     min_importance=req.min_importance,
                     watchlist_id=req.watchlist_id,
+                    sort_by=req.sort_by,
                     limit=req.limit,
                 )
             res["llm_cost"] = cost_session.summarize(include_calls=True)
             return res
         return cluster_engine.query_archive(
             bu=req.bu,
+            include_related_bu=req.include_related_bu,
             dimension=req.dimension,
             source_channel=req.source_channel,
             date_from=req.date_from,
@@ -2464,6 +2469,7 @@ def create_app(
             semantic_query=req.semantic_query,
             min_importance=req.min_importance,
             watchlist_id=req.watchlist_id,
+            sort_by=req.sort_by,
             limit=req.limit,
         )
 
