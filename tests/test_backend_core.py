@@ -4237,6 +4237,14 @@ def test_same_tab_navigation_and_instant_return_wiring() -> None:
     assert "ClipboardItem" in analysis_html
     assert "resolveHeadlineQuote" in analysis_html
     assert "主源链接" in analysis_html
+    # Consensus items must stack vertically so numerous confirming sources never squeeze statement text
+    assert ".compare-hub-confirm-tags" not in analysis_html
+    assert "flex-direction: column;" in analysis_html[analysis_html.index(".compare-hub-item {"):analysis_html.index(".compare-hub-body {")]
+    assert "renderConsensusItemsHtml" in analysis_html
+    assert "toggleConsensusSources" in analysis_html
+    assert "compare-hub-confirm-bar" in analysis_html
+    assert "confirm-src-toggle" in analysis_html
+    assert "confirm-src-tag.is-extra" in analysis_html
 
 
 def test_degraded_heuristic_never_persisted_and_auto_heals_with_llm(

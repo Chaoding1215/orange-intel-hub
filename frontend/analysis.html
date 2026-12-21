@@ -344,31 +344,85 @@
     }
     .compare-hub-item {
       display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 8px 11px;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 7px;
+      padding: 10px 13px;
       border-radius: 8px;
       background: var(--emerald-soft);
       border: 1px solid #D1FAE5;
       font-size: 13.5px;
-      line-height: 1.62;
+      line-height: 1.65;
     }
-    .compare-hub-confirm-tags {
-      display: inline-flex;
-      gap: 4px;
+    .compare-hub-body {
+      width: 100%;
+      min-width: 0;
+      color: var(--text-primary);
+      overflow-wrap: anywhere;
+    }
+    .compare-hub-label {
+      color: #065F46;
+      font-weight: 700;
+    }
+    .compare-hub-confirm-bar {
+      display: flex;
+      align-items: center;
+      gap: 5px;
       flex-wrap: wrap;
-      flex-shrink: 0;
+      width: 100%;
+      min-width: 0;
+      padding-top: 6px;
+      border-top: 1px dashed rgba(5, 150, 105, 0.22);
     }
-    .confirm-src-tag {
+    .confirm-src-count {
       font-size: 11px;
       font-weight: 700;
-      padding: 2px 7px;
+      color: #047857;
+      white-space: nowrap;
+      flex-shrink: 0;
+      margin-right: 2px;
+    }
+    .confirm-src-tag {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.35;
+      padding: 1px 7px;
       border-radius: 999px;
-      background: #D1FAE5;
+      background: rgba(255, 255, 255, 0.82);
       color: #065F46;
       border: 1px solid #A7F3D0;
       white-space: nowrap;
+      max-width: 190px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      vertical-align: middle;
+    }
+    .confirm-src-tag.is-extra {
+      display: none;
+    }
+    .compare-hub-confirm-bar.expanded .confirm-src-tag.is-extra {
+      display: inline-block;
+    }
+    .confirm-src-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.35;
+      padding: 1px 8px;
+      border-radius: 999px;
+      background: #D1FAE5;
+      color: #065F46;
+      border: 1px solid #6EE7B7;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .confirm-src-toggle:hover {
+      background: #A7F3D0;
+      border-color: #34D399;
     }
 
     /* SVG Hub-to-Branch Connector */
@@ -739,6 +793,7 @@
       .editorial-sheet { padding: 18px 18px 26px; }
       .ed-headline { font-size: 20px; }
       .compare-branches-grid, .compare-list-grid { grid-template-columns: 1fr !important; }
+      .confirm-src-tag { max-width: 150px; }
       .graph-connector-svg-wrap { height: 28px; }
       .outlook-grid { grid-template-columns: 1fr; }
       .share-modal-canvas { padding: 14px; }
@@ -1202,6 +1257,61 @@
       `;
     }
 
+    const CONSENSUS_COLLAPSE_THRESHOLD = 4;
+    const CONSENSUS_VISIBLE_PREVIEW = 3;
+
+    function toggleConsensusSources(btn) {
+      const bar = btn && btn.closest(".compare-hub-confirm-bar");
+      if (!bar) return;
+      const expanded = bar.classList.toggle("expanded");
+      const hiddenCount = Number(btn.dataset.hiddenCount || 0);
+      btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+      btn.textContent = expanded ? "收起 ▴" : `+${hiddenCount} 源 ▾`;
+    }
+
+    function renderConsensusItemsHtml(ev, consensus) {
+      if (!consensus || !consensus.length) {
+        return `<li class="compare-hub-item"><div class="compare-hub-body">各信源共同指向本事件核心主线：${esc(ev.title || "")}</div></li>`;
+      }
+      return consensus.map(cp => {
+        const rawSources = Array.isArray(cp.confirmed_by) ? cp.confirmed_by : [];
+        const seenSrc = new Set();
+        const confirmedSources = [];
+        for (const s of rawSources) {
+          const name = String(s || "").trim();
+          if (!name) continue;
+          const key = name.toLowerCase();
+          if (seenSrc.has(key)) continue;
+          seenSrc.add(key);
+          confirmedSources.push(name);
+        }
+        const shouldCollapse = confirmedSources.length > CONSENSUS_COLLAPSE_THRESHOLD;
+        const visibleCount = shouldCollapse ? CONSENSUS_VISIBLE_PREVIEW : confirmedSources.length;
+        const hiddenSources = shouldCollapse ? confirmedSources.slice(visibleCount) : [];
+        const tagsHtml = confirmedSources.map((name, idx) => `
+          <span class="confirm-src-tag${idx >= visibleCount ? " is-extra" : ""}" title="${esc(name)}">${esc(name)}</span>
+        `).join("");
+        const toggleHtml = shouldCollapse
+          ? `<button type="button" class="confirm-src-toggle" data-hidden-count="${hiddenSources.length}" aria-expanded="false" title="点击展开其余 ${hiddenSources.length} 个印证信源：${esc(hiddenSources.join("、"))}" onclick="toggleConsensusSources(this)">+${hiddenSources.length} 源 ▾</button>`
+          : "";
+        return `
+          <li class="compare-hub-item">
+            <div class="compare-hub-body">
+              <strong class="compare-hub-label">${esc(cp.label || "归一共识")}：</strong>
+              <span>${esc(cp.statement || "")}</span>
+            </div>
+            ${confirmedSources.length ? `
+              <div class="compare-hub-confirm-bar">
+                <span class="confirm-src-count">✓ ${confirmedSources.length} 源印证</span>
+                ${tagsHtml}
+                ${toggleHtml}
+              </div>
+            ` : ""}
+          </li>
+        `;
+      }).join("");
+    }
+
     function renderDetailBody(ev, analysis) {
       const detail = (analysis && analysis.detail_ready && analysis.detail) ? analysis.detail : null;
       if (!detail) {
@@ -1268,21 +1378,7 @@
         `;
       }
 
-      const consensusHtml = consensus.length
-        ? consensus.map(cp => `
-            <li class="compare-hub-item">
-              <div>
-                <strong style="color:#065F46">${esc(cp.label || "归一共识")}：</strong>
-                <span>${esc(cp.statement || "")}</span>
-              </div>
-              ${(cp.confirmed_by && cp.confirmed_by.length) ? `
-                <div class="compare-hub-confirm-tags">
-                  ${cp.confirmed_by.map(name => `<span class="confirm-src-tag">${esc(name)}</span>`).join("")}
-                </div>
-              ` : ""}
-            </li>
-          `).join("")
-        : `<li class="compare-hub-item"><span>各信源共同指向本事件核心主线：${esc(ev.title || "")}</span></li>`;
+      const consensusHtml = renderConsensusItemsHtml(ev, consensus);
 
       const branchesHtml = renderBranchCardsHtml(ev, branches);
       const discrepancyHtml = renderDiscrepancyBoxHtml(discrepancies);
