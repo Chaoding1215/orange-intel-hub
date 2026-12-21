@@ -50,6 +50,241 @@ def _sql_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _sql_escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _normalize_date_str(value: str | None) -> str:
+    text = (value or "").strip()
+    if not text:
+        return ""
+    return text[:10]
+
+
+def _build_archive_where_clauses(
+    *,
+    bu_norm: str,
+    include_related_bu: bool,
+    dim_norm: str,
+    chan_norm: str,
+    date_from_norm: str,
+    date_to_norm: str,
+    min_imp_norm: int,
+    wl_norm: str,
+    kw_norm: str,
+    available_cols: set[str] | None = None,
+) -> list[str]:
+    """Build DuckDB WHERE clauses.
+
+    When ``available_cols`` is None, generates clean readable SQL for UI display.
+    When ``available_cols`` is provided (from DESCRIBE), guards every column against
+    missing schema fields or DuckDB NULL/JSON[] type inference edge cases.
+    """
+    clauses: list[str] = []
+    has_col = (lambda name: True) if available_cols is None else (lambda name: name in available_cols)
+    strict_exec = available_cols is not None
+
+    if bu_norm and bu_norm != "ALL":
+        b_lit = _sql_quote(bu_norm)
+        if not include_related_bu:
+            if has_col("primary_bu"):
+                clauses.append(
+                    f"upper(trim(coalesce(CAST(primary_bu AS VARCHAR), ''))) = {b_lit}"
+                    if strict_exec
+                    else f"primary_bu = {b_lit}"
+                )
+            else:
+                clauses.append("FALSE")
+        else:
+            bu_parts: list[str] = []
+            if has_col("primary_bu"):
+                bu_parts.append(
+                    f"upper(trim(coalesce(CAST(primary_bu AS VARCHAR), ''))) = {b_lit}"
+                    if strict_exec
+                    else f"primary_bu = {b_lit}"
+                )
+            if has_col("related_bus"):
+                bu_parts.append(
+                    f"EXISTS (SELECT 1 FROM unnest(coalesce(TRY_CAST(related_bus AS VARCHAR[]), [])) AS _b(val) "
+                    f"WHERE upper(trim(CAST(_b.val AS VARCHAR))) = {b_lit})"
+                    if strict_exec
+                    else f"list_contains(related_bus, {b_lit})"
+                )
+            clauses.append(f"({' OR '.join(bu_parts)})" if bu_parts else "FALSE")
+
+    if dim_norm and dim_norm != "ALL":
+        d_lit = _sql_quote(dim_norm)
+        if has_col("dimensions"):
+            clauses.append(
+                f"EXISTS (SELECT 1 FROM unnest(coalesce(TRY_CAST(dimensions AS VARCHAR[]), [])) AS _d(val) "
+                f"WHERE upper(trim(CAST(_d.val AS VARCHAR))) = {d_lit})"
+                if strict_exec
+                else f"list_contains(dimensions, {d_lit})"
+            )
+        else:
+            clauses.append("FALSE")
+
+    if chan_norm and chan_norm != "ALL":
+        c_lit = _sql_quote(chan_norm)
+        if has_col("source_channel"):
+            clauses.append(
+                f"upper(trim(coalesce(CAST(source_channel AS VARCHAR), ''))) = {c_lit}"
+                if strict_exec
+                else f"source_channel = {c_lit}"
+            )
+        else:
+            clauses.append("FALSE")
+
+    if date_from_norm:
+        if has_col("published_date"):
+            clauses.append(
+                f"substr(coalesce(CAST(published_date AS VARCHAR), ''), 1, 10) >= {_sql_quote(date_from_norm)}"
+                if strict_exec
+                else f"published_date >= {_sql_quote(date_from_norm)}"
+            )
+        else:
+            clauses.append("FALSE")
+
+    if date_to_norm:
+        if has_col("published_date"):
+            clauses.append(
+                f"substr(coalesce(CAST(published_date AS VARCHAR), ''), 1, 10) <= {_sql_quote(date_to_norm)}"
+                if strict_exec
+                else f"published_date <= {_sql_quote(date_to_norm)}"
+            )
+        else:
+            clauses.append("FALSE")
+
+    if min_imp_norm > 1:
+        if has_col("importance"):
+            clauses.append(
+                f"coalesce(TRY_CAST(importance AS INTEGER), 0) >= {min_imp_norm}"
+                if strict_exec
+                else f"importance >= {min_imp_norm}"
+            )
+        else:
+            clauses.append("FALSE")
+
+    if wl_norm:
+        w_lit = _sql_quote(wl_norm)
+        wl_parts: list[str] = []
+        if has_col("watchlist_id"):
+            wl_parts.append(
+                f"trim(coalesce(CAST(watchlist_id AS VARCHAR), '')) = {w_lit}"
+                if strict_exec
+                else f"watchlist_id = {w_lit}"
+            )
+        if has_col("watchlist_ids"):
+            wl_parts.append(
+                f"EXISTS (SELECT 1 FROM unnest(coalesce(TRY_CAST(watchlist_ids AS VARCHAR[]), [])) AS _w(val) "
+                f"WHERE trim(CAST(_w.val AS VARCHAR)) = {w_lit})"
+                if strict_exec
+                else f"list_contains(watchlist_ids, {w_lit})"
+            )
+        clauses.append(f"({' OR '.join(wl_parts)})" if wl_parts else "FALSE")
+
+    if kw_norm:
+        kw_escaped = _sql_escape_like(kw_norm.lower())
+        kw_like = _sql_quote(f"%{kw_escaped}%")
+        kw_fields = [
+            "title",
+            "title_original",
+            "summary",
+            "strategic_significance",
+            "future_impact",
+            "evidence_quote",
+            "evidence_quote_zh",
+            "source_name",
+        ]
+        kw_parts: list[str] = []
+        for fld in kw_fields:
+            if has_col(fld):
+                col_expr = f"lower(coalesce(CAST({fld} AS VARCHAR), ''))" if strict_exec else f"lower(coalesce({fld}, ''))"
+                kw_parts.append(f"{col_expr} LIKE {kw_like} ESCAPE '\\'")
+        if has_col("summary_points"):
+            sp_expr = (
+                "lower(coalesce(array_to_string(TRY_CAST(summary_points AS VARCHAR[]), ' '), ''))"
+                if strict_exec
+                else "lower(coalesce(array_to_string(summary_points, ' '), ''))"
+            )
+            kw_parts.append(f"{sp_expr} LIKE {kw_like} ESCAPE '\\'")
+        clauses.append(f"({' OR '.join(kw_parts)})" if kw_parts else "FALSE")
+
+    return clauses
+
+
+def _matches_archive_filters(
+    ev: dict[str, Any],
+    *,
+    bu_norm: str,
+    include_related_bu: bool,
+    dim_norm: str,
+    chan_norm: str,
+    date_from_norm: str,
+    date_to_norm: str,
+    min_imp_norm: int,
+    wl_norm: str,
+    kw_norm: str,
+) -> bool:
+    """Deterministic Python verification guaranteeing strict adherence to all search criteria."""
+    if bu_norm and bu_norm != "ALL":
+        p_bu = str(ev.get("primary_bu") or "").strip().upper()
+        if include_related_bu:
+            r_bus = {str(b).strip().upper() for b in (ev.get("related_bus") or []) if b}
+            if p_bu != bu_norm and bu_norm not in r_bus:
+                return False
+        else:
+            if p_bu != bu_norm:
+                return False
+
+    if dim_norm and dim_norm != "ALL":
+        dims = {str(d).strip().upper() for d in (ev.get("dimensions") or []) if d}
+        if dim_norm not in dims:
+            return False
+
+    if chan_norm and chan_norm != "ALL":
+        if str(ev.get("source_channel") or "").strip().upper() != chan_norm:
+            return False
+
+    ev_date = str(ev.get("published_date") or "").strip()[:10]
+    if date_from_norm and (not ev_date or ev_date < date_from_norm):
+        return False
+    if date_to_norm and (not ev_date or ev_date > date_to_norm):
+        return False
+
+    if min_imp_norm > 1:
+        try:
+            imp_val = int(ev.get("importance") or 0)
+        except (TypeError, ValueError):
+            imp_val = 0
+        if imp_val < min_imp_norm:
+            return False
+
+    if wl_norm:
+        wid = str(ev.get("watchlist_id") or "").strip()
+        wids = {str(w).strip() for w in (ev.get("watchlist_ids") or []) if w}
+        if wid != wl_norm and wl_norm not in wids:
+            return False
+
+    if kw_norm:
+        needle = kw_norm.lower()
+        hay_parts = [
+            str(ev.get("title") or ""),
+            str(ev.get("title_original") or ""),
+            str(ev.get("summary") or ""),
+            " ".join(str(x) for x in (ev.get("summary_points") or []) if x),
+            str(ev.get("strategic_significance") or ""),
+            str(ev.get("future_impact") or ""),
+            str(ev.get("evidence_quote") or ""),
+            str(ev.get("evidence_quote_zh") or ""),
+            str(ev.get("source_name") or ""),
+        ]
+        if needle not in " ".join(hay_parts).lower():
+            return False
+
+    return True
+
+
 class RetrievalClusterEngine:
     """Zero-DB DuckDB archive query engine + UMAP/HDBSCAN clustering with small-sample fallback."""
 
@@ -67,10 +302,98 @@ class RetrievalClusterEngine:
     # 1. Hybrid Archive Retrieval (DuckDB over events.jsonl + Parquet Cosine Re-rank)
     # -----------------------------------------------------------------------
 
+    def _run_duckdb_relation_query(
+        self,
+        source_sql: str,
+        *,
+        bu_norm: str,
+        include_related_bu: bool,
+        dim_norm: str,
+        chan_norm: str,
+        date_from_norm: str,
+        date_to_norm: str,
+        min_imp_norm: int,
+        wl_norm: str,
+        kw_norm: str,
+        sort_by: str,
+        fetch_limit: int,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Execute schema-safe DuckDB query against read_json_auto source and return (rows, total_matched)."""
+        con = duckdb.connect(":memory:")
+        try:
+            desc_rows = con.execute(f"DESCRIBE SELECT * FROM {source_sql}").fetchall()
+            available_cols = {str(r[0]) for r in desc_rows}
+            exec_where_clauses = _build_archive_where_clauses(
+                bu_norm=bu_norm,
+                include_related_bu=include_related_bu,
+                dim_norm=dim_norm,
+                chan_norm=chan_norm,
+                date_from_norm=date_from_norm,
+                date_to_norm=date_to_norm,
+                min_imp_norm=min_imp_norm,
+                wl_norm=wl_norm,
+                kw_norm=kw_norm,
+                available_cols=available_cols,
+            )
+            exec_where_sql = f"\nWHERE {' AND '.join(exec_where_clauses)}" if exec_where_clauses else ""
+
+            time_expr = (
+                "coalesce(CAST(published_at AS VARCHAR), '')"
+                if "published_at" in available_cols
+                else ("coalesce(CAST(published_date AS VARCHAR), '')" if "published_date" in available_cols else "")
+            )
+            imp_expr = "coalesce(TRY_CAST(importance AS INTEGER), 0)" if "importance" in available_cols else ""
+            den_expr = (
+                "coalesce(TRY_CAST(info_density_score AS INTEGER), 0)" if "info_density_score" in available_cols else ""
+            )
+
+            dedup_order_terms = [f"{expr} DESC" for expr in (time_expr, imp_expr) if expr]
+            dedup_order_sql = f"\nORDER BY {', '.join(dedup_order_terms)}" if dedup_order_terms else ""
+
+            if sort_by == "imp_desc":
+                raw_order = [imp_expr, den_expr, time_expr]
+            elif sort_by == "density_desc":
+                raw_order = [den_expr, time_expr, imp_expr]
+            else:
+                raw_order = [time_expr, imp_expr]
+            order_terms = [f"{expr} DESC" for expr in raw_order if expr]
+            order_sql = f"\nORDER BY {', '.join(order_terms)}" if order_terms else ""
+
+            if "event_id" in available_cols:
+                base_cte = (
+                    f"WITH filtered AS (\n"
+                    f"  SELECT * FROM {source_sql}{exec_where_sql}\n"
+                    f"), deduped AS (\n"
+                    f"  SELECT * EXCLUDE (_rn) FROM (\n"
+                    f"    SELECT *, row_number() OVER (PARTITION BY event_id{dedup_order_sql}) AS _rn\n"
+                    f"    FROM filtered\n"
+                    f"  ) WHERE _rn = 1\n"
+                    f")"
+                )
+            else:
+                base_cte = f"WITH deduped AS (SELECT * FROM {source_sql}{exec_where_sql})"
+
+            total_matched = int(con.execute(f"{base_cte} SELECT count(*) FROM deduped").fetchone()[0] or 0)
+            if total_matched == 0:
+                return [], 0
+
+            exec_sql = (
+                f"{base_cte}\n"
+                f"SELECT to_json(t) AS row_json FROM (\n"
+                f"  SELECT * FROM deduped{order_sql}\n"
+                f"  LIMIT {fetch_limit}\n"
+                f") AS t"
+            )
+            rows = con.execute(exec_sql).fetchall()
+            return [json.loads(r[0]) for r in rows], total_matched
+        finally:
+            con.close()
+
     def query_archive(
         self,
         *,
         bu: str | None = None,
+        include_related_bu: bool = False,
         dimension: str | None = None,
         source_channel: str | None = None,
         date_from: str | None = None,
@@ -79,79 +402,135 @@ class RetrievalClusterEngine:
         semantic_query: str | None = None,
         min_importance: int | None = None,
         watchlist_id: str | None = None,
+        sort_by: str | None = None,
         limit: int = 100,
     ) -> dict[str, Any]:
         """Query archive/*/*/events.jsonl via DuckDB (local disk OR Google Drive in-memory Arrow table) + optional semantic re-rank."""
-        where_clauses: list[str] = []
-        if bu and bu.upper() != "ALL":
-            b_lit = _sql_quote(bu.upper())
-            where_clauses.append(f"(primary_bu = {b_lit} OR list_contains(related_bus, {b_lit}))")
-        if dimension and dimension.upper() != "ALL":
-            d_lit = _sql_quote(dimension)
-            where_clauses.append(f"list_contains(dimensions, {d_lit})")
-        if source_channel and source_channel.upper() != "ALL":
-            c_lit = _sql_quote(source_channel.upper())
-            where_clauses.append(f"source_channel = {c_lit}")
-        if date_from:
-            where_clauses.append(f"published_date >= {_sql_quote(date_from)}")
-        if date_to:
-            where_clauses.append(f"published_date <= {_sql_quote(date_to)}")
-        if min_importance is not None and int(min_importance) > 1:
-            where_clauses.append(f"importance >= {int(min_importance)}")
-        if watchlist_id:
-            w_lit = _sql_quote(watchlist_id)
-            where_clauses.append(f"(watchlist_id = {w_lit} OR list_contains(watchlist_ids, {w_lit}))")
-        if keyword and keyword.strip():
-            kw_like = _sql_quote(f"%{keyword.strip().lower()}%")
-            where_clauses.append(
-                f"(lower(coalesce(title, '')) LIKE {kw_like} "
-                f"OR lower(coalesce(title_original, '')) LIKE {kw_like} "
-                f"OR lower(coalesce(summary, '')) LIKE {kw_like} "
-                f"OR lower(coalesce(evidence_quote, '')) LIKE {kw_like} "
-                f"OR lower(coalesce(source_name, '')) LIKE {kw_like})"
-            )
+        bu_norm = (bu or "").strip().upper()
+        if bu_norm == "ALL":
+            bu_norm = ""
+        include_related = bool(include_related_bu)
+        dim_norm = (dimension or "").strip().upper()
+        if dim_norm == "ALL":
+            dim_norm = ""
+        chan_norm = (source_channel or "").strip().upper()
+        if chan_norm == "ALL":
+            chan_norm = ""
+        date_from_norm = _normalize_date_str(date_from)
+        date_to_norm = _normalize_date_str(date_to)
+        kw_norm = (keyword or "").strip()
+        sem_norm = (semantic_query or "").strip()
+        wl_norm = (watchlist_id or "").strip()
+        sort_norm = (sort_by or "date_desc").strip().lower()
+        if sort_norm not in {"date_desc", "imp_desc", "density_desc"}:
+            sort_norm = "date_desc"
+        try:
+            min_imp_norm = max(1, int(min_importance)) if min_importance is not None else 1
+        except (TypeError, ValueError):
+            min_imp_norm = 1
+        try:
+            eff_limit = max(1, min(int(limit), 1000))
+        except (TypeError, ValueError):
+            eff_limit = 100
 
-        where_sql = f"\nWHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-        fetch_limit = int(limit) if not (semantic_query and semantic_query.strip()) else max(500, int(limit))
+        display_where_clauses = _build_archive_where_clauses(
+            bu_norm=bu_norm,
+            include_related_bu=include_related,
+            dim_norm=dim_norm,
+            chan_norm=chan_norm,
+            date_from_norm=date_from_norm,
+            date_to_norm=date_to_norm,
+            min_imp_norm=min_imp_norm,
+            wl_norm=wl_norm,
+            kw_norm=kw_norm,
+            available_cols=None,
+        )
+        display_where_sql = f"\nWHERE {' AND '.join(display_where_clauses)}" if display_where_clauses else ""
+        if sort_norm == "imp_desc":
+            display_order_sql = "ORDER BY importance DESC, info_density_score DESC, published_at DESC"
+        elif sort_norm == "density_desc":
+            display_order_sql = "ORDER BY info_density_score DESC, published_at DESC, importance DESC"
+        else:
+            display_order_sql = "ORDER BY published_at DESC, importance DESC"
+        applied_filters = {
+            "bu": bu_norm or "ALL",
+            "include_related_bu": include_related,
+            "dimension": dim_norm or "ALL",
+            "source_channel": chan_norm or "ALL",
+            "date_from": date_from_norm or None,
+            "date_to": date_to_norm or None,
+            "min_importance": min_imp_norm,
+            "keyword": kw_norm or None,
+            "semantic_query": sem_norm or None,
+            "watchlist_id": wl_norm or None,
+            "sort_by": sort_norm,
+            "limit": eff_limit,
+        }
 
         if self.archive.storage.backend_name == "local":
-            jsonl_files = sorted(self.settings.archive_dir.glob("*/*/events.jsonl"))
             glob_pattern = (self.settings.archive_dir / "*" / "*" / "events.jsonl").as_posix()
             display_sql = (
                 f"SELECT *\n"
                 f"FROM read_json_auto({_sql_quote(glob_pattern)}, format='newline_delimited', union_by_name=true)"
-                f"{where_sql}\n"
-                f"ORDER BY published_at DESC, importance DESC\n"
-                f"LIMIT {int(limit)};"
+                f"{display_where_sql}\n"
+                f"{display_order_sql}\n"
+                f"LIMIT {eff_limit};"
             )
-            if not jsonl_files:
-                return {"total": 0, "executed_sql": display_sql, "semantic_reranked": False, "events": []}
-
-            con = duckdb.connect(":memory:")
-            try:
-                file_list_sql = "[" + ", ".join(_sql_quote(p.as_posix()) for p in jsonl_files) + "]"
-                exec_sql = (
-                    f"SELECT to_json(t) AS row_json FROM (\n"
-                    f"  SELECT * FROM read_json_auto({file_list_sql}, format='newline_delimited', union_by_name=true)"
-                    f"{where_sql}\n"
-                    f"  ORDER BY published_at DESC, importance DESC\n"
-                    f"  LIMIT {fetch_limit}\n"
-                    f") AS t"
-                )
-                rows = con.execute(exec_sql).fetchall()
-                events = [json.loads(r[0]) for r in rows]
-            finally:
-                con.close()
         else:
-            # Cloud storage mode (Google Drive): load JSONL into DuckDB in-memory relation (ZERO local workspace files!)
             display_sql = (
                 f"-- Storage: Google Drive ({self.settings.gdrive_root_folder_name}/archive/*/*/events.jsonl)\n"
                 f"SELECT *\n"
                 f"FROM gdrive_events_archive"
-                f"{where_sql}\n"
-                f"ORDER BY published_at DESC, importance DESC\n"
-                f"LIMIT {int(limit)};"
+                f"{display_where_sql}\n"
+                f"{display_order_sql}\n"
+                f"LIMIT {eff_limit};"
             )
+
+        # Invalid date range short-circuits cleanly to 0 matches
+        if date_from_norm and date_to_norm and date_from_norm > date_to_norm:
+            return {
+                "total": 0,
+                "total_matched": 0,
+                "truncated": False,
+                "executed_sql": display_sql,
+                "semantic_reranked": False,
+                "applied_filters": applied_filters,
+                "events": [],
+            }
+
+        fetch_limit = eff_limit if not sem_norm else max(2000, eff_limit)
+        total_matched = 0
+
+        if self.archive.storage.backend_name == "local":
+            jsonl_files = sorted(self.settings.archive_dir.glob("*/*/events.jsonl"))
+            if not jsonl_files:
+                return {
+                    "total": 0,
+                    "total_matched": 0,
+                    "truncated": False,
+                    "executed_sql": display_sql,
+                    "semantic_reranked": False,
+                    "applied_filters": applied_filters,
+                    "events": [],
+                }
+            file_list_sql = "[" + ", ".join(_sql_quote(p.as_posix()) for p in jsonl_files) + "]"
+            source_sql = f"read_json_auto({file_list_sql}, format='newline_delimited', union_by_name=true)"
+            events, total_matched = self._run_duckdb_relation_query(
+                source_sql,
+                bu_norm=bu_norm,
+                include_related_bu=include_related,
+                dim_norm=dim_norm,
+                chan_norm=chan_norm,
+                date_from_norm=date_from_norm,
+                date_to_norm=date_to_norm,
+                min_imp_norm=min_imp_norm,
+                wl_norm=wl_norm,
+                kw_norm=kw_norm,
+                sort_by=sort_norm,
+                fetch_limit=fetch_limit,
+            )
+        else:
+            # Cloud storage mode (Google Drive): load JSONL into DuckDB in-memory relation (ZERO local workspace files!)
             all_records: list[dict[str, Any]] = []
             archive_months = self.archive.list_archive_months()
             if len(archive_months) > 1:
@@ -162,37 +541,78 @@ class RetrievalClusterEngine:
                 for ym in archive_months:
                     all_records.extend(self.archive.read_month_events(ym))
             if not all_records:
-                return {"total": 0, "executed_sql": display_sql, "semantic_reranked": False, "events": []}
+                return {
+                    "total": 0,
+                    "total_matched": 0,
+                    "truncated": False,
+                    "executed_sql": display_sql,
+                    "semantic_reranked": False,
+                    "applied_filters": applied_filters,
+                    "events": [],
+                }
 
             import tempfile as _tf
 
-            con = duckdb.connect(":memory:")
-            try:
-                # Stream JSONL via ephemeral OS temp buffer for exact DuckDB read_json_auto schema parity
-                with _tf.TemporaryDirectory(prefix="orange_duck_") as td:
-                    tmp_jsonl = Path(td) / "events.jsonl"
-                    tmp_jsonl.write_text(
-                        "\n".join(json.dumps(r, ensure_ascii=False) for r in all_records) + "\n",
-                        encoding="utf-8",
-                    )
-                    exec_sql = (
-                        f"SELECT to_json(t) AS row_json FROM (\n"
-                        f"  SELECT * FROM read_json_auto({_sql_quote(tmp_jsonl.as_posix())}, format='newline_delimited', union_by_name=true)"
-                        f"{where_sql}\n"
-                        f"  ORDER BY published_at DESC, importance DESC\n"
-                        f"  LIMIT {fetch_limit}\n"
-                        f") AS t"
-                    )
-                    rows = con.execute(exec_sql).fetchall()
-                    events = [json.loads(r[0]) for r in rows]
-            finally:
-                con.close()
+            with _tf.TemporaryDirectory(prefix="orange_duck_") as td:
+                tmp_jsonl = Path(td) / "events.jsonl"
+                tmp_jsonl.write_text(
+                    "\n".join(json.dumps(r, ensure_ascii=False) for r in all_records) + "\n",
+                    encoding="utf-8",
+                )
+                source_sql = f"read_json_auto({_sql_quote(tmp_jsonl.as_posix())}, format='newline_delimited', union_by_name=true)"
+                events, total_matched = self._run_duckdb_relation_query(
+                    source_sql,
+                    bu_norm=bu_norm,
+                    include_related_bu=include_related,
+                    dim_norm=dim_norm,
+                    chan_norm=chan_norm,
+                    date_from_norm=date_from_norm,
+                    date_to_norm=date_to_norm,
+                    min_imp_norm=min_imp_norm,
+                    wl_norm=wl_norm,
+                    kw_norm=kw_norm,
+                    sort_by=sort_norm,
+                    fetch_limit=fetch_limit,
+                )
+
+        # Defensive strict verification & deduplication (guarantees zero filter leakage)
+        verified_events: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for ev in events:
+            eid = str(ev.get("event_id") or "")
+            if eid and eid in seen_ids:
+                continue
+            if not _matches_archive_filters(
+                ev,
+                bu_norm=bu_norm,
+                include_related_bu=include_related,
+                dim_norm=dim_norm,
+                chan_norm=chan_norm,
+                date_from_norm=date_from_norm,
+                date_to_norm=date_to_norm,
+                min_imp_norm=min_imp_norm,
+                wl_norm=wl_norm,
+                kw_norm=kw_norm,
+            ):
+                continue
+            if eid:
+                seen_ids.add(eid)
+            verified_events.append(ev)
+        events = verified_events
+        if len(events) < total_matched and fetch_limit >= total_matched:
+            total_matched = len(events)
 
         semantic_reranked = False
-        if semantic_query and semantic_query.strip() and events:
+        if sem_norm and events:
             try:
-                q_vec = self.llm.embed_text(semantic_query.strip())
-                months_needed = sorted({ev.get("archive_month", "") for ev in events if ev.get("archive_month")})
+                q_vec = self.llm.embed_text(sem_norm)
+                months_needed = sorted(
+                    {
+                        (ev.get("archive_month") or str(ev.get("published_date") or "")[:7])
+                        for ev in events
+                        if (ev.get("archive_month") or str(ev.get("published_date") or "")[:7])
+                    }
+                )
                 emb_lookup: dict[str, np.ndarray] = {}
                 if len(months_needed) > 1 and self.archive.storage.backend_name == "gdrive":
                     with ThreadPoolExecutor(max_workers=min(4, len(months_needed))) as pool:
@@ -212,26 +632,32 @@ class RetrievalClusterEngine:
                         aligned_events.append(ev)
                         aligned_vecs.append(vec)
                     else:
-                        ev["semantic_score"] = 0.0
                         unembedded_events.append(ev)
 
                 if aligned_vecs:
                     sims = _cosine_similarities(q_vec, np.vstack(aligned_vecs))
                     for ev, sim in zip(aligned_events, sims.tolist()):
                         ev["semantic_score"] = round(float(sim), 4)
+                    for ev in unembedded_events:
+                        ev["semantic_score"] = 0.0
                     aligned_events.sort(key=lambda e: (e["semantic_score"], e.get("published_at", "")), reverse=True)
-                    events = (aligned_events + unembedded_events)[: int(limit)]
+                    events = (aligned_events + unembedded_events)[:eff_limit]
                     semantic_reranked = True
+                else:
+                    events = events[:eff_limit]
             except Exception as exc:
                 logger.warning("Semantic re-ranking failed, returning DuckDB SQL order: %s", exc)
-                events = events[: int(limit)]
+                events = events[:eff_limit]
         else:
-            events = events[: int(limit)]
+            events = events[:eff_limit]
 
         return {
             "total": len(events),
+            "total_matched": max(total_matched, len(events)),
+            "truncated": max(total_matched, len(events)) > len(events),
             "executed_sql": display_sql,
             "semantic_reranked": semantic_reranked,
+            "applied_filters": applied_filters,
             "events": events,
         }
 
