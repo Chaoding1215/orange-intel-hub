@@ -1,6 +1,6 @@
 # Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)
 
-> **Last Overwritten**: `2026-12-21 16:05 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
+> **Last Overwritten**: `2026-12-21 16:21 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
 
 ## 1. 当前焦点与待办 (Active Focus)
 - **当前阶段**: PR #42 已合入 main 触发生产构建（f1bb7d6；PR #41 已以 [skip ci] 同步至 staging bd81ade，dev a0874cc）：严格修复历史归档混合回调 BU/维度/渠道/日期/关键词过滤泄漏（默认严格匹配 primary_bu，新增可选 include_related_bu 跨板块关联开关、DuckDB 缺列/类型防护、LIKE 通配符转义、语义重排回退截断保护、前端请求竞态防护与导航状态持久化），并补齐与实时情报看板一致的排序（发布时间/重要度/信息密度降序 + 语义重排自动解锁语义相似度降序）与分页功能（10/20/50 条/页）
@@ -9,15 +9,18 @@
 - **下一步**: 后续独立规划并实现全站样式与配色主题功能模块
 
 ## 2. 分支与发布拓扑 (Live Git & Runtime State)
-- **本地当前分支**: `dev`（工作区: `1 uncommitted file(s)`）
-- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）
-- **`dev`**: `a0874cc fix(archive): 严格修复历史归档混合回调过滤并新增排序与翻页功能`
+- **本地当前分支**: `dev`（工作区: `clean`）
+- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）；`dev` 领先 `origin/staging` 1 个提交
+- **`dev`**: `f9a9660 chore(context): update snapshot after releasing PR #41/#42 archive recall fixes [skip ci]`
 - **`origin/staging`**: `bd81ade Merge pull request #41 from Chaoding1215/dev [skip ci]`
 - **`origin/main`**: `f1bb7d6 Merge pull request #42 from Chaoding1215/staging`
 - **测试与语法**: Backend `45 collected (tests/test_backend_core.py)` | Frontend JS `OK (node --check, 2 script block)`
 - **Production Cloud Run**: `PR #42 merged to main (f1bb7d6, 2026-12-21; archive hybrid recall strict filtering, sort_by date/importance/density + semantic mode, pagination & race-condition fixes on top of PR #40)` | Models: `fast=gemini-4-hydrogen / deep=gemini-4-neon`
 - **Search Stack**: `tavily+brave+serpapi (serpapi_enabled=true, monthly_budget=240)`
 - **Production Drive Health**: 52 active cards (48 active_14d + 4 cooling_30d), 0 errors, last daily run 2026-12-16T07:47:19Z
+
+### `dev` 领先 `origin/staging` 的提交
+- `f9a9660 chore(context): update snapshot after releasing PR #41/#42 archive recall fixes [skip ci]`
 
 ## 3. 最近 PR 记录 (Recent PRs)
 - #42 [`MERGED` → `main`] release: 历史归档混合回调严格过滤修复与排序翻页功能（PR #41）
