@@ -5205,19 +5205,24 @@ def test_focus_priority_inserted_merged_split_and_date_span_api(isolated_setting
     assert by_id[inserted_id]["earliest_source_date"] == d0
     assert by_id[inserted_id]["latest_source_date"] == d0
 
-    # Verify frontend pure JS logic (computeCardDateDisplay & selectDefaultDailyFeedOrder) directly in Node
+    # Verify frontend contract assertions in Python, and execute the live Node.js probe when node is available
     html_path = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
     html_text = html_path.read_text(encoding="utf-8")
     m_date = re.search(r"(function computeCardDateDisplay\([\s\S]*?)\n\n    function renderSingleEventCardHtml", html_text)
     m_order = re.search(r"(function selectDefaultDailyFeedOrder\([\s\S]*?)\n\n    function renderLiveFeed", html_text)
     assert m_date and m_order
+    assert "isTodayDailyMerged" in m_date.group(1)
+    assert "dailyInsertedSet" in m_order.group(1) and "dailyMergedSet" in m_order.group(1)
+    assert "card-date-range" in html_text
 
-    js_probe = (
-        m_date.group(1)
-        + "\n"
-        + m_order.group(1)
-        + "\n"
-        + f"""
+    node_bin = shutil.which("node")
+    if node_bin:
+        js_probe = (
+            m_date.group(1)
+            + "\n"
+            + m_order.group(1)
+            + "\n"
+            + f"""
 const d0 = {json.dumps(d0)};
 const d4 = {json.dumps(d4)};
 const evMerged = {json.dumps(by_id[merged_id], ensure_ascii=False)};
@@ -5252,9 +5257,9 @@ if (ids[0] !== evInserted.event_id || ids[1] !== evMerged.event_id || ids[2] !==
 }}
 console.log("FRONTEND_LOGIC_OK");
 """
-    )
-    proc = subprocess.run(["node", "-e", js_probe], capture_output=True, text=True, check=True)
-    assert "FRONTEND_LOGIC_OK" in proc.stdout
+        )
+        proc = subprocess.run([node_bin, "-e", js_probe], capture_output=True, text=True, check=True)
+        assert "FRONTEND_LOGIC_OK" in proc.stdout
 
 
 def test_missed_run_merge_relaxation_vendor_lane_schedule_and_tiered_pregen(
