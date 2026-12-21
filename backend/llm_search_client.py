@@ -93,6 +93,7 @@ class SearchResult:
     published_at: str | None = None
     provider: str = "gemini_grounding"
     raw_content: str = ""
+    semantic_similarity: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -493,6 +494,7 @@ class LLMSearchClient:
         include_raw_content: bool = True,
         include_domains: list[str] | None = None,
         use_serpapi: bool = False,
+        search_depth: str = "advanced",
     ) -> list[SearchResult]:
         """Execute live web search returning strictly verified source URLs (never LLM-fabricated).
 
@@ -506,6 +508,7 @@ class LLMSearchClient:
         has_brave = bool(self.settings.brave_search_api_key)
         run_serpapi = bool(use_serpapi and self.can_use_serpapi())
         cleaned_domains = [str(d).strip().lower() for d in (include_domains or []) if str(d).strip()]
+        eff_depth = "basic" if str(search_depth or "").strip().lower() == "basic" else "advanced"
 
         if cleaned_domains and has_tavily:
             return self._safe_tavily(
@@ -514,6 +517,7 @@ class LLMSearchClient:
                 days=days,
                 include_raw_content=include_raw_content,
                 include_domains=cleaned_domains,
+                search_depth=eff_depth,
             )
 
         active_engines = int(has_tavily) + int(has_brave) + int(run_serpapi)
@@ -545,6 +549,7 @@ class LLMSearchClient:
                                 max_results=per_engine,
                                 days=days,
                                 include_raw_content=include_raw_content,
+                                search_depth=eff_depth,
                             ),
                         )
                     )
@@ -585,6 +590,7 @@ class LLMSearchClient:
                 days=days,
                 include_raw_content=include_raw_content,
                 include_domains=cleaned_domains or None,
+                search_depth=eff_depth,
             )
             if results:
                 return results
@@ -609,6 +615,7 @@ class LLMSearchClient:
         days: int | None,
         include_raw_content: bool,
         include_domains: list[str] | None = None,
+        search_depth: str = "advanced",
     ) -> list[SearchResult]:
         try:
             return self._search_tavily(
@@ -617,6 +624,7 @@ class LLMSearchClient:
                 days=days,
                 include_raw_content=include_raw_content,
                 include_domains=include_domains,
+                search_depth=search_depth,
             )
         except Exception as exc:
             logger.warning("Tavily search failed for '%s': %s", query, exc)
@@ -820,12 +828,14 @@ class LLMSearchClient:
         days: int | None = 7,
         include_raw_content: bool = True,
         include_domains: list[str] | None = None,
+        search_depth: str = "advanced",
     ) -> list[SearchResult]:
         is_news_window = bool(days and days <= 30)
+        eff_depth = "basic" if str(search_depth or "").strip().lower() == "basic" else "advanced"
         payload: dict[str, Any] = {
             "api_key": self.settings.tavily_api_key,
             "query": query,
-            "search_depth": "advanced",
+            "search_depth": eff_depth,
             "topic": "news" if is_news_window else "general",
             "max_results": max_results,
             "include_answer": False,

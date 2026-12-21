@@ -1049,7 +1049,12 @@
     .badge-dim { background: #F1F5F9; color: #334155; font-weight: 600; }
     .badge-custom-dim { background: #FDF2F8; color: #BE185D; border: 1px solid #FBCFE8; }
     .badge-daily-new { background: linear-gradient(135deg, #FFF7ED, #FFEDD5); color: #C2410C; border: 1px solid #FB923C; }
+    .badge-daily-inserted { background: linear-gradient(135deg, #FFF7ED, #FED7AA); color: #9A3412; border: 1px solid #F97316; font-weight: 800; }
+    .badge-daily-merged { background: linear-gradient(135deg, #EFF6FF, #DBEAFE); color: #1D4ED8; border: 1px solid #60A5FA; font-weight: 700; }
     .badge-daily-carryover { background: #FFFBEB; color: #B45309; border: 1px dashed #F59E0B; }
+    .card-date-range { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-family: var(--font-mono); color: var(--text-secondary); background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+    .card-date-range .date-arrow { color: #94A3B8; font-weight: 700; }
+    .card-date-range .date-latest-today { color: #C2410C; font-weight: 800; }
     .badge-updated-pin { background: #ECFDF5; color: #047857; border: 1px solid #6EE7B7; }
     .badge-random-fill { background: #F5F3FF; color: #6D28D9; border: 1px solid #DDD6FE; }
 
@@ -4894,6 +4899,68 @@
       `;
     }
 
+    function computeCardDateDisplay(ev, cardMeta = {}) {
+      const isoDateRe = /^\d{4}-\d{2}-\d{2}/;
+      const pickDate = (val) => {
+        const s = String(val || "").trim();
+        return isoDateRe.test(s) ? s.slice(0, 10) : "";
+      };
+
+      const basePub = pickDate(ev.published_date) || pickDate(ev.published_at) || "";
+      const dates = [];
+      if (basePub) dates.push(basePub);
+      const explicitEarliest = pickDate(ev.earliest_source_date);
+      const explicitLatest = pickDate(ev.latest_source_date);
+      if (explicitEarliest) dates.push(explicitEarliest);
+      if (explicitLatest) dates.push(explicitLatest);
+
+      const sources = Array.isArray(ev.sources) ? ev.sources : [];
+      sources.forEach((s) => {
+        if (!s || String(s.role || "").toUpperCase() === "CROSS_REFERENCE") return;
+        const sd = pickDate(s.published_date) || pickDate(s.published_at);
+        if (sd) dates.push(sd);
+        const md = pickDate(s.merged_on_date);
+        if (md) dates.push(md);
+      });
+
+      const lastDailyMergeDate = pickDate(ev.last_daily_source_merge_date);
+      if (lastDailyMergeDate) dates.push(lastDailyMergeDate);
+
+      dates.sort();
+      let earliestDate = dates.length ? dates[0] : basePub;
+      let latestDate = dates.length ? dates[dates.length - 1] : basePub;
+
+      const serverDate = pickDate(cardMeta.serverDate);
+      const dailyContentDate = pickDate(cardMeta.dailyContentDate);
+      const isDailyMerged = Boolean(cardMeta.isDailyMerged);
+      const hasTodayDailyRefresh = cardMeta.hasTodayDailyRefresh !== false;
+      const isTodayDailyMerged = Boolean(
+        (isDailyMerged && hasTodayDailyRefresh)
+        || (lastDailyMergeDate && serverDate && lastDailyMergeDate === serverDate)
+      );
+      const todayDate = (hasTodayDailyRefresh ? (dailyContentDate || serverDate) : "") || serverDate || dailyContentDate;
+      if (isTodayDailyMerged && todayDate) {
+        latestDate = todayDate;
+        if (!earliestDate || earliestDate > latestDate) {
+          earliestDate = basePub && basePub <= latestDate ? basePub : latestDate;
+        }
+      }
+
+      const isExistingDailyRefreshed = Boolean(
+        isDailyMerged
+        || ev.daily_refreshed_merge
+        || Boolean(lastDailyMergeDate)
+        || sources.some((s) => s && s.merged_via_daily)
+      );
+
+      return {
+        isRange: isExistingDailyRefreshed && Boolean(earliestDate && latestDate),
+        earliestDate: earliestDate || basePub,
+        latestDate: latestDate || basePub,
+        isTodayDailyMerged,
+      };
+    }
+
     function renderSingleEventCardHtml(ev, dimMap, kw, isCompact, cardMeta = {}) {
       const isHigh = Number(ev.importance || 0) >= 4;
       const isPriv = ev.source_channel === "PRIVATE_LOCAL";
@@ -4902,6 +4969,8 @@
       const isRead = APP.readIds.has(ev.event_id);
       const isChecked = APP.liveSelectedIds.has(ev.event_id);
       const isDailyRefreshed = Boolean(cardMeta.isDailyRefreshed);
+      const isDailyInserted = Boolean(cardMeta.isDailyInserted);
+      const isDailyMerged = Boolean(cardMeta.isDailyMerged);
       const isDailyCarryover = Boolean(cardMeta.isDailyCarryover);
       const dailyCarryoverDate = String(cardMeta.dailyCarryoverDate || "").slice(0, 10);
       const hasTodayDailyRefresh = cardMeta.hasTodayDailyRefresh !== false;
@@ -4911,18 +4980,38 @@
       const isRandomBackfill = Boolean(cardMeta.isRandomBackfill);
 
       const dailyPinTooltip = hasTodayDailyRefresh
-        ? "今日每日定时 Job 新增或更新（当天保持置顶）"
+        ? (isDailyMerged
+          ? "今日定时任务为该已有卡片合并了新信源（第一优先级置顶）"
+          : "今日定时任务新增卡片（第一优先级置顶）")
         : `今日暂无定时刷新，保持上一轮定时刷新置顶${dailyContentDate ? `（${dailyContentDate}）` : ""}`;
       const carryoverTooltip = `${dailyCarryoverDate ? `${dailyCarryoverDate} ` : "往日"}定时刷新且未读，因当日定时刷新不足 ${pinPageSize} 张自动补位`;
-      const pinStatusBadgeHtml = isUpdatedPinned
-        ? `<span class="badge badge-updated-pin" title="本轮更新卡片已自动置顶于筛选结果首位">🆕 最新更新置顶</span>`
-        : (isDailyRefreshed
-          ? `<span class="badge badge-daily-new" title="${esc(dailyPinTooltip)}">✨ 定时刷新</span>`
-          : (isDailyCarryover
-            ? `<span class="badge badge-daily-carryover" title="${esc(carryoverTooltip)}">📌 往日未读补位</span>`
-            : (isRandomBackfill
-              ? `<span class="badge badge-random-fill" title="当日定时刷新与往日未读补位合计不足 ${pinPageSize} 张时的活跃区随机补充">🎲 随机补充</span>`
-              : "")));
+      let pinStatusBadgeHtml = "";
+      if (isUpdatedPinned) {
+        if (hasTodayDailyRefresh && isDailyInserted) {
+          pinStatusBadgeHtml = `<span class="badge badge-daily-inserted" title="${esc(dailyPinTooltip)}">🆕 今日新增</span>`;
+        } else if (hasTodayDailyRefresh && isDailyMerged) {
+          pinStatusBadgeHtml = `<span class="badge badge-daily-merged" title="${esc(dailyPinTooltip)}">🔄 今日新增信源</span>`;
+        } else {
+          pinStatusBadgeHtml = `<span class="badge badge-updated-pin" title="本轮更新卡片已自动置顶于筛选结果首位">🆕 最新更新置顶</span>`;
+        }
+      } else if (isDailyRefreshed) {
+        if (hasTodayDailyRefresh && isDailyInserted) {
+          pinStatusBadgeHtml = `<span class="badge badge-daily-inserted" title="${esc(dailyPinTooltip)}">🆕 今日新增</span>`;
+        } else if (hasTodayDailyRefresh && isDailyMerged) {
+          pinStatusBadgeHtml = `<span class="badge badge-daily-merged" title="${esc(dailyPinTooltip)}">🔄 今日新增信源</span>`;
+        } else {
+          pinStatusBadgeHtml = `<span class="badge badge-daily-new" title="${esc(dailyPinTooltip)}">✨ 定时刷新</span>`;
+        }
+      } else if (isDailyCarryover) {
+        pinStatusBadgeHtml = `<span class="badge badge-daily-carryover" title="${esc(carryoverTooltip)}">📌 往日未读补位</span>`;
+      } else if (isRandomBackfill) {
+        pinStatusBadgeHtml = `<span class="badge badge-random-fill" title="当日定时刷新与往日未读补位合计不足 ${pinPageSize} 张时的活跃区随机补充">🎲 随机补充</span>`;
+      }
+
+      const dateDisplay = computeCardDateDisplay(ev, cardMeta);
+      const dateHtml = dateDisplay.isRange
+        ? `<span class="card-date-range" title="已有卡片定时刷新 · 信源最早日期 ${esc(dateDisplay.earliestDate)} / 最新日期 ${esc(dateDisplay.latestDate)}${dateDisplay.isTodayDailyMerged ? "（当日新信源合并）" : ""}"><span>${esc(dateDisplay.earliestDate)}</span><span class="date-arrow">→</span><span class="${dateDisplay.isTodayDailyMerged ? "date-latest-today" : ""}">${esc(dateDisplay.latestDate)}</span></span>`
+        : `<span style="font-size:11.5px;color:var(--text-muted);font-family:var(--font-mono)" title="发布日期 ${esc(dateDisplay.earliestDate)}">${esc(ev.published_date)}</span>`;
 
       const dimBadges = (ev.dimensions || []).map(code => {
         const dm = dimMap[code];
@@ -4993,7 +5082,7 @@
               <button type="button" class="btn-star ${isStarred ? "starred" : ""}" onclick="toggleStarEvent(${jsArg(ev.event_id)})" title="${isStarred ? "取消重点收藏" : "加入重点收藏"}">${isStarred ? "★" : "☆"}</button>
               <button type="button" class="btn-read-toggle ${isRead ? "is-read" : ""}" onclick="toggleReadEvent(${jsArg(ev.event_id)})" title="切换已读/未读">${isRead ? "✓ 已读" : "● 未读"}</button>
               ${starsHtml(ev.importance)}
-              <span style="font-size:11.5px;color:var(--text-muted);font-family:var(--font-mono)">${esc(ev.published_date)}</span>
+              ${dateHtml}
             </div>
           </div>
 
@@ -5034,6 +5123,9 @@
     function selectDefaultDailyFeedOrder({
       filtered,
       dailySet,
+      dailyInsertedSet = new Set(),
+      dailyMergedSet = new Set(),
+      hasTodayDailyRefresh = true,
       carryoverIds = [],
       carryoverDates = {},
       readIds = new Set(),
@@ -5042,8 +5134,28 @@
       compareEvents,
     }) {
       const sortByMode = (arr) => [...arr].sort(compareEvents);
-      const dailyCards = sortByMode(filtered.filter(ev => dailySet.has(ev.event_id)));
-      const nonDailyCards = filtered.filter(ev => !dailySet.has(ev.event_id));
+      // Tier 1 (Highest Priority): Today's daily-job newly inserted cards AND existing cards with new sources merged today
+      const tier1Set = new Set([...dailyInsertedSet, ...dailyMergedSet, ...dailySet]);
+      const tier1Rank = (ev) => {
+        if (hasTodayDailyRefresh) {
+          if (dailyInsertedSet.has(ev.event_id)) return 0; // Today's new card
+          if (dailyMergedSet.has(ev.event_id)) return 1;   // Today's new source merged into existing card
+          if (dailySet.has(ev.event_id)) return 2;
+        }
+        return dailySet.has(ev.event_id) ? 3 : 9;
+      };
+      const dailyCards = filtered
+        .filter(ev => tier1Set.has(ev.event_id))
+        .sort((a, b) => {
+          const ra = tier1Rank(a);
+          const rb = tier1Rank(b);
+          // Keep today's new cards & today's new-source merges strictly above everything else;
+          // within Tier 1, rank by selected comparator first, breaking ties with new-card priority.
+          const cmp = compareEvents(a, b);
+          if (cmp !== 0) return cmp;
+          return ra - rb;
+        });
+      const nonDailyCards = filtered.filter(ev => !tier1Set.has(ev.event_id));
 
       if (dailyCards.length >= pageSize) {
         return {
@@ -5056,7 +5168,7 @@
       const carryoverRank = new Map((carryoverIds || []).map((id, idx) => [id, idx]));
       let need = Math.max(0, pageSize - dailyCards.length);
 
-      // Prior days' daily-refreshed cards: read cards are replaced; unread cards ONLY backfill when today's refresh < pageSize
+      // Tier 2: Prior days' daily-refreshed UNREAD cards backfill when Tier 1 < pageSize
       const unreadCarryover = nonDailyCards
         .filter(ev => carryoverRank.has(ev.event_id) && !readIds.has(ev.event_id))
         .sort((a, b) => {
@@ -5069,6 +5181,7 @@
       const carryoverBackfillIds = new Set(carryoverFill.map(e => e.event_id));
       need = Math.max(0, need - carryoverFill.length);
 
+      // Tier 3: Random active backfill for remaining slots on Page 1
       const remainingPool = nonDailyCards.filter(e => !carryoverBackfillIds.has(e.event_id));
       let randomFill = [];
       let randomBackfillIds = new Set();
@@ -5100,11 +5213,15 @@
       const dimMap = Object.fromEntries((APP.dashboard.dimensions || []).map(d => [d.code, d]));
       const refreshMeta = (APP.dashboard && APP.dashboard.daily_refresh_meta) || {};
       const dailySet = new Set(Array.isArray(refreshMeta.daily_refreshed_event_ids) ? refreshMeta.daily_refreshed_event_ids : []);
+      const dailyInsertedSet = new Set(Array.isArray(refreshMeta.daily_inserted_event_ids) ? refreshMeta.daily_inserted_event_ids : []);
+      const dailyMergedSet = new Set(Array.isArray(refreshMeta.daily_merged_event_ids) ? refreshMeta.daily_merged_event_ids : []);
       const carryoverIds = Array.isArray(refreshMeta.carryover_daily_event_ids) ? refreshMeta.carryover_daily_event_ids : [];
       const carryoverDates = (refreshMeta.carryover_daily_dates && typeof refreshMeta.carryover_daily_dates === "object") ? refreshMeta.carryover_daily_dates : {};
       const hasTodayDailyRefresh = refreshMeta.has_today_daily_refresh !== false;
       const dailyContentDate = String(refreshMeta.daily_content_date || "").slice(0, 10);
-      const updatedSet = new Set(Array.isArray(refreshMeta.updated_event_ids) ? refreshMeta.updated_event_ids : [...dailySet]);
+      const serverDate = String(refreshMeta.server_date || "").slice(0, 10);
+      const optStats = (refreshMeta.optimization_stats && typeof refreshMeta.optimization_stats === "object") ? refreshMeta.optimization_stats : {};
+      const updatedSet = new Set(Array.isArray(refreshMeta.updated_event_ids) ? refreshMeta.updated_event_ids : [...dailyInsertedSet, ...dailyMergedSet, ...dailySet]);
       const pageSize = Math.max(1, Number(APP.livePageSize || refreshMeta.page_size || 6));
 
       const kwRaw = (document.getElementById("live-keyword").value || "").trim();
@@ -5159,14 +5276,26 @@
         ? findSubUnitConfig(APP.selectedSubUnit, APP.selectedBU !== "ALL" ? APP.selectedBU : null)
         : null;
 
+      const effectiveSortTime = (ev) => {
+        const isTodayMerged = hasTodayDailyRefresh && dailyMergedSet.has(ev.event_id);
+        const latestDay = isTodayMerged
+          ? (dailyContentDate || serverDate || ev.latest_source_date || ev.published_date || "")
+          : (ev.latest_source_date || ev.published_date || "");
+        const pubAt = String(ev.published_at || "");
+        if (latestDay && (!pubAt || latestDay > pubAt.slice(0, 10))) {
+          return `${latestDay}T23:59:59Z`;
+        }
+        return pubAt || (latestDay ? `${latestDay}T00:00:00Z` : "");
+      };
+
       const compareEvents = (a, b) => {
         if (sortMode === "imp_desc") {
           return (Number(b.importance || 0) - Number(a.importance || 0)) || (Number(b.info_density_score || 0) - Number(a.info_density_score || 0));
         }
         if (sortMode === "density_desc") {
-          return (Number(b.info_density_score || 0) - Number(a.info_density_score || 0)) || String(b.published_at || "").localeCompare(String(a.published_at || ""));
+          return (Number(b.info_density_score || 0) - Number(a.info_density_score || 0)) || effectiveSortTime(b).localeCompare(effectiveSortTime(a));
         }
-        return String(b.published_at || "").localeCompare(String(a.published_at || ""));
+        return effectiveSortTime(b).localeCompare(effectiveSortTime(a)) || (Number(b.importance || 0) - Number(a.importance || 0));
       };
       const sortEvents = (arr) => [...arr].sort(compareEvents);
 
@@ -5179,7 +5308,11 @@
         if (chan !== "ALL" && ev.source_channel !== chan) return false;
         if (APP.onlyMultiSource && (ev.sources || []).length < 2) return false;
         if (APP.onlyPdf && ev.content_type !== "pdf" && !(ev.sources || []).some(s => s.content_type === "pdf")) return false;
-        if (APP.selectedDate && (ev.published_date || "").slice(0, 10) !== APP.selectedDate) return false;
+        if (APP.selectedDate) {
+          const pubD = (ev.published_date || "").slice(0, 10);
+          const latestD = (ev.latest_source_date || "").slice(0, 10);
+          if (pubD !== APP.selectedDate && latestD !== APP.selectedDate) return false;
+        }
         if (APP.selectedSourceKey) {
           const srcs = (ev.sources && ev.sources.length) ? ev.sources : [{ source_name: ev.source_name }];
           const matchedSrc = srcs.some(s => String(s.source_name || "").trim().toLowerCase() === APP.selectedSourceKey);
@@ -5214,6 +5347,9 @@
         const res = selectDefaultDailyFeedOrder({
           filtered,
           dailySet,
+          dailyInsertedSet,
+          dailyMergedSet,
+          hasTodayDailyRefresh,
           carryoverIds,
           carryoverDates,
           readIds: APP.readIds,
@@ -5225,11 +5361,13 @@
         carryoverBackfillIds = res.carryoverBackfillIds;
         randomBackfillIds = res.randomBackfillIds;
       } else {
-        // Filtered view: pin newly updated cards to the top of the filtered set, preserving selected sort inside each group
-        const updatedCards = sortEvents(filtered.filter(ev => updatedSet.has(ev.event_id)));
-        const regularCards = sortEvents(filtered.filter(ev => !updatedSet.has(ev.event_id)));
-        totalUpdatedMatched = updatedCards.length;
-        ordered = [...updatedCards, ...regularCards];
+        // Filtered view: pin today's daily new cards / new-source merges first, then other updated cards
+        const todayPrioritySet = hasTodayDailyRefresh ? new Set([...dailyInsertedSet, ...dailyMergedSet]) : new Set();
+        const todayPriorityCards = sortEvents(filtered.filter(ev => todayPrioritySet.has(ev.event_id)));
+        const otherUpdatedCards = sortEvents(filtered.filter(ev => !todayPrioritySet.has(ev.event_id) && updatedSet.has(ev.event_id)));
+        const regularCards = sortEvents(filtered.filter(ev => !todayPrioritySet.has(ev.event_id) && !updatedSet.has(ev.event_id)));
+        totalUpdatedMatched = todayPriorityCards.length + otherUpdatedCards.length;
+        ordered = [...todayPriorityCards, ...otherUpdatedCards, ...regularCards];
       }
 
       APP.lastFilteredEvents = ordered;
@@ -5258,7 +5396,9 @@
       const startIdx = (APP.livePage - 1) * pageSize;
       const pageEvents = ordered.slice(startIdx, startIdx + pageSize);
 
-      const dailyCountOnPage = pageEvents.filter(e => dailySet.has(e.event_id)).length;
+      const dailyCountOnPage = pageEvents.filter(e => dailySet.has(e.event_id) || dailyInsertedSet.has(e.event_id) || dailyMergedSet.has(e.event_id)).length;
+      const insertedOnPage = pageEvents.filter(e => dailyInsertedSet.has(e.event_id)).length;
+      const mergedOnPage = pageEvents.filter(e => dailyMergedSet.has(e.event_id)).length;
       const carryoverCountOnPage = pageEvents.filter(e => carryoverBackfillIds.has(e.event_id)).length;
       const randomCountOnPage = pageEvents.filter(e => randomBackfillIds.has(e.event_id)).length;
 
@@ -5266,20 +5406,36 @@
         if (!hasFilter && APP.livePage === 1) {
           bannerEl.className = "live-feed-page-banner";
           bannerEl.style.display = "flex";
-          const dailyTotal = ordered.filter(e => dailySet.has(e.event_id)).length;
+          const dailyTotal = ordered.filter(e => dailySet.has(e.event_id) || dailyInsertedSet.has(e.event_id) || dailyMergedSet.has(e.event_id)).length;
+          const noiseDropped = Number(optStats.noise_filtered_count || 0);
+          const noiseHint = noiseDropped > 0
+            ? ` · 🧹 已主动过滤低相关噪音 ${noiseDropped} 条 (cos<${Number(optStats.noise_cosine_threshold || 0.55).toFixed(2)})`
+            : "";
           let desc = "";
           if (carryoverCountOnPage === 0 && randomCountOnPage === 0 && dailyCountOnPage > 0) {
-            desc = hasTodayDailyRefresh
-              ? `✨ 首屏焦点（${pageSize}张/页）：当前展示今日定时 Job 刷新的前 <strong>${dailyCountOnPage}</strong> 张（本轮定时共刷新 ${dailyTotal} 张，当天保持置顶；翻页查看全部 ${ordered.length} 张活跃情报）`
-              : `✨ 首屏焦点（${pageSize}张/页）：今日暂无定时刷新，保持上一轮${dailyContentDate ? `（${esc(dailyContentDate)}）` : ""}定时刷新置顶的前 <strong>${dailyCountOnPage}</strong> 张（共 ${dailyTotal} 张，翻页查看全部 ${ordered.length} 张活跃情报）`;
+            if (hasTodayDailyRefresh) {
+              const splitDesc = (insertedOnPage > 0 || mergedOnPage > 0)
+                ? `（🆕 新增卡片 <strong>${insertedOnPage}</strong> 张 · 🔄 新增信源合并 <strong>${mergedOnPage}</strong> 张，第一优先级置顶）`
+                : `（本轮定时共刷新 ${dailyTotal} 张，第一优先级置顶）`;
+              desc = `✨ 首屏焦点（${pageSize}张/页）：今日定时任务增量 <strong>${dailyCountOnPage}</strong> 张${splitDesc}${noiseHint}`;
+            } else {
+              desc = `✨ 首屏焦点（${pageSize}张/页）：今日暂无定时刷新，保持上一轮${dailyContentDate ? `（${esc(dailyContentDate)}）` : ""}定时刷新置顶的前 <strong>${dailyCountOnPage}</strong> 张（共 ${dailyTotal} 张，翻页查看全部 ${ordered.length} 张活跃情报）`;
+            }
           } else {
             const parts = [];
             if (dailyCountOnPage > 0) {
-              parts.push(
-                hasTodayDailyRefresh
-                  ? `今日定时刷新 <strong>${dailyCountOnPage}</strong> 张`
-                  : `今日暂无新刷新，沿用上一轮${dailyContentDate ? `（${esc(dailyContentDate)}）` : ""}定时刷新 <strong>${dailyCountOnPage}</strong> 张`
-              );
+              if (hasTodayDailyRefresh) {
+                const subParts = [];
+                if (insertedOnPage > 0) subParts.push(`🆕 新增 <strong>${insertedOnPage}</strong>`);
+                if (mergedOnPage > 0) subParts.push(`🔄 新增信源 <strong>${mergedOnPage}</strong>`);
+                parts.push(
+                  subParts.length
+                    ? `今日定时第一优先（${subParts.join(" + ")}）`
+                    : `今日定时刷新 <strong>${dailyCountOnPage}</strong> 张`
+                );
+              } else {
+                parts.push(`今日暂无新刷新，沿用上一轮${dailyContentDate ? `（${esc(dailyContentDate)}）` : ""}定时刷新 <strong>${dailyCountOnPage}</strong> 张`);
+              }
             } else {
               parts.push("当前暂无定时刷新置顶");
             }
@@ -5289,7 +5445,7 @@
             if (randomCountOnPage > 0) {
               parts.push(`活跃区随机补充 <strong>${randomCountOnPage}</strong> 张`);
             }
-            desc = `✨ 首屏焦点（${pageSize}张/页）：${parts.join(" + ")}`;
+            desc = `✨ 首屏焦点（${pageSize}张/页）：${parts.join(" + ")}${noiseHint}`;
           }
           bannerEl.innerHTML = `
             <span>${desc}</span>
@@ -5298,7 +5454,7 @@
         } else if (hasFilter && totalUpdatedMatched > 0) {
           bannerEl.className = "live-feed-page-banner filtered-mode";
           bannerEl.style.display = "flex";
-          bannerEl.innerHTML = `<span>🆕 已将本轮有更新的 <strong>${totalUpdatedMatched}</strong> 张卡片自动置顶于筛选结果首位（共 ${ordered.length} 张，每页 ${pageSize} 张）</span>`;
+          bannerEl.innerHTML = `<span>🆕 已将当日定时新增/本轮更新的 <strong>${totalUpdatedMatched}</strong> 张卡片自动置顶于筛选结果首位（共 ${ordered.length} 张，每页 ${pageSize} 张）</span>`;
         } else {
           bannerEl.style.display = "none";
           bannerEl.innerHTML = "";
@@ -5306,11 +5462,14 @@
       }
 
       const renderCard = (ev, compactFlag) => renderSingleEventCardHtml(ev, dimMap, kwRaw, compactFlag, {
-        isDailyRefreshed: dailySet.has(ev.event_id),
+        isDailyRefreshed: dailySet.has(ev.event_id) || dailyInsertedSet.has(ev.event_id) || dailyMergedSet.has(ev.event_id),
+        isDailyInserted: dailyInsertedSet.has(ev.event_id),
+        isDailyMerged: dailyMergedSet.has(ev.event_id),
         isDailyCarryover: !hasFilter && APP.livePage === 1 && carryoverBackfillIds.has(ev.event_id),
         dailyCarryoverDate: carryoverDates[ev.event_id] || "",
         hasTodayDailyRefresh,
         dailyContentDate,
+        serverDate,
         pageSize,
         isUpdatedPinned: hasFilter && updatedSet.has(ev.event_id),
         isRandomBackfill: !hasFilter && APP.livePage === 1 && randomBackfillIds.has(ev.event_id),
@@ -5319,7 +5478,13 @@
       if (APP.cardMode === "by_day") {
         const grouped = new Map();
         pageEvents.forEach(ev => {
-          const d = (ev.published_date || "未知日期").slice(0, 10);
+          const dd = computeCardDateDisplay(ev, {
+            isDailyMerged: dailyMergedSet.has(ev.event_id),
+            hasTodayDailyRefresh,
+            dailyContentDate,
+            serverDate,
+          });
+          const d = (dd.isRange ? dd.latestDate : (ev.published_date || "未知日期")).slice(0, 10);
           if (!grouped.has(d)) grouped.set(d, []);
           grouped.get(d).push(ev);
         });

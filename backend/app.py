@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from backend.archive_engine import ArchiveEngine, VALID_BUS, _cosine_similarities
+from backend.archive_engine import ArchiveEngine, VALID_BUS, _cosine_similarities, compute_event_source_date_span
 from backend.budget_manager import BudgetConfirmationRequiredError, BudgetManager
 from backend.storage_backend import StorageWriteLockError
 from backend.collector import (
@@ -905,13 +905,19 @@ def create_app(
 
         search_provider = getattr(llm, "search_provider_name", "gemini_grounding")
 
+        # Ensure every active event carries earliest_source_date & latest_source_date even for pre-upgrade feeds
+        for ev in active_events_list:
+            earliest_d, latest_d = compute_event_source_date_span(ev)
+            ev["earliest_source_date"] = earliest_d
+            ev["latest_source_date"] = latest_d
+
         # Resolve daily-job refreshed batches (primary active batch + prior-day carryover batches)
         # & updated event IDs (for filtered-view pinning)
         server_today = today_utc().isoformat()
         daily_batches: list[dict[str, Any]] = []
         raw_batches = state.get("daily_refresh_batches")
         if isinstance(raw_batches, list):
-            by_date: dict[str, list[str]] = {}
+            by_date: dict[str, dict[str, list[str]]] = {}
             for entry in raw_batches:
                 if not isinstance(entry, dict):
                     continue
@@ -921,15 +927,49 @@ def create_app(
                     for eid in (entry.get("event_ids") or [])
                     if str(eid) in active_by_id
                 ]
+                ins_ids = [
+                    str(eid)
+                    for eid in (entry.get("inserted_event_ids") or [])
+                    if str(eid) in active_by_id
+                ]
+                mrg_ids = [
+                    str(eid)
+                    for eid in (entry.get("merged_event_ids") or [])
+                    if str(eid) in active_by_id
+                ]
                 if len(d) == 10 and ids:
-                    by_date[d] = list(dict.fromkeys(by_date.get(d, []) + ids))
+                    cur = by_date.setdefault(d, {"event_ids": [], "inserted_event_ids": [], "merged_event_ids": []})
+                    cur["event_ids"] = list(dict.fromkeys(cur["event_ids"] + ids))
+                    cur["inserted_event_ids"] = list(dict.fromkeys(cur["inserted_event_ids"] + ins_ids))
+                    cur["merged_event_ids"] = list(dict.fromkeys(cur["merged_event_ids"] + mrg_ids))
             for d in sorted(by_date.keys(), reverse=True):
-                daily_batches.append({"date": d, "event_ids": by_date[d]})
+                daily_batches.append(
+                    {
+                        "date": d,
+                        "event_ids": by_date[d]["event_ids"],
+                        "inserted_event_ids": by_date[d]["inserted_event_ids"],
+                        "merged_event_ids": by_date[d]["merged_event_ids"],
+                    }
+                )
         elif "last_daily_refreshed_event_ids" in state:
             legacy_ids = list(
                 dict.fromkeys(
                     str(eid)
                     for eid in (state.get("last_daily_refreshed_event_ids") or [])
+                    if str(eid) in active_by_id
+                )
+            )
+            legacy_ins = list(
+                dict.fromkeys(
+                    str(eid)
+                    for eid in (state.get("last_daily_inserted_event_ids") or [])
+                    if str(eid) in active_by_id
+                )
+            )
+            legacy_mrg = list(
+                dict.fromkeys(
+                    str(eid)
+                    for eid in (state.get("last_daily_merged_event_ids") or [])
                     if str(eid) in active_by_id
                 )
             )
@@ -940,7 +980,14 @@ def create_app(
                 or server_today
             )[:10]
             if legacy_ids:
-                daily_batches.append({"date": legacy_date or server_today, "event_ids": legacy_ids})
+                daily_batches.append(
+                    {
+                        "date": legacy_date or server_today,
+                        "event_ids": legacy_ids,
+                        "inserted_event_ids": legacy_ins,
+                        "merged_event_ids": legacy_mrg,
+                    }
+                )
         else:
             # Graceful fallback before the next daily Job writes explicit IDs: use events from latest collection/update day
             dated_pairs: list[tuple[str, str]] = []
@@ -954,12 +1001,44 @@ def create_app(
                 dated_pairs.sort(key=lambda x: x[0], reverse=True)
                 fallback_ids = list(dict.fromkeys(eid for ts, eid in dated_pairs if ts[:10] == latest_day))
                 if fallback_ids:
-                    daily_batches.append({"date": latest_day, "event_ids": fallback_ids})
+                    daily_batches.append(
+                        {
+                            "date": latest_day,
+                            "event_ids": fallback_ids,
+                            "inserted_event_ids": [],
+                            "merged_event_ids": [],
+                        }
+                    )
 
         if daily_batches:
             daily_refreshed_ids = list(daily_batches[0]["event_ids"])
             daily_content_date = str(daily_batches[0]["date"])
             has_today_daily_refresh = daily_content_date == server_today
+            daily_inserted_ids = list(daily_batches[0].get("inserted_event_ids") or [])
+            daily_merged_ids = list(daily_batches[0].get("merged_event_ids") or [])
+            # Backfill inserted vs merged classification for legacy batches lacking explicit split
+            if not daily_inserted_ids and not daily_merged_ids and daily_refreshed_ids:
+                for eid in daily_refreshed_ids:
+                    ev = active_by_id.get(eid) or {}
+                    pub_d = str(ev.get("published_date") or "")[:10]
+                    is_merged_hint = (
+                        str(ev.get("last_daily_source_merge_date") or "")[:10] == daily_content_date
+                        or (len(ev.get("sources") or []) >= 2 and pub_d and pub_d < daily_content_date)
+                    )
+                    if is_merged_hint:
+                        daily_merged_ids.append(eid)
+                    else:
+                        daily_inserted_ids.append(eid)
+            # Ensure latest_source_date reflects today's merge date for merged events in today's batch
+            if has_today_daily_refresh:
+                for eid in daily_merged_ids:
+                    ev = active_by_id.get(eid)
+                    if ev is not None:
+                        ev["daily_refreshed_merge"] = True
+                        ev["last_daily_source_merge_date"] = daily_content_date
+                        if str(ev.get("latest_source_date") or "") < daily_content_date:
+                            ev["latest_source_date"] = daily_content_date
+
             primary_set = set(daily_refreshed_ids)
             carryover_daily_ids: list[str] = []
             carryover_daily_dates: dict[str, str] = {}
@@ -971,6 +1050,8 @@ def create_app(
                         carryover_daily_dates[eid] = b_date
         else:
             daily_refreshed_ids = []
+            daily_inserted_ids = []
+            daily_merged_ids = []
             daily_content_date = ""
             has_today_daily_refresh = False
             carryover_daily_ids = []
@@ -1006,9 +1087,12 @@ def create_app(
                 "daily_content_date": daily_content_date,
                 "has_today_daily_refresh": has_today_daily_refresh,
                 "daily_refreshed_event_ids": daily_refreshed_ids,
+                "daily_inserted_event_ids": daily_inserted_ids,
+                "daily_merged_event_ids": daily_merged_ids,
                 "carryover_daily_event_ids": carryover_daily_ids,
                 "carryover_daily_dates": carryover_daily_dates,
                 "updated_event_ids": updated_event_ids,
+                "optimization_stats": state.get("last_daily_optimization_stats") or {},
                 "page_size": 6,
             },
             "clusters_summary": clusters_summary,

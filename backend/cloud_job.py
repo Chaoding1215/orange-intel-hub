@@ -220,6 +220,7 @@ def run_job_task(
                     "news_pregen": daily.get("news_pregen"),
                     "analysis_pregen": daily.get("analysis_pregen") or daily.get("news_pregen"),
                     "total_active_30d": daily.get("total_active_30d", 0),
+                    "optimization_stats": daily.get("optimization_stats"),
                     "error_count": len(daily.get("errors") or []),
                     "budget_evaluation": {
                         "strategy": eval_res["strategy"],

@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from backend.archive_engine import ArchiveEngine, VALID_BUS, _cosine_similarities
+from backend.archive_engine import ArchiveEngine, VALID_BUS, _cosine_similarities, _extract_valid_date_str
 from backend.config_utils import (
     Settings,
     atomic_write_jsonl,
@@ -380,15 +380,18 @@ def update_daily_refresh_batches(
     run_touched_ids: list[str],
     max_batches: int = 14,
     max_ids_per_batch: int = 50,
+    *,
+    inserted_event_ids: list[str] | None = None,
+    merged_event_ids: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], str]:
     """Maintain chronological non-empty daily refresh batches (newest date first).
 
-    - When ``run_touched_ids`` is non-empty on ``run_date``, merge them into ``run_date``'s
-      batch (preserving earlier runs on the same day, newest IDs first).
-    - When ``run_touched_ids`` is empty, preserve prior batches untouched so previous
-      daily-refreshed pins remain intact when today has no new refreshed content.
+    - Preserves separate `inserted_event_ids` (new cards) and `merged_event_ids` (existing cards
+      that gained new sources on `run_date`) alongside combined `event_ids` for backward compatibility.
+    - When `run_touched_ids` is empty, preserves prior batches untouched so previous daily-refreshed
+      pins remain intact when today has no new refreshed content.
     """
-    batches_by_date: dict[str, list[str]] = {}
+    batches_by_date: dict[str, dict[str, list[str]]] = {}
     raw_batches = prev_state.get("daily_refresh_batches")
     if isinstance(raw_batches, list) and raw_batches:
         for entry in raw_batches:
@@ -396,13 +399,27 @@ def update_daily_refresh_batches(
                 continue
             d = str(entry.get("date") or "")[:10]
             ids = list(dict.fromkeys(str(eid) for eid in (entry.get("event_ids") or []) if eid))
+            ins_ids = list(dict.fromkeys(str(eid) for eid in (entry.get("inserted_event_ids") or []) if eid))
+            mrg_ids = list(dict.fromkeys(str(eid) for eid in (entry.get("merged_event_ids") or []) if eid))
             if len(d) == 10 and ids:
-                existing = batches_by_date.get(d, [])
-                batches_by_date[d] = list(dict.fromkeys(existing + ids))[:max_ids_per_batch]
+                cur = batches_by_date.setdefault(d, {"event_ids": [], "inserted_event_ids": [], "merged_event_ids": []})
+                cur["event_ids"] = list(dict.fromkeys(cur["event_ids"] + ids))[:max_ids_per_batch]
+                cur["inserted_event_ids"] = list(dict.fromkeys(cur["inserted_event_ids"] + ins_ids))[:max_ids_per_batch]
+                cur["merged_event_ids"] = list(dict.fromkeys(cur["merged_event_ids"] + mrg_ids))[:max_ids_per_batch]
     else:
         prev_ids = list(
             dict.fromkeys(
                 str(eid) for eid in (prev_state.get("last_daily_refreshed_event_ids") or []) if eid
+            )
+        )
+        prev_ins = list(
+            dict.fromkeys(
+                str(eid) for eid in (prev_state.get("last_daily_inserted_event_ids") or []) if eid
+            )
+        )
+        prev_mrg = list(
+            dict.fromkeys(
+                str(eid) for eid in (prev_state.get("last_daily_merged_event_ids") or []) if eid
             )
         )
         prev_date = str(
@@ -412,19 +429,38 @@ def update_daily_refresh_batches(
             or ""
         )[:10]
         if len(prev_date) == 10 and prev_ids:
-            batches_by_date[prev_date] = prev_ids[:max_ids_per_batch]
+            batches_by_date[prev_date] = {
+                "event_ids": prev_ids[:max_ids_per_batch],
+                "inserted_event_ids": prev_ins[:max_ids_per_batch],
+                "merged_event_ids": prev_mrg[:max_ids_per_batch],
+            }
 
-    cleaned_touched = list(dict.fromkeys(str(eid) for eid in (run_touched_ids or []) if eid))
+    cleaned_ins = list(dict.fromkeys(str(eid) for eid in (inserted_event_ids or []) if eid))
+    cleaned_mrg = list(dict.fromkeys(str(eid) for eid in (merged_event_ids or []) if eid))
+    cleaned_touched = list(dict.fromkeys([*(str(eid) for eid in (run_touched_ids or []) if eid), *cleaned_ins, *cleaned_mrg]))
     if len(run_date) == 10 and cleaned_touched:
-        existing_today = batches_by_date.get(run_date, [])
-        batches_by_date[run_date] = list(dict.fromkeys(cleaned_touched + existing_today))[:max_ids_per_batch]
+        cur = batches_by_date.setdefault(run_date, {"event_ids": [], "inserted_event_ids": [], "merged_event_ids": []})
+        cur["event_ids"] = list(dict.fromkeys(cleaned_touched + cur["event_ids"]))[:max_ids_per_batch]
+        if cleaned_ins:
+            cur["inserted_event_ids"] = list(dict.fromkeys(cleaned_ins + cur["inserted_event_ids"]))[:max_ids_per_batch]
+        if cleaned_mrg:
+            cur["merged_event_ids"] = list(dict.fromkeys(cleaned_mrg + cur["merged_event_ids"]))[:max_ids_per_batch]
 
     sorted_dates = sorted(batches_by_date.keys(), reverse=True)[:max_batches]
-    batches = [
-        {"date": d, "event_ids": batches_by_date[d][:max_ids_per_batch]}
-        for d in sorted_dates
-        if batches_by_date[d]
-    ]
+    batches: list[dict[str, Any]] = []
+    for d in sorted_dates:
+        rec = batches_by_date[d]
+        if not rec["event_ids"]:
+            continue
+        batch_obj: dict[str, Any] = {
+            "date": d,
+            "event_ids": rec["event_ids"][:max_ids_per_batch],
+        }
+        if rec["inserted_event_ids"]:
+            batch_obj["inserted_event_ids"] = rec["inserted_event_ids"][:max_ids_per_batch]
+        if rec["merged_event_ids"]:
+            batch_obj["merged_event_ids"] = rec["merged_event_ids"][:max_ids_per_batch]
+        batches.append(batch_obj)
     if batches:
         return batches, list(batches[0]["event_ids"]), str(batches[0]["date"])
     return [], [], ""
@@ -1317,6 +1353,9 @@ class IntelCollector:
         consolidate: bool = True,
         max_resynthesize_per_run: int = 6,
         target_event_ids: set[str] | None = None,
+        skip_cross_link_phase: bool = False,
+        deep_min_importance: int = 4,
+        economy_mode: bool = False,
     ) -> dict[str, Any]:
         """Consolidate same-event duplicate cards, build M:N Card<->Source cross-citations, and run multi-source synthesis."""
         import numpy as np
@@ -1343,15 +1382,18 @@ class IntelCollector:
         # Phase 1: Semantic M:N cross-linking of high-density sources across related cards
         links_added = 0
         modified_months: set[str] = set()
+        allowed_ids = {str(eid) for eid in target_event_ids if eid} if target_event_ids is not None else None
 
         embedded_refs = [
             (ym, idx, ev, emb_by_id[ev["event_id"]])
             for ym, idx, ev in all_refs
             if ev["event_id"] in emb_by_id and emb_by_id[ev["event_id"]].size > 0
         ]
-        if len(embedded_refs) >= 2:
+        if not skip_cross_link_phase and len(embedded_refs) >= 2:
             mat = np.vstack([x[3] for x in embedded_refs]).astype(np.float32)
             for i, (ym_i, idx_i, ev_i, vec_i) in enumerate(embedded_refs):
+                if allowed_ids is not None and str(ev_i.get("event_id") or "") not in allowed_ids:
+                    continue
                 if len(ev_i.get("sources") or []) >= max_sources_per_card:
                     continue
                 sims = _cosine_similarities(vec_i, mat)
@@ -1409,8 +1451,7 @@ class IntelCollector:
 
         resynthesized_count = 0
         syn_cap = max(0, int(max_resynthesize_per_run))
-        allowed_ids = {str(eid) for eid in target_event_ids if eid} if target_event_ids is not None else None
-        pending_tasks: list[tuple[str, int, dict[str, Any], str]] = []
+        pending_tasks: list[tuple[str, int, dict[str, Any], str, bool]] = []
         for ym, recs in month_records.items():
             if len(pending_tasks) >= syn_cap:
                 break
@@ -1455,33 +1496,34 @@ class IntelCollector:
                     f"当前卡片标题: {ev.get('title')}\n所属板块: {ev.get('primary_bu')}\n\n"
                     + "\n\n---\n\n".join(source_blocks)
                 )
-                pending_tasks.append((ym, idx, ev, prompt))
+                use_deep = (not economy_mode) and (int(ev.get("importance", 3)) >= int(deep_min_importance))
+                pending_tasks.append((ym, idx, ev, prompt, use_deep))
 
         from backend.budget_manager import bind_cost_session, get_active_cost_session
 
         parent_cost_session = get_active_cost_session()
 
-        def _call_syn(task: tuple[str, int, dict[str, Any], str]) -> tuple[str, int, dict[str, Any] | None]:
-            ym_t, idx_t, ev_t, pr_t = task
+        def _call_syn(task: tuple[str, int, dict[str, Any], str, bool]) -> tuple[str, int, dict[str, Any] | None, bool]:
+            ym_t, idx_t, ev_t, pr_t, use_deep_t = task
             with bind_cost_session(parent_cost_session):
                 try:
                     syn = self.llm.generate_json(
                         pr_t,
                         response_schema=MultiSourceSynthesisSchema,
-                        deep=True,
+                        deep=use_deep_t,
                         temperature=0.2,
                         purpose="multi_source_resynthesis",
                     )
-                    return ym_t, idx_t, syn
+                    return ym_t, idx_t, syn, use_deep_t
                 except Exception as exc:
                     logger.warning("Multi-source synthesis failed for %s: %s", ev_t["event_id"], exc)
-                    return ym_t, idx_t, None
+                    return ym_t, idx_t, None, use_deep_t
 
         if pending_tasks:
             with ThreadPoolExecutor(max_workers=4) as pool:
                 futs = [pool.submit(_call_syn, t) for t in pending_tasks]
                 for fut in as_completed(futs):
-                    ym, idx, syn = fut.result()
+                    ym, idx, syn, used_deep = fut.result()
                     if not syn:
                         continue
                     ev = month_records[ym][idx]
@@ -1514,7 +1556,9 @@ class IntelCollector:
                             int(ev.get("info_density_score", 75)), min(100, int(syn["info_density_score"]))
                         )
                     ev["synthesis_mode"] = "MULTI_SOURCE"
-                    ev["synthesized_by_model"] = self.settings.gemini_model_deep
+                    ev["synthesized_by_model"] = (
+                        self.settings.gemini_model_deep if used_deep else self.settings.gemini_model_fast
+                    )
                     ev.pop("needs_multisource_resynthesis", None)
                     ev["markdown_path"] = self.archive.write_event_markdown(ev)
                     month_records[ym][idx] = ev
@@ -1661,9 +1705,262 @@ class IntelCollector:
             elif len(sr.snippet or "") >= 160:
                 pts += 3.0
 
+            if sr.semantic_similarity is not None:
+                pts += max(0.0, float(sr.semantic_similarity)) * 22.0
+
             return (pts, len(sr.raw_content or ""))
 
         return sorted(candidates, key=_score, reverse=True)
+
+    def _load_daily_batch_policy(self) -> dict[str, Any]:
+        """Load active daily batch optimization & cosine noise filter policy (Drive/Local synced with safe fallback)."""
+        defaults: dict[str, Any] = {
+            "daily_search_days": int(getattr(self.settings, "daily_search_days", 1)),
+            "daily_block_stale_merge": True,
+            "daily_high_dup_official_only": True,
+            "daily_high_dup_similarity_threshold": float(
+                getattr(self.settings, "daily_high_dup_similarity_threshold", 0.90)
+            ),
+            "daily_high_dup_text_overlap_threshold": float(
+                getattr(self.settings, "daily_high_dup_text_overlap_threshold", 0.72)
+            ),
+            "daily_max_sources_per_card": int(getattr(self.settings, "daily_max_sources_per_card", 5)),
+            "daily_noise_cosine_threshold": float(getattr(self.settings, "daily_noise_cosine_threshold", 0.55)),
+            "daily_resynthesis_deep_min_importance": 4,
+            "daily_tavily_open_web_depth": "basic",
+            "daily_vendor_lane_schedule": "alternate_days",
+            "daily_pregen_tiered_enabled": True,
+            "daily_pregen_detail_min_importance": 4,
+        }
+        try:
+            from backend.budget_manager import BudgetManager
+
+            bm = BudgetManager(self.settings, storage=self.archive.storage, archive=self.archive, llm_client=self.llm)
+            pol = bm.load_policy(force_reload=False)
+            bp = pol.get("batch_policy") or {}
+            merged = dict(defaults)
+            for k in defaults:
+                if k in bp and bp[k] is not None:
+                    merged[k] = bp[k]
+            return merged
+        except Exception as exc:
+            logger.debug("Fallback to Settings defaults for daily batch policy: %s", exc)
+            return defaults
+
+    @staticmethod
+    def _should_run_vendor_lane(
+        schedule: str,
+        ref_date: date,
+        *,
+        missed_run_recovery: bool = False,
+    ) -> bool:
+        """Determine whether Lane B (Vendor/Partner joint releases) should run on `ref_date`.
+
+        Schedules:
+        - `daily`: run every day
+        - `alternate_days`: run on even ordinal days (every 2 days), or immediately when recovering from missed runs
+        - `weekly`: run twice weekly (Mon & Thu), or immediately when recovering from missed runs
+        - `off`: disabled
+        """
+        mode = str(schedule or "alternate_days").strip().lower()
+        if mode == "off":
+            return False
+        if mode == "daily":
+            return True
+        if missed_run_recovery:
+            return True
+        if mode == "weekly":
+            return ref_date.weekday() in (0, 3)  # Monday & Thursday
+        # Default: alternate_days
+        return (ref_date.toordinal() % 2) == 0
+
+    @staticmethod
+    def _build_bu_semantic_anchor(bu_code: str, bu_cfg: dict[str, Any]) -> str:
+        """Build a concise semantic anchor text representing a BU's strategic keywords and queries."""
+        label = str(bu_cfg.get("label") or bu_code).strip()
+        kws = [str(k).strip() for k in (bu_cfg.get("keywords") or []) if str(k).strip()][:14]
+        execs = [str(e).strip() for e in (bu_cfg.get("executives") or []) if str(e).strip()][:6]
+        queries = [
+            (q.get("q") if isinstance(q, dict) else str(q)).strip()
+            for q in (bu_cfg.get("search_queries") or [])
+            if (q.get("q") if isinstance(q, dict) else str(q)).strip()
+        ][:4]
+        parts = [f"Orange Group {bu_code} ({label}) telecom strategic intelligence"]
+        if kws:
+            parts.append("Keywords: " + ", ".join(kws))
+        if queries:
+            parts.append("Focus queries: " + " | ".join(queries))
+        if execs:
+            parts.append("Executives: " + ", ".join(execs))
+        return "\n".join(parts)
+
+    @staticmethod
+    def _build_watchlist_semantic_anchor(wl: dict[str, Any]) -> str:
+        """Build a focused semantic anchor text for a Watchlist item."""
+        title = str(wl.get("title") or "").strip()
+        bu = str(wl.get("primary_bu") or "GROUP").strip()
+        kws = [str(k).strip() for k in (wl.get("keywords") or []) if str(k).strip()][:10]
+        parts = [f"Orange Group {bu} watchlist topic: {title}"]
+        if kws:
+            parts.append("Keywords: " + ", ".join(kws))
+        return "\n".join(parts)
+
+    def _filter_candidates_by_semantic_cosine(
+        self,
+        candidates: list[SearchResult],
+        *,
+        anchor_text: str,
+        cosine_threshold: float,
+        ref_date: date,
+        existing_active_mat: Any = None,
+        existing_active_events: list[dict[str, Any]] | None = None,
+        high_dup_official_only: bool = True,
+        high_dup_similarity_threshold: float = 0.90,
+        block_stale_merge: bool = True,
+        merge_min_published_date: date | None = None,
+        max_stale_age_days: int = 1,
+        stats_bucket: dict[str, Any] | None = None,
+    ) -> list[SearchResult]:
+        """Pre-LLM active noise filter using embedding cosine similarity + stale-date & high-dup pre-checks.
+
+        1. Rejects explicitly stale search candidates older than `ref_date - max_stale_age_days` before fetch/LLM.
+        2. Batch-embeds `[anchor_text, *candidate_texts]` in one call, computes cosine similarity against
+           `anchor_text`, attaches `sr.semantic_similarity`, and drops candidates below `cosine_threshold`.
+        3. Reuses the already-computed candidate embeddings against `active_30d` vectors (zero extra API cost)
+           to pre-block obvious stale-date merges (< merge_min_published_date) and non-official highly redundant
+           reprints before fetching/LLM.
+        """
+        if not candidates:
+            return []
+
+        import numpy as np
+
+        stats = stats_bucket if stats_bucket is not None else {}
+        stale_cutoff = ref_date - timedelta(days=max(0, int(max_stale_age_days)))
+        eff_merge_min_date = merge_min_published_date if merge_min_published_date is not None else ref_date
+
+        # Step A: Fast zero-cost stale published_at pre-filter
+        fresh_candidates: list[SearchResult] = []
+        for sr in candidates:
+            pub_str = _extract_valid_date_str(sr.published_at)
+            if pub_str:
+                try:
+                    pub_d = parse_iso_date(pub_str)
+                    if pub_d < stale_cutoff:
+                        stats["stale_pre_filtered_count"] = int(stats.get("stale_pre_filtered_count", 0)) + 1
+                        logger.info(
+                            "Pre-LLM stale-date filter dropped (%s < %s): %s",
+                            pub_str,
+                            stale_cutoff.isoformat(),
+                            sr.url,
+                        )
+                        continue
+                except Exception:
+                    pass
+            fresh_candidates.append(sr)
+
+        if not fresh_candidates:
+            return []
+
+        eff_threshold = max(0.0, min(0.95, float(cosine_threshold or 0.0)))
+        has_active_mat = (
+            existing_active_mat is not None
+            and hasattr(existing_active_mat, "size")
+            and existing_active_mat.size > 0
+            and existing_active_events
+        )
+        if eff_threshold <= 0.0 and not has_active_mat:
+            return fresh_candidates
+
+        # Step B: Single batched embedding for anchor + all surviving candidates
+        cand_texts = [
+            f"{(sr.title or '').strip()}\n{(sr.snippet or '')[:600]}".strip() or sr.url
+            for sr in fresh_candidates
+        ]
+        try:
+            vecs = self.llm.embed_texts([anchor_text, *cand_texts])
+        except Exception as exc:
+            logger.warning("Pre-LLM semantic cosine filter skipped due to embedding error: %s", exc)
+            return fresh_candidates
+
+        if vecs is None or getattr(vecs, "ndim", 0) != 2 or vecs.shape[0] != len(fresh_candidates) + 1:
+            return fresh_candidates
+
+        anchor_vec = vecs[0]
+        cand_vecs = vecs[1:]
+        anchor_sims = _cosine_similarities(anchor_vec, cand_vecs)
+
+        # Optional zero-extra-cost pre-dedup similarity against active_30d embeddings
+        active_max_sims: np.ndarray | None = None
+        if has_active_mat and existing_active_mat.shape[1] == cand_vecs.shape[1]:
+            try:
+                # Both matrices are L2-normalized float32
+                sim_mat = np.asarray(cand_vecs, dtype=np.float32) @ np.asarray(existing_active_mat, dtype=np.float32).T
+                if sim_mat.size > 0:
+                    active_max_sims = np.max(sim_mat, axis=1)
+            except Exception as exc:
+                logger.debug("Pre-LLM active matrix dot-product skipped: %s", exc)
+
+        kept: list[SearchResult] = []
+        samples = stats.setdefault("noise_filtered_samples", [])
+        dedup_thresh = float(getattr(self.settings, "dedup_similarity_threshold", 0.84))
+
+        for idx, sr in enumerate(fresh_candidates):
+            sim_val = float(anchor_sims[idx]) if idx < len(anchor_sims) else 1.0
+            sr.semantic_similarity = round(sim_val, 4)
+
+            if eff_threshold > 0.0 and sim_val < eff_threshold:
+                stats["noise_filtered_count"] = int(stats.get("noise_filtered_count", 0)) + 1
+                if len(samples) < 12:
+                    samples.append(
+                        {
+                            "title": (sr.title or "")[:100],
+                            "url": sr.url,
+                            "similarity": round(sim_val, 4),
+                            "threshold": round(eff_threshold, 3),
+                        }
+                    )
+                logger.info(
+                    "Active cosine noise filter dropped (sim=%.3f < %.3f): %s",
+                    sim_val,
+                    eff_threshold,
+                    sr.url,
+                )
+                continue
+
+            if active_max_sims is not None and idx < len(active_max_sims):
+                max_ex_sim = float(active_max_sims[idx])
+                channel = infer_source_channel(sr.url, sr.source_name)
+                pub_str = _extract_valid_date_str(sr.published_at)
+                is_stale_for_merge = bool(pub_str and parse_iso_date(pub_str) < eff_merge_min_date)
+
+                # Pre-LLM guardrail 1-2: candidate older than effective merge_min_published_date matching existing card will never merge
+                if block_stale_merge and is_stale_for_merge and max_ex_sim >= dedup_thresh:
+                    stats["stale_pre_filtered_count"] = int(stats.get("stale_pre_filtered_count", 0)) + 1
+                    logger.info(
+                        "Pre-LLM stale-merge guard dropped (%s < %s, active_sim=%.3f): %s",
+                        pub_str,
+                        eff_merge_min_date.isoformat(),
+                        max_ex_sim,
+                        sr.url,
+                    )
+                    continue
+
+                # Pre-LLM guardrail 1-1: non-official candidate highly duplicated against existing card
+                if high_dup_official_only and channel != "OFFICIAL" and max_ex_sim >= float(high_dup_similarity_threshold):
+                    stats["pre_dup_filtered_count"] = int(stats.get("pre_dup_filtered_count", 0)) + 1
+                    logger.info(
+                        "Pre-LLM high-dup non-official guard dropped (channel=%s, active_sim=%.3f >= %.3f): %s",
+                        channel,
+                        max_ex_sim,
+                        high_dup_similarity_threshold,
+                        sr.url,
+                    )
+                    continue
+
+            kept.append(sr)
+
+        return kept
 
     def _process_candidate(
         self,
@@ -1678,6 +1975,13 @@ class IntelCollector:
         dedup_seen_hashes: set[str],
         raw_content_hint: str = "",
         watchlist_item: dict[str, Any] | None = None,
+        reference_date: date | None = None,
+        merge_min_published_date: date | None = None,
+        high_dup_official_only: bool = False,
+        high_dup_similarity_threshold: float = 0.90,
+        high_dup_text_overlap_threshold: float = 0.72,
+        max_sources_per_card: int | None = None,
+        is_daily_refresh: bool = False,
     ) -> dict[str, Any] | None:
         if not url or not url.startswith(("http://", "https://")):
             return None
@@ -1767,12 +2071,27 @@ class IntelCollector:
             embedding,
             raw_content=full_text,
             corroborating_only=bool(quality.get("corroborating_only")),
+            reference_date=reference_date,
+            merge_min_published_date=merge_min_published_date,
+            high_dup_official_only=high_dup_official_only,
+            high_dup_similarity_threshold=high_dup_similarity_threshold,
+            high_dup_text_overlap_threshold=high_dup_text_overlap_threshold,
+            max_sources_per_card=max_sources_per_card,
+            is_daily_refresh=is_daily_refresh,
         )
         dedup_seen_hashes.add(u_hash)
-        if res.get("action") == "skipped_corroborating_only":
+        action = res.get("action")
+        if action in (
+            "skipped_corroborating_only",
+            "skipped_stale_merge",
+            "skipped_redundant_non_official",
+            "skipped_source_cap",
+        ):
             self.archive.delete_stored_file(snap_path)
-            logger.info("Skipped standalone card for corroborating-only source (%s): %s", source_name, url)
-            return None
+            logger.info("Skipped candidate (%s, channel=%s): %s", action, channel, url)
+            if action == "skipped_corroborating_only":
+                return None
+            return res
         return res
 
     def _fetch_rss_candidates(
@@ -1850,6 +2169,16 @@ class IntelCollector:
                     logger.warning("Failed fetching RSS %s for BU %s: %s", feed_url, bu_code, exc)
         return candidates
 
+    def _call_web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+        """Call llm.web_search while staying backward-compatible with test stubs that omit search_depth."""
+        if "search_depth" in kwargs:
+            try:
+                return self.llm.web_search(query, **kwargs)
+            except TypeError:
+                fallback_kwargs = {k: v for k, v in kwargs.items() if k != "search_depth"}
+                return self.llm.web_search(query, **fallback_kwargs)
+        return self.llm.web_search(query, **kwargs)
+
     def _run_followup_fanout(
         self,
         seed_events: list[dict[str, Any]],
@@ -1861,6 +2190,18 @@ class IntelCollector:
         merged_events: list[dict[str, Any]],
         bu_breakdown: dict[str, int],
         errors: list[str],
+        reference_date: date | None = None,
+        merge_min_published_date: date | None = None,
+        high_dup_official_only: bool = False,
+        high_dup_similarity_threshold: float = 0.90,
+        high_dup_text_overlap_threshold: float = 0.72,
+        max_sources_per_card: int | None = None,
+        is_daily_refresh: bool = False,
+        noise_cosine_threshold: float = 0.0,
+        existing_active_mat: Any = None,
+        existing_active_events: list[dict[str, Any]] | None = None,
+        opt_stats: dict[str, Any] | None = None,
+        tavily_depth: str = "basic",
     ) -> int:
         """Round-2 Agentic Follow-up Fan-out: cross-verify & enrich high-priority Round-1 discoveries."""
         if not seed_events or not self.llm.has_gemini_key:
@@ -1887,6 +2228,8 @@ class IntelCollector:
             logger.warning("Round-2 follow-up query planning skipped: %s", exc)
             return 0
 
+        ref_d = reference_date or today_utc()
+        stats = opt_stats if opt_stats is not None else {}
         followup_hits = 0
         for fq in followup_queries:
             q_text = (fq.get("query") or "").strip()
@@ -1895,14 +2238,30 @@ class IntelCollector:
             if not q_text:
                 continue
             try:
-                sr_list = self.llm.web_search(
+                sr_list = self._call_web_search(
                     q_text,
                     max_results=3,
                     days=lookback_days,
                     language=lang,
                     ensemble=True,
                     include_raw_content=True,
+                    search_depth=tavily_depth,
                 )
+                if sr_list and (noise_cosine_threshold > 0.0 or is_daily_refresh):
+                    sr_list = self._filter_candidates_by_semantic_cosine(
+                        sr_list,
+                        anchor_text=f"Orange Group follow-up query: {q_text}\n{seeds_summary}",
+                        cosine_threshold=noise_cosine_threshold,
+                        ref_date=ref_d,
+                        existing_active_mat=existing_active_mat,
+                        existing_active_events=existing_active_events,
+                        high_dup_official_only=high_dup_official_only,
+                        high_dup_similarity_threshold=high_dup_similarity_threshold,
+                        block_stale_merge=bool(merge_min_published_date is not None),
+                        merge_min_published_date=merge_min_published_date,
+                        max_stale_age_days=max(1, lookback_days),
+                        stats_bucket=stats,
+                    )
                 for sr in sr_list:
                     try:
                         res = self._process_candidate(
@@ -1916,17 +2275,28 @@ class IntelCollector:
                             dedup_seen_hashes=dedup_seen_hashes,
                             raw_content_hint=sr.raw_content,
                             watchlist_item=None,
+                            reference_date=ref_d,
+                            merge_min_published_date=merge_min_published_date,
+                            high_dup_official_only=high_dup_official_only,
+                            high_dup_similarity_threshold=high_dup_similarity_threshold,
+                            high_dup_text_overlap_threshold=high_dup_text_overlap_threshold,
+                            max_sources_per_card=max_sources_per_card,
+                            is_daily_refresh=is_daily_refresh,
                         )
                         if not res:
                             continue
-                        if res["action"] == "inserted":
+                        act = res.get("action")
+                        if act == "inserted":
                             ev = res["event"]
                             inserted_events.append(ev)
                             bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
                             followup_hits += 1
-                        elif res["action"] == "merged":
+                        elif act == "merged":
                             merged_events.append(res["event"])
                             followup_hits += 1
+                        elif act in ("skipped_stale_merge", "skipped_redundant_non_official", "skipped_source_cap"):
+                            key = f"{act}_count"
+                            stats[key] = int(stats.get(key, 0)) + 1
                     except Exception as exc:
                         errors.append(f"Follow-up candidate error ({sr.url}): {exc}")
             except Exception as exc:
@@ -1946,6 +2316,8 @@ class IntelCollector:
         reference_date: date | None = None,
         max_runtime_seconds: float | None = None,
         economy_mode: bool = False,
+        noise_cosine_threshold: float | None = None,
+        daily_search_days: int | None = None,
     ) -> dict[str, Any]:
         """Execute full daily / incremental intelligence collection under single-thread + cross-client write lock."""
         with _COLLECTOR_LOCK:
@@ -1965,6 +2337,8 @@ class IntelCollector:
                     reference_date=reference_date,
                     max_runtime_seconds=max_runtime_seconds,
                     economy_mode=economy_mode,
+                    noise_cosine_threshold=noise_cosine_threshold,
+                    daily_search_days=daily_search_days,
                 )
 
     def _run_daily_locked(
@@ -1980,6 +2354,8 @@ class IntelCollector:
         reference_date: date | None = None,
         max_runtime_seconds: float | None = None,
         economy_mode: bool = False,
+        noise_cosine_threshold: float | None = None,
+        daily_search_days: int | None = None,
     ) -> dict[str, Any]:
         with _COLLECTOR_LOCK:
             from backend.budget_manager import get_active_cost_session
@@ -2000,6 +2376,37 @@ class IntelCollector:
             def _cost_hard_capped() -> bool:
                 return bool(cost_session is not None and cost_session.is_hard_capped())
 
+            batch_pol = self._load_daily_batch_policy()
+            cfg_search_days = max(
+                1,
+                min(7, int(daily_search_days if daily_search_days is not None else batch_pol.get("daily_search_days", 1))),
+            )
+            eff_noise_threshold = max(
+                0.0,
+                min(
+                    0.95,
+                    float(
+                        noise_cosine_threshold
+                        if noise_cosine_threshold is not None
+                        else batch_pol.get("daily_noise_cosine_threshold", 0.55)
+                    ),
+                ),
+            )
+            block_stale_merge = bool(batch_pol.get("daily_block_stale_merge", True))
+            high_dup_official_only = bool(batch_pol.get("daily_high_dup_official_only", True))
+            high_dup_sim_thresh = float(batch_pol.get("daily_high_dup_similarity_threshold", 0.90))
+            high_dup_text_thresh = float(batch_pol.get("daily_high_dup_text_overlap_threshold", 0.72))
+            max_sources_per_card = int(batch_pol.get("daily_max_sources_per_card", 5))
+            deep_min_importance = int(batch_pol.get("daily_resynthesis_deep_min_importance", 4))
+            open_web_tavily_depth = (
+                "basic"
+                if (economy_mode or str(batch_pol.get("daily_tavily_open_web_depth") or "basic").lower() == "basic")
+                else "advanced"
+            )
+            vendor_lane_schedule = str(batch_pol.get("daily_vendor_lane_schedule") or "alternate_days").strip().lower()
+            pregen_tiered_enabled = bool(batch_pol.get("daily_pregen_tiered_enabled", True))
+            pregen_detail_min_imp = int(batch_pol.get("daily_pregen_detail_min_importance", 4))
+
             if economy_mode:
                 max_candidates_per_bu = min(max_candidates_per_bu, 6)
                 enable_followup = False
@@ -2015,7 +2422,64 @@ class IntelCollector:
                 self.llm.sync_serpapi_usage(state.get("serpapi_usage"))
             window_hours = compute_lookback_hours(state, now=now_dt, max_hours=72)
             lookback_days = max(1, math.ceil(window_hours / 24.0))
-            cutoff_dt = now_dt - timedelta(hours=window_hours)
+            # Missed-run recovery only triggers when an existing schedule has elapsed >30h
+            is_missed_run_recovery = bool(state.get("last_run_at")) and window_hours > 30
+            recovery_days = min(3, max(1, lookback_days)) if is_missed_run_recovery else 1
+            # Tighten search window to today (default 1d); widen gently up to 3d when recovering from missed runs (>30h)
+            effective_search_days = (
+                min(3, max(cfg_search_days, recovery_days)) if is_missed_run_recovery else cfg_search_days
+            )
+            # Align 1-2 stale-merge floor with missed-run recovery (strict ref_date on normal runs, up to [T-2, T] on >30h recovery)
+            merge_min_pub_date = (
+                (ref_date - timedelta(days=max(0, recovery_days - 1))) if block_stale_merge else None
+            )
+            run_vendor_lane = self._should_run_vendor_lane(
+                vendor_lane_schedule,
+                ref_date,
+                missed_run_recovery=is_missed_run_recovery,
+            )
+            if vendor_lane_schedule == "weekly":
+                vendor_search_days = max(effective_search_days, 4)
+            elif vendor_lane_schedule == "alternate_days":
+                vendor_search_days = max(effective_search_days, 2)
+            else:
+                vendor_search_days = effective_search_days
+            cutoff_dt = now_dt - timedelta(hours=min(window_hours, effective_search_days * 24 + 6))
+
+            # Load active_30d embeddings once for zero-extra-cost pre-LLM stale/high-dup interception
+            try:
+                existing_feed_snapshot, existing_active_mat = self.archive.load_active_feed(include_embeddings=True)
+                existing_active_events = list(existing_feed_snapshot.get("events") or [])
+            except Exception:
+                existing_active_events, existing_active_mat = [], None
+
+            opt_stats: dict[str, Any] = {
+                "search_days": effective_search_days,
+                "missed_run_recovery": is_missed_run_recovery,
+                "merge_min_published_date": merge_min_pub_date.isoformat() if merge_min_pub_date else None,
+                "vendor_lane_schedule": vendor_lane_schedule,
+                "vendor_lane_executed": bool(run_vendor_lane and not skip_search),
+                "pregen_tiered_enabled": pregen_tiered_enabled,
+                "pregen_detail_min_importance": pregen_detail_min_imp,
+                "noise_cosine_threshold": round(eff_noise_threshold, 3),
+                "block_stale_merge": block_stale_merge,
+                "high_dup_official_only": high_dup_official_only,
+                "high_dup_similarity_threshold": round(high_dup_sim_thresh, 3),
+                "max_sources_per_card": max_sources_per_card,
+                "tavily_open_web_depth": open_web_tavily_depth,
+                "noise_filtered_count": 0,
+                "stale_pre_filtered_count": 0,
+                "pre_dup_filtered_count": 0,
+                "skipped_stale_merge_count": 0,
+                "skipped_redundant_non_official_count": 0,
+                "skipped_source_cap_count": 0,
+                "noise_filtered_samples": [],
+            }
+
+            def _record_skip_action(act: str) -> None:
+                if act in ("skipped_stale_merge", "skipped_redundant_non_official", "skipped_source_cap"):
+                    k = f"{act}_count"
+                    opt_stats[k] = int(opt_stats.get(k, 0)) + 1
 
             dimensions = load_dimensions(self.settings)
             watchlist = load_watchlist(self.settings)
@@ -2057,15 +2521,43 @@ class IntelCollector:
                 if skip_search:
                     continue
                 try:
-                    results = self.llm.web_search(
+                    results = self._call_web_search(
                         primary_query,
                         max_results=max_watchlist_results,
-                        days=max(7, lookback_days),
+                        days=effective_search_days,
                         language=wl_lang,
                         ensemble=True,
                         include_raw_content=True,
+                        search_depth=open_web_tavily_depth,
                     )
+                    # Pre-deduplicate URL & apply active cosine noise + stale-date pre-filter
+                    wl_candidates: list[SearchResult] = []
+                    wl_local_hashes: set[str] = set()
                     for sr in results:
+                        if not sr.url or _is_low_value_page(sr.url, sr.title):
+                            continue
+                        uh = url_hash(sr.url)
+                        if uh in seen_hashes or uh in wl_local_hashes:
+                            continue
+                        wl_local_hashes.add(uh)
+                        wl_candidates.append(sr)
+
+                    wl_candidates = self._filter_candidates_by_semantic_cosine(
+                        wl_candidates,
+                        anchor_text=self._build_watchlist_semantic_anchor(wl),
+                        cosine_threshold=eff_noise_threshold,
+                        ref_date=ref_date,
+                        existing_active_mat=existing_active_mat,
+                        existing_active_events=existing_active_events,
+                        high_dup_official_only=high_dup_official_only,
+                        high_dup_similarity_threshold=high_dup_sim_thresh,
+                        block_stale_merge=block_stale_merge,
+                        merge_min_published_date=merge_min_pub_date,
+                        max_stale_age_days=effective_search_days,
+                        stats_bucket=opt_stats,
+                    )
+
+                    for sr in wl_candidates:
                         if _remaining_budget() <= candidate_reserve:
                             budget_exhausted = True
                             break
@@ -2081,18 +2573,28 @@ class IntelCollector:
                                 dedup_seen_hashes=seen_hashes,
                                 raw_content_hint=sr.raw_content,
                                 watchlist_item=wl,
+                                reference_date=ref_date,
+                                merge_min_published_date=merge_min_pub_date,
+                                high_dup_official_only=high_dup_official_only,
+                                high_dup_similarity_threshold=high_dup_sim_thresh,
+                                high_dup_text_overlap_threshold=high_dup_text_thresh,
+                                max_sources_per_card=max_sources_per_card,
+                                is_daily_refresh=True,
                             )
                             if not res:
                                 continue
-                            if res["action"] == "inserted":
+                            act = res.get("action")
+                            if act == "inserted":
                                 ev = res["event"]
                                 inserted_events.append(ev)
                                 bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
                                 hits_by_watchlist.setdefault(wid, []).append(ev["event_id"])
-                            elif res["action"] == "merged":
+                            elif act == "merged":
                                 ev = res["event"]
                                 merged_events.append(ev)
                                 hits_by_watchlist.setdefault(wid, []).append(ev["event_id"])
+                            else:
+                                _record_skip_action(str(act or ""))
                         except Exception as exc:
                             msg = f"Watchlist {wid} candidate error ({sr.url}): {exc}"
                             logger.warning(msg)
@@ -2141,21 +2643,22 @@ class IntelCollector:
                         fq_lang = first_q.get("lang", "en") if isinstance(first_q, dict) else "en"
                         try:
                             candidates.extend(
-                                self.llm.web_search(
+                                self._call_web_search(
                                     fq_str,
                                     max_results=max(4, max_search_per_query),
-                                    days=max(7, lookback_days),
+                                    days=effective_search_days,
                                     language=fq_lang,
                                     ensemble=False,
                                     include_raw_content=True,
                                     include_domains=bu_auth_domains,
+                                    search_depth="advanced",
                                 )
                             )
                         except Exception as exc:
                             logger.warning("BU %s authority-lane search failed: %s", bu_code, exc)
 
-                    # Lane B: Vendor / Partner Joint Releases (Ericsson, Nokia, Mistral, AWS, Telesat, etc.)
-                    if vendor_domains and bu_code in ("GROUP", "OB", "EUROPE", "FRANCE"):
+                    # Lane B: Vendor / Partner Joint Releases (scheduled alternate-day / weekly polling to cut search credits)
+                    if run_vendor_lane and vendor_domains and bu_code in ("GROUP", "OB", "EUROPE", "FRANCE"):
                         vendor_q = (
                             '"Orange Business" OR "Orange Cyberdefense" cloud OR AI OR security OR network'
                             if bu_code == "OB"
@@ -2167,14 +2670,15 @@ class IntelCollector:
                         )
                         try:
                             candidates.extend(
-                                self.llm.web_search(
+                                self._call_web_search(
                                     vendor_q,
                                     max_results=3,
-                                    days=max(14, lookback_days),
+                                    days=vendor_search_days,
                                     language="en",
                                     ensemble=False,
                                     include_raw_content=True,
                                     include_domains=vendor_domains,
+                                    search_depth=open_web_tavily_depth,
                                 )
                             )
                         except Exception as exc:
@@ -2190,14 +2694,15 @@ class IntelCollector:
                         q_str = q_item["q"] if isinstance(q_item, dict) else str(q_item)
                         lang = q_item.get("lang", "en") if isinstance(q_item, dict) else "en"
                         try:
-                            sr_list = self.llm.web_search(
+                            sr_list = self._call_web_search(
                                 q_str,
                                 max_results=max_search_per_query,
-                                days=max(7, lookback_days),
+                                days=effective_search_days,
                                 language=lang,
                                 ensemble=True,
                                 include_raw_content=True,
                                 use_serpapi=(q_idx == serpapi_q_idx),
+                                search_depth=open_web_tavily_depth,
                             )
                             candidates.extend(sr_list)
                         except Exception as exc:
@@ -2209,7 +2714,7 @@ class IntelCollector:
                 if not skip_rss:
                     candidates.extend(self._fetch_rss_candidates(bu_code, bu_cfg, cutoff_dt, max_per_feed=3))
 
-                # Pre-deduplicate candidates for this BU and rerank by authority, relevance, freshness & depth
+                # Pre-deduplicate candidates for this BU
                 bu_unique: list[SearchResult] = []
                 bu_local_hashes: set[str] = set()
                 for sr in candidates:
@@ -2220,6 +2725,22 @@ class IntelCollector:
                         continue
                     bu_local_hashes.add(uh)
                     bu_unique.append(sr)
+
+                # Active Pre-LLM semantic cosine noise filter + stale-date/high-dup interception
+                bu_unique = self._filter_candidates_by_semantic_cosine(
+                    bu_unique,
+                    anchor_text=self._build_bu_semantic_anchor(bu_code, bu_cfg),
+                    cosine_threshold=eff_noise_threshold,
+                    ref_date=ref_date,
+                    existing_active_mat=existing_active_mat,
+                    existing_active_events=existing_active_events,
+                    high_dup_official_only=high_dup_official_only,
+                    high_dup_similarity_threshold=high_dup_sim_thresh,
+                    block_stale_merge=block_stale_merge,
+                    merge_min_published_date=merge_min_pub_date,
+                    max_stale_age_days=max(effective_search_days, vendor_search_days if run_vendor_lane else effective_search_days),
+                    stats_bucket=opt_stats,
+                )
 
                 bu_unique = self._rerank_candidates(
                     bu_unique,
@@ -2251,16 +2772,26 @@ class IntelCollector:
                             dedup_seen_hashes=seen_hashes,
                             raw_content_hint=sr.raw_content,
                             watchlist_item=None,
+                            reference_date=ref_date,
+                            merge_min_published_date=merge_min_pub_date,
+                            high_dup_official_only=high_dup_official_only,
+                            high_dup_similarity_threshold=high_dup_sim_thresh,
+                            high_dup_text_overlap_threshold=high_dup_text_thresh,
+                            max_sources_per_card=max_sources_per_card,
+                            is_daily_refresh=True,
                         )
                         processed_bu += 1
                         if not res:
                             continue
-                        if res["action"] == "inserted":
+                        act = res.get("action")
+                        if act == "inserted":
                             ev = res["event"]
                             inserted_events.append(ev)
                             bu_breakdown[ev["primary_bu"]] = bu_breakdown.get(ev["primary_bu"], 0) + 1
-                        elif res["action"] == "merged":
+                        elif act == "merged":
                             merged_events.append(res["event"])
+                        else:
+                            _record_skip_action(str(act or ""))
                     except Exception as exc:
                         msg = f"BU {bu_code} candidate error ({sr.url}): {exc}"
                         logger.warning(msg)
@@ -2269,7 +2800,7 @@ class IntelCollector:
                     break
 
             # ---------------------------------------------------------------
-            # STEP 2.5: Round-2 Agentic Follow-up Fan-out for High-Priority Leads
+            # STEP 2.5: Round-2 Agentic Follow-up Fan-out for High-Priority Leads (skip already-OFFICIAL seeds)
             # ---------------------------------------------------------------
             followup_hits = 0
             if enable_followup and not skip_search:
@@ -2282,43 +2813,84 @@ class IntelCollector:
                     )
                 else:
                     high_priority_seeds = sorted(
-                        [e for e in inserted_events if int(e.get("importance", 0)) >= 4 or e.get("watchlist_id")],
+                        [
+                            e
+                            for e in inserted_events
+                            if (int(e.get("importance", 0)) >= 4 or e.get("watchlist_id"))
+                            and str(e.get("source_channel") or "").upper() != "OFFICIAL"
+                        ],
                         key=lambda e: (int(e.get("importance", 0)), bool(e.get("watchlist_id"))),
                         reverse=True,
                     )
                     if high_priority_seeds:
                         followup_hits = self._run_followup_fanout(
                             high_priority_seeds,
-                            lookback_days=max(7, lookback_days),
+                            lookback_days=effective_search_days,
                             dimensions=dimensions,
                             dedup_seen_hashes=seen_hashes,
                             inserted_events=inserted_events,
                             merged_events=merged_events,
                             bu_breakdown=bu_breakdown,
                             errors=errors,
+                            reference_date=ref_date,
+                            merge_min_published_date=merge_min_pub_date,
+                            high_dup_official_only=high_dup_official_only,
+                            high_dup_similarity_threshold=high_dup_sim_thresh,
+                            high_dup_text_overlap_threshold=high_dup_text_thresh,
+                            max_sources_per_card=max_sources_per_card,
+                            is_daily_refresh=True,
+                            noise_cosine_threshold=eff_noise_threshold,
+                            existing_active_mat=existing_active_mat,
+                            existing_active_events=existing_active_events,
+                            opt_stats=opt_stats,
+                            tavily_depth=open_web_tavily_depth,
                         )
 
+            # Separate inserted (new cards) vs merged (existing cards that gained new sources today)
+            inserted_ids = list(
+                dict.fromkeys(str(ev["event_id"]) for ev in inserted_events if ev.get("event_id"))
+            )
+            inserted_id_set = set(inserted_ids)
+            merged_ids = list(
+                dict.fromkeys(
+                    str(ev["event_id"])
+                    for ev in merged_events
+                    if ev.get("event_id") and str(ev["event_id"]) not in inserted_id_set
+                )
+            )
+            run_touched_ids = list(dict.fromkeys([*inserted_ids, *merged_ids]))
+
             # ---------------------------------------------------------------
-            # STEP 3: Batch Chinese localization + strategic enrichment + M:N multi-source synthesis
+            # STEP 3: Incremental localization + enrichment + scoped multi-source resynthesis
             # ---------------------------------------------------------------
-            if _remaining_budget() > tail_enrich_reserve and not _cost_hard_capped():
-                self.localize_archive_to_chinese(months=2, batch_size=8)
-            else:
-                budget_exhausted = True
-            if self.llm.has_gemini_key:
+            if run_touched_ids:
                 if _remaining_budget() > tail_enrich_reserve and not _cost_hard_capped():
-                    self.audit_and_enrich_archive(months=2, batch_size=6)
+                    self.localize_archive_to_chinese(months=1, batch_size=8)
                 else:
                     budget_exhausted = True
-                if _remaining_budget() > tail_enrich_reserve and not _cost_hard_capped():
-                    self.cross_link_and_resynthesize(months=2)
-                else:
-                    budget_exhausted = True
-                    logger.info(
-                        "Skipping heavy tail resynthesis due to runtime/cost budget guardrail (%.1fs remaining, cost_capped=%s).",
-                        _remaining_budget(),
-                        _cost_hard_capped(),
-                    )
+                if self.llm.has_gemini_key:
+                    if _remaining_budget() > tail_enrich_reserve and not _cost_hard_capped():
+                        self.audit_and_enrich_archive(months=1, batch_size=6)
+                    else:
+                        budget_exhausted = True
+                    if _remaining_budget() > tail_enrich_reserve and not _cost_hard_capped():
+                        self.cross_link_and_resynthesize(
+                            months=1,
+                            max_sources_per_card=max_sources_per_card,
+                            consolidate=False,
+                            max_resynthesize_per_run=4,
+                            target_event_ids=set(run_touched_ids),
+                            skip_cross_link_phase=True,
+                            deep_min_importance=deep_min_importance,
+                            economy_mode=_cost_degraded(),
+                        )
+                    else:
+                        budget_exhausted = True
+                        logger.info(
+                            "Skipping heavy tail resynthesis due to runtime/cost budget guardrail (%.1fs remaining, cost_capped=%s).",
+                            _remaining_budget(),
+                            _cost_hard_capped(),
+                        )
             active_payload = self.archive.rebuild_active_feed(reference_date=ref_date)
 
             # STEP 3.5: Time-based 7-day auto-archive sweep (protects Watchlist items with '保持关注')
@@ -2336,23 +2908,24 @@ class IntelCollector:
                 if hasattr(self.llm, "get_serpapi_usage")
                 else state.get("serpapi_usage")
             )
-            run_touched_ids = list(
-                dict.fromkeys(
-                    str(ev["event_id"])
-                    for ev in (inserted_events + merged_events)
-                    if ev.get("event_id")
-                )
-            )
             run_date = ref_date.isoformat() if ref_date else now_iso[:10]
             daily_refresh_batches, daily_refreshed_ids, daily_content_date = update_daily_refresh_batches(
                 state,
                 run_date=run_date,
                 run_touched_ids=run_touched_ids,
+                inserted_event_ids=inserted_ids,
+                merged_event_ids=merged_ids,
             )
+            latest_batch = daily_refresh_batches[0] if daily_refresh_batches else {}
+            daily_inserted_ids = list(latest_batch.get("inserted_event_ids") or [])
+            daily_merged_ids = list(latest_batch.get("merged_event_ids") or [])
 
-            # STEP 3.8: Pre-generate BOTH News & Detail (对照) tabs for all touched/active events & rebuild 30d bundle
+            # STEP 3.8: Tiered dual-tab pre-generation (today's touched & ★4+ -> News+Detail; regular ★1–3 -> News only)
             analysis_pregen: dict[str, Any] = {
-                "section": "all",
+                "section": "tiered" if pregen_tiered_enabled else "all",
+                "tiered_mode": pregen_tiered_enabled,
+                "full_dual_targets_count": 0,
+                "news_only_targets_count": 0,
                 "attempted": 0,
                 "generated": 0,
                 "cache_hits": 0,
@@ -2362,14 +2935,15 @@ class IntelCollector:
                 "elapsed_seconds": 0.0,
             }
             active_events_list = list(active_payload.get("events") or [])
+            active_by_id = {str(ev.get("event_id") or ""): ev for ev in active_events_list if ev.get("event_id")}
             if _cost_degraded():
-                # In economy / soft-cap degraded mode, prioritize today's touched + high-importance (>=4) events
+                # In economy / soft-cap degraded mode, focus strictly on today's touched + top high-importance events
                 high_imp_ids = [
                     str(ev.get("event_id") or "")
                     for ev in active_events_list
-                    if ev.get("event_id") and int(ev.get("importance") or 0) >= 4
+                    if ev.get("event_id") and int(ev.get("importance") or 0) >= pregen_detail_min_imp
                 ]
-                pregen_targets = list(dict.fromkeys([*run_touched_ids, *daily_refreshed_ids, *high_imp_ids]))[:15]
+                pregen_targets = list(dict.fromkeys([*run_touched_ids, *daily_refreshed_ids, *high_imp_ids]))[:12]
             else:
                 all_active_ids = [
                     str(ev.get("event_id") or "")
@@ -2377,6 +2951,19 @@ class IntelCollector:
                     if ev.get("event_id")
                 ]
                 pregen_targets = list(dict.fromkeys([*run_touched_ids, *daily_refreshed_ids, *all_active_ids]))
+
+            section_by_eid: dict[str, str] | None = None
+            if pregen_tiered_enabled and pregen_targets:
+                priority_dual_ids = set(run_touched_ids) | set(daily_refreshed_ids)
+                section_by_eid = {}
+                for eid in pregen_targets:
+                    ev_obj = active_by_id.get(eid) or {}
+                    imp_val = int(ev_obj.get("importance") or 0)
+                    if eid in priority_dual_ids or imp_val >= pregen_detail_min_imp:
+                        section_by_eid[eid] = "all"
+                    else:
+                        section_by_eid[eid] = "news"
+
             if (
                 pregen_targets
                 and not _cost_hard_capped()
@@ -2396,6 +2983,7 @@ class IntelCollector:
                         self.settings,
                         pregen_targets,
                         section="all",
+                        section_by_event_id=section_by_eid,
                         max_events=None,
                         max_workers=2,
                         budget_seconds=pregen_budget,
@@ -2408,6 +2996,8 @@ class IntelCollector:
             elapsed_seconds = round(time.monotonic() - run_started_mono, 2)
             cost_capped_flag = _cost_hard_capped()
             cost_degraded_flag = _cost_degraded()
+            opt_stats["inserted_count"] = len(inserted_ids)
+            opt_stats["merged_count"] = len(merged_ids)
             new_state = {
                 "last_run_at": now_iso,
                 "last_mode": "daily",
@@ -2415,8 +3005,11 @@ class IntelCollector:
                 "last_daily_run_at": now_iso,
                 "last_daily_content_date": daily_content_date,
                 "last_daily_refreshed_event_ids": daily_refreshed_ids[:50],
+                "last_daily_inserted_event_ids": daily_inserted_ids[:50],
+                "last_daily_merged_event_ids": daily_merged_ids[:50],
                 "daily_refresh_batches": daily_refresh_batches,
                 "last_refreshed_event_ids": run_touched_ids[:50],
+                "last_daily_optimization_stats": opt_stats,
                 "last_news_pregen": analysis_pregen,
                 "last_analysis_pregen": analysis_pregen,
                 "last_search_provider": getattr(self.llm, "search_provider_name", "unknown"),
@@ -2463,6 +3056,9 @@ class IntelCollector:
                 "serpapi_usage": serpapi_usage,
                 "daily_content_date": daily_content_date,
                 "daily_refreshed_event_ids": daily_refreshed_ids[:50],
+                "daily_inserted_event_ids": daily_inserted_ids[:50],
+                "daily_merged_event_ids": daily_merged_ids[:50],
+                "optimization_stats": opt_stats,
                 "errors": errors,
                 "state": new_state,
             }
