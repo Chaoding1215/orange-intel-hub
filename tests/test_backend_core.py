@@ -2997,6 +2997,7 @@ def test_phase15_runtime_budget_guardrail_graceful_finalization(
         enable_followup=True,
         max_candidates_per_bu=4,
         max_runtime_seconds=0.09,
+        noise_cosine_threshold=0.0,
     )
     assert res["status"] == "ok"
     assert res["budget_exhausted"] is True
@@ -4728,3 +4729,764 @@ def test_scheduled_batch_strategy_a_auto_degrade_and_hard_cap(isolated_settings:
     assert job_res["budget_evaluation"]["strategy"] == "auto_degrade"
     assert "llm_cost" in job_res
     assert job_res["llm_cost"]["trigger_source"] == "scheduled"
+
+
+def test_daily_merge_guardrails_stale_date_and_high_dup_official_only(isolated_settings: Settings) -> None:
+    """Verify 1-1 (high duplication allows OFFICIAL only), 1-2 (pre-today source never merges),
+    anti-bloat source cap, and earliest/latest source date span tracking on daily merge."""
+    archive = ArchiveEngine(isolated_settings)
+    today = date.today()
+    d0 = today.isoformat()
+    d1 = (today - timedelta(days=1)).isoformat()
+    d3 = (today - timedelta(days=3)).isoformat()
+
+    def _vec_with_cos(base: np.ndarray, ortho: np.ndarray, target_cos: float) -> np.ndarray:
+        sin_val = float(np.sqrt(max(0.0, 1.0 - target_cos * target_cos)))
+        v = target_cos * base + sin_val * ortho
+        return (v / float(np.linalg.norm(v))).astype(np.float32)
+
+    e0 = np.zeros((16,), dtype=np.float32)
+    e0[0] = 1.0
+    e1 = np.zeros((16,), dtype=np.float32)
+    e1[1] = 1.0
+    e2 = np.zeros((16,), dtype=np.float32)
+    e2[2] = 1.0
+    e3 = np.zeros((16,), dtype=np.float32)
+    e3[3] = 1.0
+
+    # Seed existing card from 3 days ago
+    seed = archive.ingest_event(
+        {
+            "title": "Orange Business 发布 Sovereign AI 云安全平台",
+            "title_original": "Orange Business launches Sovereign AI Cloud Security platform",
+            "published_at": f"{d3}T08:00:00Z",
+            "published_date": d3,
+            "primary_bu": "OB",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["Orange Business 面向欧洲企业推出主权 AI 云安全平台并披露托管合规路线图"],
+            "evidence_quote": "Orange Business launches Sovereign AI Cloud Security platform across European enterprises.",
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "lightreading.com",
+            "original_url": "https://www.lightreading.com/cloud/orange-business-sovereign-ai-initial",
+            "entities": {"vendors_partners": ["Mistral AI"]},
+        },
+        e0,
+        reference_date=today,
+    )
+    assert seed["action"] == "inserted"
+    card_id = seed["event_id"]
+    assert seed["event"]["earliest_source_date"] == d3
+    assert seed["event"]["latest_source_date"] == d3
+
+    # 1-2 Guardrail: Incoming source published BEFORE today (d1 < d0) MUST NOT merge during daily run
+    stale_res = archive.ingest_event(
+        {
+            "title": "Orange Business 主权 AI 云安全平台媒体报道",
+            "title_original": "Orange Business Sovereign AI Cloud Security coverage",
+            "published_at": f"{d1}T15:00:00Z",
+            "published_date": d1,
+            "primary_bu": "OB",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["补充披露客户迁移时间表与定价结构"],
+            "source_channel": "OFFICIAL",
+            "source_name": "orange-business.com",
+            "original_url": "https://www.orange-business.com/en/press/sovereign-ai-yesterday",
+            "entities": {"vendors_partners": ["Mistral AI"]},
+        },
+        _vec_with_cos(e0, e1, 0.93),
+        reference_date=today,
+        merge_min_published_date=today,
+        high_dup_official_only=True,
+        is_daily_refresh=True,
+    )
+    assert stale_res["action"] == "skipped_stale_merge"
+    assert stale_res["event_id"] == card_id
+    ev_after_stale = archive.find_event_by_id(card_id)
+    assert ev_after_stale is not None
+    assert len(ev_after_stale["sources"]) == 1
+
+    # 1-1 Guardrail: Today's incoming NON-OFFICIAL source with high duplication (cos=0.95 >= 0.90) MUST be skipped
+    dup_media_res = archive.ingest_event(
+        {
+            "title": "Orange Business 发布 Sovereign AI 云安全平台",
+            "title_original": "Orange Business launches Sovereign AI Cloud Security platform",
+            "published_at": f"{d0}T07:00:00Z",
+            "published_date": d0,
+            "primary_bu": "OB",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 3,
+            "summary_points": ["Orange Business 面向欧洲企业推出主权 AI 云安全平台并披露托管合规路线图"],
+            "evidence_quote": "Orange Business launches Sovereign AI Cloud Security platform across European enterprises.",
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "telecoms.com",
+            "original_url": "https://www.telecoms.com/cloud/orange-business-sovereign-ai-reprint",
+            "entities": {"vendors_partners": ["Mistral AI"]},
+        },
+        _vec_with_cos(e0, e2, 0.95),
+        reference_date=today,
+        merge_min_published_date=today,
+        high_dup_official_only=True,
+        high_dup_similarity_threshold=0.90,
+        is_daily_refresh=True,
+    )
+    assert dup_media_res["action"] == "skipped_redundant_non_official"
+    assert dup_media_res["event_id"] == card_id
+    ev_after_dup = archive.find_event_by_id(card_id)
+    assert ev_after_dup is not None
+    assert len(ev_after_dup["sources"]) == 1
+
+    # 1-1 Official Exception + Req 3 Date Span: Today's OFFICIAL source with high duplication MUST merge & set latest_source_date=today
+    dup_official_res = archive.ingest_event(
+        {
+            "title": "Orange Business 官方发布 Sovereign AI 云安全平台",
+            "title_original": "Orange Business official release: Sovereign AI Cloud Security platform",
+            "published_at": f"{d0}T08:30:00Z",
+            "published_date": d0,
+            "primary_bu": "OB",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["Orange Business 官方正式发布主权 AI 云安全平台"],
+            "evidence_quote": "Orange Business launches Sovereign AI Cloud Security platform across European enterprises.",
+            "source_channel": "OFFICIAL",
+            "source_name": "orange-business.com",
+            "original_url": "https://www.orange-business.com/en/press/sovereign-ai-official-today",
+            "entities": {"vendors_partners": ["Mistral AI"]},
+        },
+        _vec_with_cos(e0, e3, 0.96),
+        reference_date=today,
+        merge_min_published_date=today,
+        high_dup_official_only=True,
+        high_dup_similarity_threshold=0.90,
+        is_daily_refresh=True,
+    )
+    assert dup_official_res["action"] == "merged"
+    assert dup_official_res["event_id"] == card_id
+    merged_ev = dup_official_res["event"]
+    assert len(merged_ev["sources"]) == 2
+    assert merged_ev["earliest_source_date"] == d3
+    assert merged_ev["latest_source_date"] == d0
+    assert merged_ev["last_daily_source_merge_date"] == d0
+    assert merged_ev["daily_refreshed_merge"] is True
+
+    # Anti-bloat source cap: non-official blocked when cap reached (cap=2), official still permitted
+    cap_res = archive.ingest_event(
+        {
+            "title": "市场分析师点评 Orange Business 主权 AI 商业化定价策略",
+            "title_original": "Analyst note on Orange Business Sovereign AI pricing model",
+            "published_at": f"{d0}T11:00:00Z",
+            "published_date": d0,
+            "primary_bu": "OB",
+            "dimensions": ["MARKET_FINANCIAL"],
+            "importance": 3,
+            "summary_points": ["分析师测算未来三年 B2B 云安全 ARPU 增量"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "lesechos.fr",
+            "original_url": "https://www.lesechos.fr/tech/orange-business-sovereign-ai-pricing",
+            "entities": {"vendors_partners": ["Mistral AI"]},
+        },
+        _vec_with_cos(e0, e1, 0.86),
+        reference_date=today,
+        merge_min_published_date=today,
+        high_dup_official_only=True,
+        high_dup_similarity_threshold=0.90,
+        max_sources_per_card=2,
+        is_daily_refresh=True,
+    )
+    assert cap_res["action"] == "skipped_source_cap"
+
+
+def test_daily_active_cosine_noise_filter_and_tight_search_days(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Req 1 (tight 1-day search window + stale pre-filter) and Req 2 (active cosine similarity noise filter & policy API)."""
+    from fastapi.testclient import TestClient
+    from backend.app import create_app
+    from backend.collector import IntelCollector
+    import backend.collector as collector_mod
+
+    today = date.today()
+    d0 = today.isoformat()
+    d5 = (today - timedelta(days=5)).isoformat()
+
+    search_calls: list[dict[str, Any]] = []
+
+    class _CosineFilterStubLLM(DeterministicStubLLM):
+        def web_search(
+            self,
+            query: str,
+            *,
+            max_results: int = 6,
+            days: int | None = 7,
+            language: str | None = None,
+            ensemble: bool = True,
+            include_raw_content: bool = True,
+            include_domains: list[str] | None = None,
+            use_serpapi: bool = False,
+            search_depth: str = "advanced",
+        ) -> list[SearchResult]:
+            search_calls.append({"query": query, "days": days, "search_depth": search_depth, "include_domains": include_domains})
+            if include_domains:
+                return [
+                    SearchResult(
+                        title="Orange France deploys 5G SA network slicing with ARCEP spectrum milestone",
+                        url="https://newsroom.orange.com/orange-france-5g-sa-today-signal",
+                        snippet="Orange France announced nationwide 5G SA network slicing expansion with €200M CapEx and ARCEP compliance.",
+                        source_name="newsroom.orange.com",
+                        published_at=f"{d0}T07:30:00Z",
+                        provider="tavily_authority",
+                        raw_content=(
+                            "Orange France announced nationwide 5G SA network slicing deployment across 15 metro regions "
+                            "with €200M CapEx investment and ARCEP regulatory clearance under Trust the Future 2026-2028."
+                        ),
+                    ),
+                    SearchResult(
+                        title="Unrelated Mediterranean citrus fruit harvest recipe festival",
+                        url="https://www.random-food-blog.example/orange-citrus-recipe",
+                        snippet="Sweet Valencia orange marmalade cooking tips for summer kitchen desserts.",
+                        source_name="random-food-blog.example",
+                        published_at=f"{d0}T06:00:00Z",
+                        provider="tavily",
+                        raw_content="Sweet Valencia orange marmalade recipe and citrus baking guide.",
+                    ),
+                    SearchResult(
+                        title="Orange France old archive briefing from five days ago",
+                        url="https://newsroom.orange.com/orange-france-5g-old-5-days",
+                        snippet="Orange France 5G SA deployment briefing published five days ago.",
+                        source_name="newsroom.orange.com",
+                        published_at=f"{d5}T08:00:00Z",
+                        provider="tavily_authority",
+                        raw_content="Orange France 5G SA deployment briefing published five days ago.",
+                    ),
+                ]
+            return []
+
+        def embed_texts(self, texts: list[str]) -> np.ndarray:
+            # Deterministic orthogonal-controlled embeddings:
+            # Anchor (index 0) and relevant telecom signal share dim 0; noise shares dim 1 (cos = 0.10 < 0.60)
+            rows = []
+            for idx, txt in enumerate(texts):
+                low = txt.lower()
+                v = np.zeros((16,), dtype=np.float32)
+                if idx == 0 or "5g sa" in low or "arcep" in low or "telecom" in low:
+                    v[0] = 0.98
+                    v[2] = 0.20
+                else:
+                    v[0] = 0.10
+                    v[1] = 0.995
+                v = v / float(np.linalg.norm(v))
+                rows.append(v)
+            return np.vstack(rows).astype(np.float32)
+
+        def generate_json(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            return {
+                "is_relevant_to_orange": True,
+                "is_relevant_to_watchlist": False,
+                "is_high_signal_intelligence": True,
+                "title": "Orange France 加速全国 5G SA 网络切片部署并获 ARCEP 合规批复",
+                "primary_bu": "FRANCE",
+                "related_bus": ["FRANCE"],
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 4,
+                "summary_points": [
+                    "Orange France 宣布在 15 个都市区推进 5G SA 网络切片部署，资本开支达 2 亿欧元。",
+                    "项目获 ARCEP 频谱与合规批复，支撑 Trust the Future 2026-2028 战略。",
+                ],
+                "strategic_significance": "强化法国本土 5G SA 网络领先优势并加速政企差异化切片变现。",
+                "future_impact": "未来 6-18 个月有望提升高价值 B2B 专网收入，关键指标为切片商用签约数。",
+                "evidence_quote": "Orange France announced nationwide 5G SA network slicing deployment across 15 metro regions.",
+                "evidence_quote_zh": "Orange France 宣布在 15 个都市区启动全国 5G SA 网络切片部署。",
+                "language": "en",
+                "published_date": d0,
+                "entities": {"regulators": ["ARCEP"]},
+            }
+
+    monkeypatch.setattr(
+        collector_mod,
+        "fetch_article_document",
+        lambda url, fallback_text="", raw_content_hint="", timeout=15.0: {
+            "text": raw_content_hint or fallback_text,
+            "content_type": "html",
+            "page_count": 0,
+        },
+    )
+
+    # Set clean state showing last run 24h ago so daily uses tightened daily_search_days=1
+    archive = ArchiveEngine(isolated_settings)
+    archive.save_state({"last_run_at": (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")})
+
+    llm = _CosineFilterStubLLM()
+    collector = IntelCollector(settings=isolated_settings, archive=archive, llm_client=llm)
+
+    # Also verify PUT /api/budget/policy persists new daily cosine threshold & search days
+    app = create_app(isolated_settings, llm_client=llm)
+    client = TestClient(app)
+    put_r = client.put(
+        "/api/budget/policy",
+        json={
+            "batch_policy": {
+                "daily_search_days": 1,
+                "daily_noise_cosine_threshold": 0.60,
+                "daily_block_stale_merge": True,
+                "daily_high_dup_official_only": True,
+                "daily_max_sources_per_card": 5,
+                "daily_tavily_open_web_depth": "basic",
+                "daily_vendor_lane_schedule": "off",
+            }
+        },
+    )
+    assert put_r.status_code == 200
+    saved_bp = put_r.json()["policy"]["batch_policy"]
+    assert saved_bp["daily_search_days"] == 1
+    assert saved_bp["daily_noise_cosine_threshold"] == 0.60
+    assert saved_bp["daily_block_stale_merge"] is True
+    assert saved_bp["daily_high_dup_official_only"] is True
+
+    # Run daily for FRANCE BU
+    res = collector.run_daily(
+        bu_filter="FRANCE",
+        skip_rss=True,
+        enable_followup=False,
+        reference_date=today,
+    )
+    assert res["status"] == "ok"
+    # Verify search window tightened to 1 day (NOT 7 or 14 days)
+    assert search_calls, "Expected search calls for FRANCE"
+    assert all(c["days"] == 1 for c in search_calls)
+
+    stats = res["optimization_stats"]
+    assert stats["search_days"] == 1
+    assert stats["noise_cosine_threshold"] == 0.60
+    assert stats["noise_filtered_count"] >= 1
+    assert stats["stale_pre_filtered_count"] >= 1
+    # Relevant signal passed, noise & stale dropped
+    assert res["new_events_count"] == 1
+    assert len(res["daily_inserted_event_ids"]) == 1
+    assert res["daily_merged_event_ids"] == []
+
+
+def test_focus_priority_inserted_merged_split_and_date_span_api(isolated_settings: Settings) -> None:
+    """Verify Req 3: daily inserted/merged batch split in /api/dashboard, earliest/latest source dates,
+    and frontend selectDefaultDailyFeedOrder & computeCardDateDisplay behavior via Node.js."""
+    import re
+    import subprocess
+    from fastapi.testclient import TestClient
+    from backend.app import create_app
+    from backend.collector import update_daily_refresh_batches
+
+    archive = ArchiveEngine(isolated_settings)
+    today = date.today()
+    d0 = today.isoformat()
+    d4 = (today - timedelta(days=4)).isoformat()
+
+    e0 = np.zeros((16,), dtype=np.float32)
+    e0[0] = 1.0
+    e1 = np.zeros((16,), dtype=np.float32)
+    e1[1] = 1.0
+    e2 = np.zeros((16,), dtype=np.float32)
+    e2[2] = 1.0
+
+    # 1. Existing card from 4 days ago, then merged with a new OFFICIAL source today
+    old_card = archive.ingest_event(
+        {
+            "title": "Orange España 光纤批发合作框架协议",
+            "published_at": f"{d4}T09:00:00Z",
+            "published_date": d4,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["西班牙光纤批发协议初步签署"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "expansion.com",
+            "original_url": "https://www.expansion.com/orange-espana-fiber-d4",
+        },
+        e0,
+        reference_date=today,
+    )
+    merged_id = old_card["event_id"]
+
+    m_res = archive.ingest_event(
+        {
+            "title": "Orange España 官方确认光纤批发协议落地",
+            "published_at": f"{d0}T07:00:00Z",
+            "published_date": d0,
+            "primary_bu": "EUROPE",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["官方新闻稿确认最终商业条款"],
+            "source_channel": "OFFICIAL",
+            "source_name": "masorange.es",
+            "original_url": "https://saladecomunicacion.masorange.es/fiber-wholesale-today",
+        },
+        e0,
+        reference_date=today,
+        merge_min_published_date=today,
+        high_dup_official_only=True,
+        is_daily_refresh=True,
+    )
+    assert m_res["action"] == "merged"
+
+    # 2. Brand new card inserted today
+    new_card = archive.ingest_event(
+        {
+            "title": "Orange Group 公布 2026 Q4 全球卫星直连进展",
+            "published_at": f"{d0}T08:00:00Z",
+            "published_date": d0,
+            "primary_bu": "GROUP",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 5,
+            "summary_points": ["推进 LEO 卫星直连手机试点"],
+            "source_channel": "OFFICIAL",
+            "source_name": "newsroom.orange.com",
+            "original_url": "https://newsroom.orange.com/satellite-d2d-today",
+        },
+        e1,
+        reference_date=today,
+    )
+    inserted_id = new_card["event_id"]
+
+    # 3. Regular older card untouched today
+    reg_card = archive.ingest_event(
+        {
+            "title": "OMEA 公布西非数据中心扩容计划",
+            "published_at": f"{d4}T10:00:00Z",
+            "published_date": d4,
+            "primary_bu": "OMEA",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 3,
+            "summary_points": ["新增两座 Tier III 数据中心"],
+            "source_channel": "OFFICIAL",
+            "source_name": "orange.com",
+            "original_url": "https://www.orange.com/omea-dc-expansion",
+        },
+        e2,
+        reference_date=today,
+    )
+    regular_id = reg_card["event_id"]
+
+    archive.rebuild_active_feed(reference_date=today)
+
+    # Persist daily batch separating inserted vs merged
+    batches, daily_ids, content_date = update_daily_refresh_batches(
+        {},
+        run_date=d0,
+        run_touched_ids=[inserted_id, merged_id],
+        inserted_event_ids=[inserted_id],
+        merged_event_ids=[merged_id],
+    )
+    assert content_date == d0
+    assert batches[0]["inserted_event_ids"] == [inserted_id]
+    assert batches[0]["merged_event_ids"] == [merged_id]
+
+    archive.save_state(
+        {
+            "last_run_at": f"{d0}T08:30:00Z",
+            "last_daily_run_at": f"{d0}T08:30:00Z",
+            "last_daily_content_date": d0,
+            "last_daily_refreshed_event_ids": daily_ids,
+            "last_daily_inserted_event_ids": [inserted_id],
+            "last_daily_merged_event_ids": [merged_id],
+            "daily_refresh_batches": batches,
+        }
+    )
+
+    app = create_app(isolated_settings, llm_client=DeterministicStubLLM())
+    client = TestClient(app)
+    dash = client.get("/api/dashboard").json()
+    meta = dash["daily_refresh_meta"]
+    assert meta["has_today_daily_refresh"] is True
+    assert meta["daily_inserted_event_ids"] == [inserted_id]
+    assert meta["daily_merged_event_ids"] == [merged_id]
+
+    by_id = {ev["event_id"]: ev for ev in dash["active_30d"]["events"]}
+    assert by_id[merged_id]["earliest_source_date"] == d4
+    assert by_id[merged_id]["latest_source_date"] == d0
+    assert by_id[inserted_id]["earliest_source_date"] == d0
+    assert by_id[inserted_id]["latest_source_date"] == d0
+
+    # Verify frontend pure JS logic (computeCardDateDisplay & selectDefaultDailyFeedOrder) directly in Node
+    html_path = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
+    html_text = html_path.read_text(encoding="utf-8")
+    m_date = re.search(r"(function computeCardDateDisplay\([\s\S]*?)\n\n    function renderSingleEventCardHtml", html_text)
+    m_order = re.search(r"(function selectDefaultDailyFeedOrder\([\s\S]*?)\n\n    function renderLiveFeed", html_text)
+    assert m_date and m_order
+
+    js_probe = (
+        m_date.group(1)
+        + "\n"
+        + m_order.group(1)
+        + "\n"
+        + f"""
+const d0 = {json.dumps(d0)};
+const d4 = {json.dumps(d4)};
+const evMerged = {json.dumps(by_id[merged_id], ensure_ascii=False)};
+const evInserted = {json.dumps(by_id[inserted_id], ensure_ascii=False)};
+const evRegular = {json.dumps(by_id[regular_id], ensure_ascii=False)};
+
+const ddMerged = computeCardDateDisplay(evMerged, {{ isDailyMerged: true, hasTodayDailyRefresh: true, dailyContentDate: d0, serverDate: d0 }});
+if (!ddMerged.isRange || ddMerged.earliestDate !== d4 || ddMerged.latestDate !== d0 || !ddMerged.isTodayDailyMerged) {{
+  throw new Error("Bad merged date display: " + JSON.stringify(ddMerged));
+}}
+const ddInserted = computeCardDateDisplay(evInserted, {{ isDailyMerged: false, hasTodayDailyRefresh: true, dailyContentDate: d0, serverDate: d0 }});
+if (ddInserted.isRange || ddInserted.earliestDate !== d0) {{
+  throw new Error("Bad inserted date display: " + JSON.stringify(ddInserted));
+}}
+
+const orderRes = selectDefaultDailyFeedOrder({{
+  filtered: [evRegular, evMerged, evInserted],
+  dailySet: new Set([evInserted.event_id, evMerged.event_id]),
+  dailyInsertedSet: new Set([evInserted.event_id]),
+  dailyMergedSet: new Set([evMerged.event_id]),
+  hasTodayDailyRefresh: true,
+  carryoverIds: [],
+  carryoverDates: {{}},
+  readIds: new Set(),
+  randomOrder: [evRegular.event_id],
+  pageSize: 6,
+  compareEvents: (a, b) => String(b.latest_source_date || b.published_date).localeCompare(String(a.latest_source_date || a.published_date)),
+}});
+const ids = orderRes.ordered.map(e => e.event_id);
+if (ids[0] !== evInserted.event_id || ids[1] !== evMerged.event_id || ids[2] !== evRegular.event_id) {{
+  throw new Error("Unexpected priority order: " + JSON.stringify(ids));
+}}
+console.log("FRONTEND_LOGIC_OK");
+"""
+    )
+    proc = subprocess.run(["node", "-e", js_probe], capture_output=True, text=True, check=True)
+    assert "FRONTEND_LOGIC_OK" in proc.stdout
+
+
+def test_missed_run_merge_relaxation_vendor_lane_schedule_and_tiered_pregen(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify:
+    1. 1-2 stale-merge floor smoothly relaxes up to 3 calendar days ([T-2, T]) ONLY on >30h missed runs;
+    2. Vendor Lane B follows alternate_days / weekly polling schedules with missed-run recovery override;
+    3. Tiered dual-tab analysis pre-generation generates News+Detail for today/★4+ cards and News-only
+       for regular ★1–3 cards while still hydrating News in analysis_bundle_30d.json.
+    """
+    from backend.budget_manager import BudgetManager
+    from backend.collector import IntelCollector
+    import backend.collector as collector_mod
+    from backend.event_analysis import load_analysis_bundle_30d
+
+    # 1. Pure schedule checks for Lane B
+    mon = date(2026, 12, 21)  # Monday
+    tue = date(2026, 12, 22)  # Tuesday
+    thu = date(2026, 12, 24)  # Thursday
+    even_day = mon if (mon.toordinal() % 2 == 0) else tue
+    odd_day = tue if even_day == mon else mon
+
+    assert IntelCollector._should_run_vendor_lane("alternate_days", even_day) is True
+    assert IntelCollector._should_run_vendor_lane("alternate_days", odd_day) is False
+    assert IntelCollector._should_run_vendor_lane("alternate_days", odd_day, missed_run_recovery=True) is True
+    assert IntelCollector._should_run_vendor_lane("weekly", mon) is True
+    assert IntelCollector._should_run_vendor_lane("weekly", thu) is True
+    assert IntelCollector._should_run_vendor_lane("weekly", tue) is False
+    assert IntelCollector._should_run_vendor_lane("weekly", tue, missed_run_recovery=True) is True
+    assert IntelCollector._should_run_vendor_lane("off", mon, missed_run_recovery=True) is False
+    assert IntelCollector._should_run_vendor_lane("daily", odd_day) is True
+
+    # 2. Missed-run (>30h) smooth relaxation of 1-2 merge window + Lane B recovery + Tiered pregen
+    archive = ArchiveEngine(isolated_settings)
+    today = date.today()
+    d0 = today.isoformat()
+    d1 = (today - timedelta(days=1)).isoformat()
+    d2 = (today - timedelta(days=2)).isoformat()
+    d4 = (today - timedelta(days=4)).isoformat()
+    d5 = (today - timedelta(days=5)).isoformat()
+
+    e0 = np.zeros((16,), dtype=np.float32)
+    e0[0] = 1.0
+    e1 = np.zeros((16,), dtype=np.float32)
+    e1[1] = 1.0
+
+    # Seed existing ★4 high-imp card (5 days ago) and ★2 low-imp card (5 days ago)
+    high_seed = archive.ingest_event(
+        {
+            "title": "Orange Business 发布欧洲主权云 AI 安全框架",
+            "title_original": "Orange Business European Sovereign Cloud AI Security Framework",
+            "published_at": f"{d5}T08:00:00Z",
+            "published_date": d5,
+            "primary_bu": "OB",
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["推出面向欧洲政企的主权云安全架构"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "lightreading.com",
+            "original_url": "https://www.lightreading.com/orange-business-sovereign-ai-d5",
+            "entities": {"vendors_partners": ["Mistral AI"]},
+        },
+        e0,
+        reference_date=today,
+    )
+    high_id = high_seed["event_id"]
+
+    low_seed = archive.ingest_event(
+        {
+            "title": "Orange France 例行地区基站节能维护公告",
+            "title_original": "Orange France routine regional tower energy maintenance",
+            "published_at": f"{d5}T09:00:00Z",
+            "published_date": d5,
+            "primary_bu": "FRANCE",
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 2,
+            "summary_points": ["例行站点节能优化维护"],
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "telecomtv.com",
+            "original_url": "https://www.telecomtv.com/orange-france-tower-maint-d5",
+        },
+        e1,
+        reference_date=today,
+    )
+    low_id = low_seed["event_id"]
+    archive.rebuild_active_feed(reference_date=today)
+
+    # Configure policy: alternate_days Lane B + tiered pregen enabled (★4+ dual, ★1-3 news-only)
+    bm = BudgetManager(isolated_settings, storage=archive.storage, archive=archive)
+    bm.save_policy(
+        {
+            "batch_policy": {
+                "daily_search_days": 1,
+                "daily_block_stale_merge": True,
+                "daily_high_dup_official_only": True,
+                "daily_noise_cosine_threshold": 0.50,
+                "daily_vendor_lane_schedule": "alternate_days",
+                "daily_pregen_tiered_enabled": True,
+                "daily_pregen_detail_min_importance": 4,
+            }
+        }
+    )
+
+    # Simulate 52-hour missed run -> recovery_days = 3 -> merge_min_pub_date = T-2
+    archive.save_state({"last_run_at": (datetime.now(timezone.utc) - timedelta(hours=52)).strftime("%Y-%m-%dT%H:%M:%SZ")})
+
+    vendor_calls: list[dict[str, Any]] = []
+
+    class _MissedRunStubLLM(DeterministicStubLLM):
+        has_gemini_key = False
+
+        def web_search(
+            self,
+            query: str,
+            *,
+            max_results: int = 6,
+            days: int | None = 7,
+            language: str | None = None,
+            ensemble: bool = True,
+            include_raw_content: bool = True,
+            include_domains: list[str] | None = None,
+            use_serpapi: bool = False,
+            search_depth: str = "advanced",
+        ) -> list[SearchResult]:
+            inc = set(include_domains or [])
+            if "ericsson.com" in inc:
+                vendor_calls.append({"query": query, "days": days})
+                return []
+            if include_domains:
+                return [
+                    # Published yesterday (d1 >= d2): MUST be allowed to merge during 52h missed-run recovery!
+                    SearchResult(
+                        title="Orange Business official follow-up on European Sovereign Cloud AI Security",
+                        url="https://www.orange-business.com/en/press/sovereign-cloud-ai-followup-d1",
+                        snippet="Orange Business confirmed new enterprise sovereign cloud AI security deployments with Mistral AI.",
+                        source_name="orange-business.com",
+                        published_at=f"{d1}T10:00:00Z",
+                        provider="tavily_authority",
+                        raw_content=(
+                            "Orange Business official press release confirming European Sovereign Cloud AI Security "
+                            "deployments with Mistral AI and €150M enterprise contracts across France and Germany."
+                        ),
+                    ),
+                    # Published 4 days ago (d4 < d2): MUST still be blocked even in 3-day missed-run recovery!
+                    SearchResult(
+                        title="Orange Business earlier recap on European Sovereign Cloud AI Security",
+                        url="https://www.orange-business.com/en/press/sovereign-cloud-ai-too-old-d4",
+                        snippet="Earlier recap on Orange Business sovereign cloud AI security framework.",
+                        source_name="orange-business.com",
+                        published_at=f"{d4}T10:00:00Z",
+                        provider="tavily_authority",
+                        raw_content="Earlier recap on Orange Business sovereign cloud AI security framework.",
+                    ),
+                ]
+            return []
+
+        def embed_texts(self, texts: list[str]) -> np.ndarray:
+            return np.vstack([e0 for _ in texts]).astype(np.float32)
+
+        def embed_text(self, text: str) -> np.ndarray:
+            return e0.copy()
+
+        def generate_json(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            return {
+                "is_relevant_to_orange": True,
+                "is_relevant_to_watchlist": False,
+                "is_high_signal_intelligence": True,
+                "title": "Orange Business 官方披露欧洲主权云 AI 安全框架签约进展",
+                "primary_bu": "OB",
+                "related_bus": ["OB"],
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 4,
+                "summary_points": ["官方披露与 Mistral AI 合作落地 1.5 亿欧元政企合同"],
+                "strategic_significance": "强化主权 AI 云安全市场领导地位。",
+                "future_impact": "未来 12 个月拉动高毛利政企云合同增长。",
+                "evidence_quote": "Orange Business confirmed new enterprise sovereign cloud AI security deployments.",
+                "evidence_quote_zh": "Orange Business 确认新增欧洲企业主权云 AI 安全部署。",
+                "language": "en",
+                "published_date": d1,
+                "entities": {"vendors_partners": ["Mistral AI"]},
+            }
+
+    monkeypatch.setattr(
+        collector_mod,
+        "fetch_article_document",
+        lambda url, fallback_text="", raw_content_hint="", timeout=15.0: {
+            "text": raw_content_hint or fallback_text,
+            "content_type": "html",
+            "page_count": 0,
+        },
+    )
+
+    llm = _MissedRunStubLLM()
+    collector = IntelCollector(settings=isolated_settings, archive=archive, llm_client=llm)
+    res = collector.run_daily(
+        bu_filter="OB",
+        skip_rss=True,
+        enable_followup=False,
+        reference_date=today,
+    )
+    assert res["status"] == "ok"
+
+    stats = res["optimization_stats"]
+    assert stats["missed_run_recovery"] is True
+    assert stats["merge_min_published_date"] == d2  # Smoothed to 3 calendar days [T-2, T]
+    assert stats["vendor_lane_executed"] is True
+    assert len(vendor_calls) >= 1  # Missed-run recovery forced Lane B execution
+
+    # d1 official follow-up merged into high_id; d4 older article blocked
+    assert res["merged_events_count"] == 1
+    assert high_id in res["daily_merged_event_ids"]
+    merged_high = archive.find_event_by_id(high_id)
+    assert merged_high is not None
+    assert len(merged_high["sources"]) == 2
+    assert merged_high["earliest_source_date"] == d5
+    assert merged_high["latest_source_date"] == d0  # Today's merge date highlighted
+
+    # Verify tiered dual-tab pregen: high_id (★4 & merged today) got BOTH tabs; low_id (★2) got News ONLY!
+    pregen = res["analysis_pregen"]
+    assert pregen["tiered_mode"] is True
+    assert pregen["full_dual_targets_count"] >= 1
+    assert pregen["news_only_targets_count"] >= 1
+
+    bundle = load_analysis_bundle_30d(archive, isolated_settings, llm, force_reload=True)
+    items = bundle.get("items") or {}
+    assert high_id in items
+    assert low_id in items
+    assert items[high_id]["analysis"]["news_ready"] is True
+    assert items[high_id]["analysis"]["detail_ready"] is True
+    assert items[low_id]["analysis"]["news_ready"] is True
+    assert not items[low_id]["analysis"].get("detail_ready")
+    assert not items[low_id]["analysis"].get("detail")
+
+

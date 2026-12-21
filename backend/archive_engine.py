@@ -6,6 +6,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,112 @@ logger = logging.getLogger(__name__)
 
 VALID_BUS = {"GROUP", "FRANCE", "EUROPE", "OMEA", "OB"}
 _GENERIC_ENTITY_NAMES = {"orange", "orange group", "orange sa"}
+
+
+def _extract_valid_date_str(value: Any) -> str | None:
+    """Parse an explicit YYYY-MM-DD date string without silently falling back to today."""
+    if value is None:
+        return None
+    if isinstance(value, date):
+        return value.isoformat()[:10]
+    raw = str(value).strip()
+    if not raw:
+        return None
+    m = re.search(r"(\d{4})[-/](\d{2})[-/](\d{2})", raw)
+    if not m:
+        return None
+    try:
+        parsed = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        return parsed.isoformat()
+    except ValueError:
+        return None
+
+
+def compute_event_source_date_span(
+    event: dict[str, Any],
+    *,
+    merge_date: date | str | None = None,
+) -> tuple[str, str]:
+    """Compute (earliest_source_date, latest_source_date) across an event and its merged sources.
+
+    If a source was merged during a daily refresh (via `merged_on_date` or `last_daily_source_merge_date`
+    or `merge_date`), `latest_source_date` reflects at least that merge day so UI always highlights today's merge.
+    """
+    base_pub = _extract_valid_date_str(event.get("published_date") or event.get("published_at")) or today_utc().isoformat()
+    dates: list[str] = [base_pub]
+    for src in event.get("sources") or []:
+        if not isinstance(src, dict):
+            continue
+        if str(src.get("role") or "").upper() == "CROSS_REFERENCE":
+            continue
+        sd = _extract_valid_date_str(src.get("published_date") or src.get("published_at"))
+        if sd:
+            dates.append(sd)
+        md = _extract_valid_date_str(src.get("merged_on_date"))
+        if md:
+            dates.append(md)
+
+    earliest = min(dates) if dates else base_pub
+    latest = max(dates) if dates else base_pub
+
+    for extra_latest in (
+        _extract_valid_date_str(event.get("last_daily_source_merge_date")),
+        _extract_valid_date_str(merge_date),
+    ):
+        if extra_latest and extra_latest > latest:
+            latest = extra_latest
+
+    if earliest > latest:
+        earliest = latest
+    return earliest, latest
+
+
+def _tokenize_for_overlap(text: str) -> set[str]:
+    """Extract normalized alphanumeric words and CJK bigrams for fast content duplication detection."""
+    cleaned = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    if not cleaned:
+        return set()
+    latin_tokens = {w for w in re.findall(r"[a-z0-9]{3,}", cleaned) if w not in {"orange", "the", "and", "for", "with", "that", "this", "from"}}
+    cjk_chars = "".join(re.findall(r"[\u4e00-\u9fff]", cleaned))
+    cjk_bigrams = {cjk_chars[i : i + 2] for i in range(max(0, len(cjk_chars) - 1))}
+    return latin_tokens | cjk_bigrams
+
+
+def compute_content_overlap_score(incoming: dict[str, Any], existing: dict[str, Any]) -> float:
+    """Measure content duplication between an incoming source/event and an existing card (0.0 - 1.0)."""
+    inc_title = f"{incoming.get('title') or ''} {incoming.get('title_original') or ''}".strip()
+    inc_body = f"{inc_title} {incoming.get('summary') or ''} {incoming.get('evidence_quote') or ''}".strip()
+    inc_tokens = _tokenize_for_overlap(inc_body)
+
+    ex_title = f"{existing.get('title') or ''} {existing.get('title_original') or ''}".strip()
+    ex_body = f"{ex_title} {existing.get('summary') or ''} {existing.get('evidence_quote') or ''}".strip()
+
+    best_score = 0.0
+    if inc_title and ex_title:
+        title_ratio = SequenceMatcher(None, inc_title.lower()[:240], ex_title.lower()[:240]).ratio()
+        best_score = max(best_score, title_ratio)
+
+    candidate_texts = [ex_body]
+    for src in existing.get("sources") or []:
+        if not isinstance(src, dict):
+            continue
+        q = str(src.get("evidence_quote") or "").strip()
+        if q:
+            candidate_texts.append(f"{ex_title} {q}")
+
+    for cand_text in candidate_texts:
+        cand_tokens = _tokenize_for_overlap(cand_text)
+        if inc_tokens and cand_tokens:
+            inter = len(inc_tokens & cand_tokens)
+            union = len(inc_tokens | cand_tokens)
+            if union > 0:
+                best_score = max(best_score, inter / union)
+            min_sz = min(len(inc_tokens), len(cand_tokens))
+            if min_sz >= 6:
+                # Containment ratio catches verbatim syndication inside shorter/longer articles
+                containment = inter / min_sz
+                best_score = max(best_score, containment * 0.92)
+    return round(min(1.0, max(0.0, best_score)), 4)
 
 
 def _extract_non_generic_entities(ev: dict[str, Any]) -> set[str]:
@@ -524,7 +631,7 @@ class ArchiveEngine:
             "competitors": list(entities.get("competitors") or []),
         }
 
-        return {
+        event_record = {
             "event_id": event_id,
             "title": (event.get("title") or "Untitled Event").strip(),
             "title_original": (event.get("title_original") or event.get("title") or "").strip(),
@@ -561,6 +668,10 @@ class ArchiveEngine:
             "watchlist_ids": wl_ids,
             "verification_status": event.get("verification_status") or "VERIFIED",
         }
+        earliest_d, latest_d = compute_event_source_date_span(event_record)
+        event_record["earliest_source_date"] = earliest_d
+        event_record["latest_source_date"] = latest_d
+        return event_record
 
     def _load_recent_vectors_for_dedup(
         self,
@@ -611,6 +722,9 @@ class ArchiveEngine:
         existing_event_id: str,
         existing_month: str,
         incoming: dict[str, Any],
+        *,
+        merge_date: date | None = None,
+        is_daily_refresh: bool = False,
     ) -> dict[str, Any] | None:
         records = self.read_month_events(existing_month)
         target_idx = next((i for i, r in enumerate(records) if r.get("event_id") == existing_event_id), None)
@@ -621,6 +735,7 @@ class ArchiveEngine:
         existing_by_hash: dict[str, dict[str, Any]] = {
             s.get("url_hash"): s for s in (target.get("sources") or []) if s.get("url_hash")
         }
+        merge_date_str = (merge_date or today_utc()).isoformat()
         added_new_source = False
         for src in incoming.get("sources") or []:
             sh = src.get("url_hash")
@@ -629,11 +744,20 @@ class ArchiveEngine:
                 if existing_by_hash[sh].get("role") == "CROSS_REFERENCE" and src.get("role") != "CROSS_REFERENCE":
                     existing_by_hash[sh]["role"] = "CORROBORATING"
                     existing_by_hash[sh].pop("cited_from_event_id", None)
+                    existing_by_hash[sh]["merged_on_date"] = merge_date_str
+                    if is_daily_refresh:
+                        existing_by_hash[sh]["merged_via_daily"] = True
                     added_new_source = True
                 continue
             s_copy = dict(src)
             if s_copy.get("role") == "PRIMARY":
                 s_copy["role"] = "CORROBORATING"
+            s_pub_d = _extract_valid_date_str(s_copy.get("published_date") or s_copy.get("published_at") or incoming.get("published_date"))
+            if s_pub_d:
+                s_copy["published_date"] = s_pub_d
+            s_copy["merged_on_date"] = merge_date_str
+            if is_daily_refresh:
+                s_copy["merged_via_daily"] = True
             target.setdefault("sources", []).append(s_copy)
             if sh:
                 existing_by_hash[sh] = s_copy
@@ -652,6 +776,16 @@ class ArchiveEngine:
                 target["needs_multisource_resynthesis"] = True
         if added_new_source:
             target["last_updated_at"] = utc_now_iso()
+            if is_daily_refresh:
+                target["last_daily_source_merge_date"] = merge_date_str
+                target["daily_refreshed_merge"] = True
+
+        earliest_d, latest_d = compute_event_source_date_span(
+            target,
+            merge_date=merge_date_str if (added_new_source and is_daily_refresh) else None,
+        )
+        target["earliest_source_date"] = earliest_d
+        target["latest_source_date"] = latest_d
 
         target["related_bus"] = list(dict.fromkeys((target.get("related_bus") or []) + (incoming.get("related_bus") or [])))
         target["dimensions"] = list(dict.fromkeys((target.get("dimensions") or []) + (incoming.get("dimensions") or [])))
@@ -686,8 +820,14 @@ class ArchiveEngine:
         allow_multi_card_source: bool = False,
         corroborating_only: bool = False,
         reference_date: date | None = None,
+        merge_min_published_date: date | None = None,
+        high_dup_official_only: bool = False,
+        high_dup_similarity_threshold: float = 0.90,
+        high_dup_text_overlap_threshold: float = 0.72,
+        max_sources_per_card: int | None = None,
+        is_daily_refresh: bool = False,
     ) -> dict[str, Any]:
-        """Dual-track archival ingest with 2-level deduplication (URL hash + live cosine/entity similarity) and M:N source support."""
+        """Dual-track archival ingest with 2-level deduplication, anti-bloat merge guardrails, and M:N source support."""
         event = self._prepare_event_record(raw_event, raw_content=raw_content)
         norm_vec = _l2_normalize_vec(embedding)
         u_hash = event["url_hash"]
@@ -702,6 +842,24 @@ class ArchiveEngine:
                 "archive_month": existing_meta.get("archive_month"),
                 "event": event,
             }
+
+        def _record_skipped_url(matched_ev: dict[str, Any], reason: str) -> None:
+            if not orig_url:
+                return
+            prev_eids = list((dedup_index.get(u_hash) or {}).get("event_ids") or [])
+            if matched_ev["event_id"] not in prev_eids:
+                prev_eids.append(matched_ev["event_id"])
+            dedup_index[u_hash] = {
+                "event_id": matched_ev["event_id"],
+                "event_ids": prev_eids,
+                "source_id": self.make_source_id(u_hash),
+                "original_url": orig_url,
+                "normalized_url": normalize_url(orig_url),
+                "archive_month": matched_ev["archive_month"],
+                "added_at": utc_now_iso(),
+                "skipped_reason": reason,
+            }
+            self.save_url_dedup_index(dedup_index)
 
         if not skip_semantic_dedup and norm_vec.size > 0:
             recent_events, recent_mat = self._load_recent_vectors_for_dedup(
@@ -732,10 +890,62 @@ class ArchiveEngine:
                             break
 
                     if matched is not None:
+                        incoming_channel = str(event.get("source_channel") or "MAINSTREAM_MEDIA").upper()
+                        incoming_pub_d = parse_iso_date(event.get("published_date") or event.get("published_at"))
+
+                        # Guardrail 1-2: Do NOT merge sources whose published date is earlier than the daily run date
+                        if merge_min_published_date is not None and incoming_pub_d < merge_min_published_date:
+                            _record_skipped_url(matched, "skipped_stale_merge")
+                            return {
+                                "action": "skipped_stale_merge",
+                                "event_id": matched["event_id"],
+                                "similarity": round(matched_sim, 4),
+                                "incoming_published_date": incoming_pub_d.isoformat(),
+                                "min_published_date": merge_min_published_date.isoformat(),
+                                "event": event,
+                            }
+
+                        # Guardrail 1-1: If incoming source is highly repetitive with existing card, ONLY allow OFFICIAL channel
+                        if high_dup_official_only:
+                            overlap_score = compute_content_overlap_score(event, matched)
+                            is_highly_redundant = (
+                                matched_sim >= float(high_dup_similarity_threshold)
+                                or overlap_score >= float(high_dup_text_overlap_threshold)
+                            )
+                            if is_highly_redundant and incoming_channel != "OFFICIAL":
+                                _record_skipped_url(matched, "skipped_redundant_non_official")
+                                return {
+                                    "action": "skipped_redundant_non_official",
+                                    "event_id": matched["event_id"],
+                                    "similarity": round(matched_sim, 4),
+                                    "content_overlap": overlap_score,
+                                    "source_channel": incoming_channel,
+                                    "event": event,
+                                }
+
+                        # Anti-bloat source cap: prevent existing card from accumulating endless secondary reprints
+                        if max_sources_per_card is not None and max_sources_per_card > 0 and incoming_channel != "OFFICIAL":
+                            direct_src_count = sum(
+                                1
+                                for s in (matched.get("sources") or [])
+                                if str(s.get("role") or "").upper() != "CROSS_REFERENCE"
+                            )
+                            if direct_src_count >= max_sources_per_card:
+                                _record_skipped_url(matched, "skipped_source_cap")
+                                return {
+                                    "action": "skipped_source_cap",
+                                    "event_id": matched["event_id"],
+                                    "similarity": round(matched_sim, 4),
+                                    "existing_sources_count": direct_src_count,
+                                    "event": event,
+                                }
+
                         merged = self._merge_into_existing_event(
                             matched["event_id"],
                             matched["archive_month"],
                             event,
+                            merge_date=reference_date or today_utc(),
+                            is_daily_refresh=is_daily_refresh,
                         )
                         if merged is not None:
                             if orig_url:
@@ -1280,12 +1490,17 @@ class ArchiveEngine:
                 if ev.get("archived_from_feed") or ev.get("manually_archived"):
                     continue
                 pub_d = parse_iso_date(ev.get("published_date") or ev.get("published_at"))
-                if pub_d < cutoff:
+                earliest_d, latest_d = compute_event_source_date_span(ev)
+                latest_ref_d = parse_iso_date(latest_d)
+                effective_ref_d = max(pub_d, latest_ref_d)
+                if effective_ref_d < cutoff:
                     continue
-                age_days = max(0, (ref - pub_d).days)
+                age_days = max(0, (ref - effective_ref_d).days)
                 if age_days > window_days:
                     continue
                 enriched = dict(ev)
+                enriched["earliest_source_date"] = earliest_d
+                enriched["latest_source_date"] = latest_d
                 enriched["age_days"] = age_days
                 enriched["heat_status"] = "ACTIVE" if age_days <= 14 else "COOLING"
                 filtered_events.append(enriched)

@@ -73,6 +73,11 @@ class Settings:
     dashboard_auth_pass: str = ""
     serpapi_api_key: str = ""
     serpapi_monthly_budget: int = 240
+    daily_search_days: int = 1
+    daily_noise_cosine_threshold: float = 0.55
+    daily_high_dup_similarity_threshold: float = 0.90
+    daily_high_dup_text_overlap_threshold: float = 0.72
+    daily_max_sources_per_card: int = 5
 
     @property
     def config_dir(self) -> Path:
@@ -149,6 +154,15 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
         dashboard_auth_pass=os.getenv("DASHBOARD_AUTH_PASS", "").strip(),
         serpapi_api_key=os.getenv("SERPAPI_API_KEY", "").strip(),
         serpapi_monthly_budget=max(0, int(os.getenv("SERPAPI_MONTHLY_BUDGET", "240"))),
+        daily_search_days=max(1, min(7, int(os.getenv("DAILY_SEARCH_DAYS", "1")))),
+        daily_noise_cosine_threshold=max(0.0, min(0.95, float(os.getenv("DAILY_NOISE_COSINE_THRESHOLD", "0.55")))),
+        daily_high_dup_similarity_threshold=max(
+            0.75, min(0.99, float(os.getenv("DAILY_HIGH_DUP_SIMILARITY_THRESHOLD", "0.90")))
+        ),
+        daily_high_dup_text_overlap_threshold=max(
+            0.40, min(0.98, float(os.getenv("DAILY_HIGH_DUP_TEXT_OVERLAP_THRESHOLD", "0.72")))
+        ),
+        daily_max_sources_per_card=max(2, min(15, int(os.getenv("DAILY_MAX_SOURCES_PER_CARD", "5")))),
     )
 
 

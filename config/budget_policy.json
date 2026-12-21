@@ -12,7 +12,19 @@
     "daily_total_cap_eur": 3.0,
     "monthly_total_cap_eur": 30.0,
     "monthly_warn_ratio": 0.8,
-    "degrade_trigger_ratio": 0.7
+    "degrade_trigger_ratio": 0.7,
+    "daily_search_days": 1,
+    "daily_block_stale_merge": true,
+    "daily_high_dup_official_only": true,
+    "daily_high_dup_similarity_threshold": 0.90,
+    "daily_high_dup_text_overlap_threshold": 0.72,
+    "daily_max_sources_per_card": 5,
+    "daily_noise_cosine_threshold": 0.55,
+    "daily_resynthesis_deep_min_importance": 4,
+    "daily_tavily_open_web_depth": "basic",
+    "daily_vendor_lane_schedule": "alternate_days",
+    "daily_pregen_tiered_enabled": true,
+    "daily_pregen_detail_min_importance": 4
   },
   "pricing_usd_per_1m": {
     "gemini-4-hydrogen": {
