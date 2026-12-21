@@ -5495,3 +5495,217 @@ def test_missed_run_merge_relaxation_vendor_lane_schedule_and_tiered_pregen(
     assert not items[low_id]["analysis"].get("detail")
 
 
+def test_archive_hybrid_recall_strict_filtering_and_edge_cases(isolated_settings: Settings) -> None:
+    """Verify strict BU filtering (no GROUP/EUROPE leakage into OMEA), opt-in related_bus,
+    LIKE wildcard escaping, full-text fields, date range guard, missing-column safety,
+    event_id dedup, and semantic rerank fallback limit enforcement.
+    """
+    llm = DeterministicStubLLM()
+    app = create_app(settings=isolated_settings, llm_client=llm)
+    client = TestClient(app)
+    archive: ArchiveEngine = app.state.archive
+    rc: RetrievalClusterEngine = app.state.cluster_engine
+
+    # 1. Seed mixed BU records where GROUP & EUROPE explicitly list OMEA in related_bus
+    samples = [
+        {
+            "title": "OMEA 非洲低轨卫星回传与 4.5% 能效提升试点",
+            "published_at": "2026-12-15T09:00:00Z",
+            "published_date": "2026-12-15",
+            "primary_bu": "OMEA",
+            "related_bus": ["OMEA", "GROUP"],
+            "dimensions": ["STRATEGY_TECH", "ECOSYSTEM_VENDOR"],
+            "importance": 5,
+            "summary_points": ["西非多国部署低轨卫星基站回传"],
+            "strategic_significance": "强化非洲偏远地区骨干覆盖",
+            "evidence_quote": "LEO satellite backhaul rollout across West Africa.",
+            "evidence_quote_zh": "西非低轨卫星回传全面启动，覆盖增长 4.5%",
+            "source_channel": "OFFICIAL",
+            "source_name": "Orange Newsroom",
+            "original_url": "https://newsroom.orange.com/omea-sat-1",
+        },
+        {
+            "title": "OMEA 摩洛哥 Orange Money 资费与 SLA 更新",
+            "published_at": "2026-12-10T09:00:00Z",
+            "published_date": "2026-12-10",
+            "primary_bu": "OMEA",
+            "related_bus": ["OMEA"],
+            "dimensions": ["SERVICE_POLICY"],
+            "importance": 3,
+            "summary_points": ["调整商户结算费率"],
+            "evidence_quote": "Updated merchant tariff schedule.",
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "Jeune Afrique",
+            "original_url": "https://jeuneafrique.com/omea-om-2",
+        },
+        {
+            "title": "Orange 集团 2026 Q3 财报上调 EBITDAaL 指引至 4.5%",
+            "published_at": "2026-12-16T09:00:00Z",
+            "published_date": "2026-12-16",
+            "primary_bu": "GROUP",
+            "related_bus": ["GROUP", "FRANCE", "EUROPE", "OMEA", "OB"],
+            "dimensions": ["STRATEGY_TECH", "LEADERSHIP"],
+            "importance": 5,
+            "summary_points": ["集团营收增长 3.6%，中东非洲贡献核心增量"],
+            "evidence_quote": "Group EBITDAaL guidance raised above 4.5%.",
+            "source_channel": "OFFICIAL",
+            "source_name": "Orange Newsroom",
+            "original_url": "https://newsroom.orange.com/group-q3-3",
+        },
+        {
+            "title": "Orange Netco 获 8.7 亿美元欧洲光纤融资",
+            "published_at": "2026-12-14T09:00:00Z",
+            "published_date": "2026-12-14",
+            "primary_bu": "EUROPE",
+            "related_bus": ["EUROPE", "GROUP", "OMEA"],
+            "dimensions": ["STRATEGY_TECH"],
+            "importance": 4,
+            "summary_points": ["欧洲光纤基建与 5G_SA 加速推进"],
+            "evidence_quote": "European fiber financing closed.",
+            "source_channel": "MAINSTREAM_MEDIA",
+            "source_name": "Reuters",
+            "original_url": "https://reuters.com/europe-fiber-4",
+        },
+    ]
+    for ev in samples:
+        archive.ingest_event(ev, llm.embed_text(ev["title"]), raw_content=ev["title"], skip_semantic_dedup=True)
+
+    # 2. Default BU=OMEA (both SQL-only & Hybrid with semantic_query) MUST return ONLY primary_bu == OMEA
+    strict_res = client.post(
+        "/api/archive/query",
+        json={"bu": "OMEA", "semantic_query": "非洲卫星回传与集团财报"},
+    )
+    assert strict_res.status_code == 200
+    s_data = strict_res.json()
+    assert s_data["total"] == 2
+    assert s_data["total_matched"] == 2
+    assert s_data["truncated"] is False
+    assert s_data["semantic_reranked"] is True
+    assert {e["primary_bu"] for e in s_data["events"]} == {"OMEA"}
+    assert "list_contains(related_bus" not in s_data["executed_sql"]
+    assert "primary_bu = 'OMEA'" in s_data["executed_sql"]
+
+    # 3. Opt-in include_related_bu=True returns primary OMEA + cross-BU GROUP & EUROPE records
+    rel_res = client.post(
+        "/api/archive/query",
+        json={"bu": "OMEA", "include_related_bu": True},
+    )
+    assert rel_res.status_code == 200
+    r_data = rel_res.json()
+    assert r_data["total"] == 4
+    assert {e["primary_bu"] for e in r_data["events"]} == {"OMEA", "GROUP", "EUROPE"}
+    assert "list_contains(related_bus, 'OMEA')" in r_data["executed_sql"]
+
+    # 4. Combined strict filters (BU + dimension + channel + date range + min_importance)
+    combo = rc.query_archive(
+        bu="omea",  # case-insensitive normalization check
+        dimension="strategy_tech",
+        source_channel="official",
+        date_from="2026-12-12",
+        date_to="2026-12-20",
+        min_importance=4,
+    )
+    assert combo["total"] == 1
+    assert combo["events"][0]["primary_bu"] == "OMEA"
+    assert combo["events"][0]["source_channel"] == "OFFICIAL"
+    assert combo["events"][0]["importance"] >= 4
+
+    # 5. LIKE wildcard escaping ('%' and '_') + Chinese quote & strategic_significance keyword search
+    pct_res = rc.query_archive(bu="OMEA", keyword="4.5%")
+    assert pct_res["total"] == 1
+    assert "4.5%" in pct_res["events"][0]["title"]
+
+    # Literal '_' should NOT match arbitrary single char (e.g. '5G SA' vs '5G_SA')
+    us_res = rc.query_archive(keyword="5G_SA")
+    assert us_res["total"] == 1
+    assert us_res["events"][0]["primary_bu"] == "EUROPE"
+
+    # Match in strategic_significance / evidence_quote_zh
+    zh_res = rc.query_archive(bu="OMEA", keyword="偏远地区骨干覆盖")
+    assert zh_res["total"] == 1
+    assert zh_res["events"][0]["primary_bu"] == "OMEA"
+
+    # 6. Invalid date range (date_from > date_to) returns 0 cleanly
+    bad_dates = rc.query_archive(date_from="2026-12-20", date_to="2026-12-01")
+    assert bad_dates["total"] == 0
+    assert bad_dates["events"] == []
+
+    # 7. Semantic fallback when embeddings dimension mismatches: respects limit & does NOT pollute semantic_score
+    orig_embed = llm.embed_text
+    try:
+        llm.embed_text = lambda text: np.ones(8, dtype=np.float32)  # mismatched dim vs 64-dim stored vectors
+        fb_res = rc.query_archive(bu="ALL", semantic_query="非洲", limit=2)
+        assert fb_res["semantic_reranked"] is False
+        assert fb_res["total"] == 2
+        assert fb_res["total_matched"] == 4
+        assert fb_res["truncated"] is True
+        assert all("semantic_score" not in ev for ev in fb_res["events"])
+    finally:
+        llm.embed_text = orig_embed
+
+    # 8. Missing optional columns & duplicate event_id in a minimal JSONL file do NOT crash DuckDB
+    min_dir = isolated_settings.archive_dir / "2025" / "2025-01"
+    min_dir.mkdir(parents=True, exist_ok=True)
+    min_rec = {
+        "event_id": "evt_minimal_dup_1",
+        "title": "Minimal OMEA record",
+        "published_at": "2025-01-10T00:00:00Z",
+        "published_date": "2025-01-10",
+        "primary_bu": "OMEA",
+        "importance": 4,
+        "source_channel": "OFFICIAL",
+        "summary": "Only minimal fields present",
+    }
+    # Write duplicate rows + query with watchlist_id/keyword on minimal schema
+    (min_dir / "events.jsonl").write_text(
+        json.dumps(min_rec) + "\n" + json.dumps(min_rec) + "\n",
+        encoding="utf-8",
+    )
+    dedup_res = rc.query_archive(bu="OMEA", date_from="2025-01-01", date_to="2025-01-31")
+    assert dedup_res["total"] == 1
+    assert dedup_res["events"][0]["event_id"] == "evt_minimal_dup_1"
+    wl_miss = rc.query_archive(watchlist_id="wl_nonexistent", date_from="2025-01-01", date_to="2025-01-31")
+    assert wl_miss["total"] == 0
+
+    # 9. Verify sort_by modes consistent with Live Board (date_desc / imp_desc / density_desc)
+    sort_samples = [
+        ("2026-11-01", "FRANCE", 3, 95, "高密度低星旧闻"),
+        ("2026-11-03", "FRANCE", 5, 55, "高星中密新闻"),
+        ("2026-11-05", "FRANCE", 2, 40, "最新低星低密新闻"),
+    ]
+    for idx, (dt_s, bu_s, imp_s, den_s, title_s) in enumerate(sort_samples):
+        archive.ingest_event(
+            {
+                "title": title_s,
+                "published_at": f"{dt_s}T08:00:00Z",
+                "published_date": dt_s,
+                "primary_bu": bu_s,
+                "related_bus": [bu_s],
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": imp_s,
+                "info_density_score": den_s,
+                "summary_points": [title_s],
+                "source_channel": "OFFICIAL",
+                "source_name": "Orange Newsroom",
+                "original_url": f"https://newsroom.orange.com/sort-test-{idx}",
+            },
+            llm.embed_text(title_s),
+            raw_content=title_s,
+            skip_semantic_dedup=True,
+        )
+
+    r_date = client.post("/api/archive/query", json={"bu": "FRANCE", "sort_by": "date_desc"}).json()
+    assert [e["published_date"] for e in r_date["events"]] == ["2026-11-05", "2026-11-03", "2026-11-01"]
+    assert "ORDER BY published_at DESC" in r_date["executed_sql"]
+
+    r_imp = client.post("/api/archive/query", json={"bu": "FRANCE", "sort_by": "imp_desc"}).json()
+    assert [e["importance"] for e in r_imp["events"]] == [5, 3, 2]
+    assert "ORDER BY importance DESC" in r_imp["executed_sql"]
+
+    r_den = client.post("/api/archive/query", json={"bu": "FRANCE", "sort_by": "density_desc"}).json()
+    assert [e["info_density_score"] for e in r_den["events"]] == [95, 55, 40]
+    assert "ORDER BY info_density_score DESC" in r_den["executed_sql"]
+
+
+
+
