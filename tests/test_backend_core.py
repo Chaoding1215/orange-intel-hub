@@ -5715,5 +5715,430 @@ def test_archive_hybrid_recall_strict_filtering_and_edge_cases(isolated_settings
     assert "ORDER BY info_density_score DESC" in r_den["executed_sql"]
 
 
+def test_web_search_zero_results_no_grounding_fallback_or_duplicate_calls(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When primary search engines succeed with 0 results inside a tight window, web_search MUST NOT
+    re-call the same engines or fall back to unbounded Gemini Grounding; only fall back when ALL fail."""
+    from dataclasses import replace as dc_replace
+    from backend.llm_search_client import LLMSearchClient, SearchResult
 
+    cfg = dc_replace(
+        isolated_settings,
+        tavily_api_key="tvly-test",
+        brave_search_api_key="brave-test",
+        serpapi_api_key="serp-test",
+        serpapi_monthly_budget=10,
+    )
+    client = LLMSearchClient(cfg)
+
+    counts = {"tavily": 0, "brave": 0, "serpapi": 0, "grounding": 0}
+
+    def empty_tavily(*args: Any, **kwargs: Any) -> list[SearchResult]:
+        counts["tavily"] += 1
+        return []
+
+    def empty_brave(*args: Any, **kwargs: Any) -> list[SearchResult]:
+        counts["brave"] += 1
+        return []
+
+    def empty_serpapi(*args: Any, **kwargs: Any) -> list[SearchResult]:
+        counts["serpapi"] += 1
+        return []
+
+    def fake_grounding(*args: Any, **kwargs: Any) -> list[SearchResult]:
+        counts["grounding"] += 1
+        return [
+            SearchResult(
+                title="fallback.example",
+                url="https://fallback.example/article",
+                snippet="Fallback result",
+                source_name="fallback.example",
+                published_at=None,
+                provider="gemini_grounding",
+            )
+        ]
+
+    monkeypatch.setattr(client, "_search_tavily", empty_tavily)
+    monkeypatch.setattr(client, "_search_brave", empty_brave)
+    monkeypatch.setattr(client, "_search_serpapi", empty_serpapi)
+    monkeypatch.setattr(client, "_search_gemini_grounding", fake_grounding)
+
+    # 1. Parallel ensemble returns 0 results legitimately -> each called ONCE, 0 grounding fallback
+    res = client.web_search("Orange France 5G", days=1, language="fr", ensemble=True, use_serpapi=True)
+    assert res == []
+    assert counts == {"tavily": 1, "brave": 1, "serpapi": 1, "grounding": 0}
+
+    # 2. Single-engine (ensemble=False, use_serpapi=False) returns 0 results legitimately -> 0 grounding fallback
+    counts = {"tavily": 0, "brave": 0, "serpapi": 0, "grounding": 0}
+    res2 = client.web_search("Orange France 5G", days=1, language="fr", ensemble=False, use_serpapi=False)
+    assert res2 == []
+    assert counts["tavily"] == 1
+    assert counts["brave"] == 1
+    assert counts["grounding"] == 0
+
+    # 3. Genuine outage: ALL configured primary engines raise errors -> fall back to Gemini Grounding once
+    counts = {"tavily": 0, "brave": 0, "serpapi": 0, "grounding": 0}
+
+    def fail_tavily(*args: Any, **kwargs: Any) -> list[SearchResult]:
+        counts["tavily"] += 1
+        raise RuntimeError("tavily 503")
+
+    def fail_brave(*args: Any, **kwargs: Any) -> list[SearchResult]:
+        counts["brave"] += 1
+        raise RuntimeError("brave timeout")
+
+    def fail_serpapi(*args: Any, **kwargs: Any) -> list[SearchResult]:
+        counts["serpapi"] += 1
+        raise RuntimeError("serpapi 429")
+
+    monkeypatch.setattr(client, "_search_tavily", fail_tavily)
+    monkeypatch.setattr(client, "_search_brave", fail_brave)
+    monkeypatch.setattr(client, "_search_serpapi", fail_serpapi)
+
+    res3 = client.web_search("Orange France 5G", days=1, language="fr", ensemble=True, use_serpapi=True)
+    assert len(res3) == 1
+    assert res3[0].provider == "gemini_grounding"
+    assert counts == {"tavily": 1, "brave": 1, "serpapi": 1, "grounding": 1}
+
+
+def test_metadata_date_extraction_and_post_fetch_post_llm_freshness_gates(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify HTML/URL/header date extraction, nested index blocking, and post-fetch + post-LLM
+    freshness gates blocking stale articles on insert paths and undated grounding candidates."""
+    from backend.collector import (
+        IntelCollector,
+        _extract_header_date_from_text,
+        _is_low_value_page,
+        extract_html_publication_metadata,
+        extract_url_published_date,
+    )
+    import backend.collector as collector_mod
+
+    # 1. Metadata date extraction (JSON-LD, meta tag, header text, URL path, nested index rejection)
+    html_ld = (
+        '<html><head><title>Inside Orange and Morrison JV</title>'
+        '<script type="application/ld+json">{"@type":"NewsArticle","datePublished":"2026-07-29T09:15:00Z"}</script>'
+        "</head><body><p>Body text expected to close Q1 2027.</p></body></html>"
+    )
+    meta_ld = extract_html_publication_metadata(html_ld, url="https://datacentremagazine.com/news/orange-morrison")
+    assert meta_ld["published_date"] == "2026-07-29"
+
+    html_meta = (
+        '<html><head><meta property="article:published_time" content="2024-11-19T08:00:00+01:00" />'
+        "<title>Orange Belgium 5G slicing</title></head><body><p>Article</p></body></html>"
+    )
+    assert extract_html_publication_metadata(html_meta)["published_date"] == "2024-11-19"
+    assert extract_url_published_date("https://www.merca2.es/2026/12/23/telefonica-vodafone-2586312/") == "2026-12-23"
+    assert _extract_header_date_from_text("Inside Orange and Morrison JV\nJuly 29, 2026\n3 Minutes\nBody...") == "2026-07-29"
+    assert _extract_header_date_from_text("Transaction expected by Q1 2027 after regulatory review.") is None
+    assert _is_low_value_page("https://www.orangecyberdefense.com/fr/insights/actualites", "Actualites") is True
+
+    # 2. End-to-end daily freshness gates (post-fetch pre-LLM + post-LLM insert block + undated grounding block)
+    today = date.today()
+    d0 = today.isoformat()
+    d_old_meta = (today - timedelta(days=120)).isoformat()
+    d_old_llm = (today - timedelta(days=200)).isoformat()
+
+    llm_extracted_urls: list[str] = []
+
+    class _FreshnessStubLLM(DeterministicStubLLM):
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            if kwargs.get("include_domains"):
+                return [
+                    # A: No published_at from search API, but HTML metadata reveals 120d-old date -> dropped BEFORE LLM!
+                    SearchResult(
+                        title="datacentremagazine.com",
+                        url="https://datacentremagazine.com/news/inside-orange-morrison-old-jv",
+                        snippet="Orange and Morrison announce EUR 3bn French sovereign data centre JV targeting 400MW.",
+                        source_name="datacentremagazine.com",
+                        published_at=None,
+                        provider="tavily",
+                    ),
+                    # B: No search date & no HTML meta date, but LLM extracts 200d-old date from PDF body -> dropped POST-LLM!
+                    SearchResult(
+                        title="orange.com",
+                        url="https://www.orange.com/en/assets/document/old-mwc-pdf",
+                        snippet="Orange MWC strategic blueprint covering AI and Trust the Future networks.",
+                        source_name="orange.com",
+                        published_at=None,
+                        provider="tavily",
+                    ),
+                    # C: Undated gemini_grounding result (no search date, no meta date, LLM returns null) -> dropped!
+                    SearchResult(
+                        title="oldblog.example",
+                        url="https://oldblog.example/orange-undated-grounding-article",
+                        snippet="Orange France sovereign cloud and 5G SA strategic overview with €500M CapEx.",
+                        source_name="oldblog.example",
+                        published_at=None,
+                        provider="gemini_grounding",
+                    ),
+                    # D: Genuine fresh article today with bare-domain title upgraded via page_title -> INSERTED!
+                    SearchResult(
+                        title="newsroom.orange.com",
+                        url="https://newsroom.orange.com/orange-france-fresh-fiber-launch-today",
+                        snippet="Orange France launches nationwide 5G SA and sovereign cloud expansion with €300M CapEx.",
+                        source_name="newsroom.orange.com",
+                        published_at=None,
+                        provider="tavily_authority",
+                    ),
+                ]
+            return []
+
+        def embed_texts(self, texts: list[str]) -> np.ndarray:
+            v = np.zeros((len(texts), 16), dtype=np.float32)
+            v[:, 0] = 1.0
+            return v
+
+        def generate_json(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if "old-mwc-pdf" in prompt or "MWC strategic blueprint" in prompt:
+                llm_extracted_urls.append("old-mwc-pdf")
+                pub_out = d_old_llm
+                title_zh = "Orange 公布 MWC 战略蓝图"
+            elif "undated-grounding" in prompt or "undated grounding body" in prompt:
+                llm_extracted_urls.append("undated-grounding")
+                pub_out = None
+                title_zh = "Orange 法国主权云概览"
+            elif "inside-orange-morrison-old-jv" in prompt or "Morrison" in prompt:
+                llm_extracted_urls.append("old-morrison")
+                pub_out = None
+                title_zh = "Orange 与 Morrison 数据中心合资"
+            else:
+                llm_extracted_urls.append("fresh-today")
+                pub_out = d0
+                title_zh = "Orange France 今日启动全国 5G SA 与主权云扩容计划"
+            return {
+                "is_relevant_to_orange": True,
+                "is_relevant_to_watchlist": False,
+                "is_high_signal_intelligence": True,
+                "title": title_zh,
+                "primary_bu": "FRANCE",
+                "related_bus": ["FRANCE"],
+                "dimensions": ["STRATEGY_TECH"],
+                "importance": 4,
+                "summary_points": [
+                    "Orange France 宣布投入 3 亿欧元推进 5G SA 与主权云建设。",
+                    "聚焦 Trust the Future 战略周期的核心基础设施升级。",
+                ],
+                "strategic_significance": "强化法国本土主权算力与 5G SA 领先优势。",
+                "future_impact": "未来 6-18 个月提升政企云网收入，关注签约增速。",
+                "evidence_quote": "Orange France launches nationwide 5G SA and sovereign cloud expansion with €300M CapEx.",
+                "evidence_quote_zh": "Orange France 启动投资 3 亿欧元的全国 5G SA 与主权云扩容计划。",
+                "language": "en",
+                "published_date": pub_out,
+                "entities": {"vendors_partners": ["Ericsson"]},
+            }
+
+    def fake_fetch(url: str, fallback_text: str = "", raw_content_hint: str = "", timeout: float = 15.0) -> dict[str, Any]:
+        if "old-jv" in url:
+            return {
+                "text": "Orange and Morrison announce €3bn French data centre JV to expand capacity to 400MW under Trust the Future strategy. " * 6,
+                "content_type": "html",
+                "page_count": 0,
+                "published_date": d_old_meta,
+                "page_title": "Inside Orange and Morrison's US$3.4bn French Data Centre JV",
+            }
+        if "old-mwc-pdf" in url:
+            return {
+                "text": "Orange MWC strategic blueprint covering AI-RAN and satellite networks with €1.2bn CapEx commitment. " * 6,
+                "content_type": "pdf",
+                "page_count": 5,
+                "published_date": None,
+                "page_title": "Orange MWC Strategic Blueprint",
+            }
+        if "undated-grounding" in url:
+            return {
+                "text": "Orange France sovereign cloud undated grounding body covering 5G SA and €500M CapEx strategy. " * 6,
+                "content_type": "html",
+                "page_count": 0,
+                "published_date": None,
+                "page_title": None,
+            }
+        return {
+            "text": "Orange France launches nationwide 5G SA and sovereign cloud expansion with €300M CapEx under Trust the Future. " * 6,
+            "content_type": "html",
+            "page_count": 0,
+            "published_date": d0,
+            "page_title": "Orange France Launches Nationwide 5G SA and Sovereign Cloud Expansion",
+        }
+
+    monkeypatch.setattr(collector_mod, "fetch_article_document", fake_fetch)
+
+    archive = ArchiveEngine(isolated_settings)
+    archive.save_state({"last_run_at": (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    collector = IntelCollector(settings=isolated_settings, archive=archive, llm_client=_FreshnessStubLLM())
+
+    res = collector.run_daily(
+        bu_filter="FRANCE",
+        skip_rss=True,
+        enable_followup=False,
+        reference_date=today,
+        daily_search_days=1,
+        noise_cosine_threshold=0.0,
+    )
+    assert res["status"] == "ok"
+    # Candidate A (old metadata date) MUST be rejected before LLM -> never passed to generate_json!
+    assert "old-morrison" not in llm_extracted_urls
+    # Candidate B (old LLM date) and C (undated grounding) MUST be rejected before archival!
+    assert res["new_events_count"] == 1
+    stats = res["optimization_stats"]
+    assert stats["stale_pre_filtered_count"] >= 1
+    assert stats["stale_post_filtered_count"] >= 2
+
+    feed, _ = archive.load_active_feed(include_embeddings=False)
+    assert feed["total"] == 1
+    ev = feed["events"][0]
+    assert ev["published_date"] == d0
+    assert ev["title_original"] == "Orange France Launches Nationwide 5G SA and Sovereign Cloud Expansion"
+
+
+def test_gemini_grounding_config_gate_daily_vs_interactive(
+    isolated_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Gemini Grounding is configurable, disabled by default for scheduled daily runs,
+    and allowed only for frontend interactive triggers unless explicitly reconfigured."""
+    from dataclasses import replace as dc_replace
+    from fastapi.testclient import TestClient
+    from backend.app import create_app
+    from backend.collector import IntelCollector
+    from backend.llm_search_client import LLMSearchClient, SearchResult
+
+    # 1. Defaults on Settings and Budget Policy API
+    assert isolated_settings.daily_allow_gemini_grounding is False
+    assert isolated_settings.interactive_allow_gemini_grounding is True
+
+    # 2. LLMSearchClient.web_search hard-blocks Gemini Grounding when allow_gemini_grounding=False
+    #    even if NO primary engines are configured or ALL configured primary engines fail.
+    no_primary_cfg = dc_replace(
+        isolated_settings,
+        tavily_api_key="",
+        brave_search_api_key="",
+        serpapi_api_key="",
+    )
+    client = LLMSearchClient(no_primary_cfg)
+    grounding_calls = 0
+
+    def fake_grounding(*args: Any, **kwargs: Any) -> list[SearchResult]:
+        nonlocal grounding_calls
+        grounding_calls += 1
+        return [
+            SearchResult(
+                title="grounding.example",
+                url="https://grounding.example/item",
+                snippet="Grounding item",
+                source_name="grounding.example",
+                published_at=None,
+                provider="gemini_grounding",
+            )
+        ]
+
+    monkeypatch.setattr(client, "_search_gemini_grounding", fake_grounding)
+
+    assert client.web_search("Orange 5G", days=1, allow_gemini_grounding=False) == []
+    assert grounding_calls == 0
+
+    res_ui = client.web_search("Orange 5G", days=1, allow_gemini_grounding=True)
+    assert len(res_ui) == 1
+    assert grounding_calls == 1
+
+    # Also verify hard-block when all configured primary engines raise exceptions
+    all_fail_cfg = dc_replace(
+        isolated_settings,
+        tavily_api_key="tvly-test",
+        brave_search_api_key="brave-test",
+    )
+    client2 = LLMSearchClient(all_fail_cfg)
+    grounding_calls_2 = 0
+
+    def fail_primary(*args: Any, **kwargs: Any) -> list[SearchResult]:
+        raise RuntimeError("upstream 503")
+
+    def fake_grounding_2(*args: Any, **kwargs: Any) -> list[SearchResult]:
+        nonlocal grounding_calls_2
+        grounding_calls_2 += 1
+        return []
+
+    monkeypatch.setattr(client2, "_search_tavily", fail_primary)
+    monkeypatch.setattr(client2, "_search_brave", fail_primary)
+    monkeypatch.setattr(client2, "_search_gemini_grounding", fake_grounding_2)
+
+    assert client2.web_search("Orange 5G", days=1, allow_gemini_grounding=False) == []
+    assert grounding_calls_2 == 0
+    client2.web_search("Orange 5G", days=1, allow_gemini_grounding=True)
+    assert grounding_calls_2 == 1
+
+    # 3. Collector: run_daily passes allow_gemini_grounding=False by default;
+    #    run_scoped_refresh (UI trigger) passes allow_gemini_grounding=True by default;
+    #    PUT /api/budget/policy toggles both dynamically.
+    captured_flags: list[bool | None] = []
+
+    class _SpyLLM(DeterministicStubLLM):
+        def web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
+            captured_flags.append(kwargs.get("allow_gemini_grounding"))
+            return []
+
+    spy_llm = _SpyLLM()
+    archive = ArchiveEngine(isolated_settings)
+    collector = IntelCollector(settings=isolated_settings, archive=archive, llm_client=spy_llm)
+    app = create_app(isolated_settings, llm_client=spy_llm)
+    api = TestClient(app)
+
+    pol_resp = api.get("/api/budget/policy").json()
+    pol_get = (pol_resp.get("policy") or pol_resp)["batch_policy"]
+    assert pol_get["daily_allow_gemini_grounding"] is False
+    assert pol_get["interactive_allow_gemini_grounding"] is True
+
+    # Scheduled daily run -> strictly False
+    captured_flags.clear()
+    daily_res = collector.run_daily(bu_filter="FRANCE", skip_rss=True, enable_followup=False)
+    assert daily_res["optimization_stats"]["allow_gemini_grounding"] is False
+    assert captured_flags and all(flag is False for flag in captured_flags)
+
+    # Frontend interactive single-BU scoped refresh -> True
+    captured_flags.clear()
+    ui_bu_res = collector.run_scoped_refresh(scope_type="bu", bu="FRANCE", skip_rss=True, fast_mode=True)
+    assert ui_bu_res["optimization_stats"]["allow_gemini_grounding"] is True
+    assert captured_flags and all(flag is True for flag in captured_flags)
+
+    # Frontend interactive keyword/subset scoped refresh -> True
+    captured_flags.clear()
+    collector.run_scoped_refresh(
+        scope_type="bu",
+        bu="FRANCE",
+        extra_focus="5G SA network slicing",
+        skip_rss=True,
+        fast_mode=True,
+    )
+    assert captured_flags and all(flag is True for flag in captured_flags)
+
+    # Dynamically toggle via PUT /api/budget/policy: daily=True, interactive=False
+    put_r = api.put(
+        "/api/budget/policy",
+        json={
+            "batch_policy": {
+                "daily_allow_gemini_grounding": True,
+                "interactive_allow_gemini_grounding": False,
+            }
+        },
+    )
+    assert put_r.status_code == 200
+    saved_bp = put_r.json()["policy"]["batch_policy"]
+    assert saved_bp["daily_allow_gemini_grounding"] is True
+    assert saved_bp["interactive_allow_gemini_grounding"] is False
+
+    captured_flags.clear()
+    daily_res_on = collector.run_daily(bu_filter="FRANCE", skip_rss=True, enable_followup=False)
+    assert daily_res_on["optimization_stats"]["allow_gemini_grounding"] is True
+    assert captured_flags and all(flag is True for flag in captured_flags)
+
+    captured_flags.clear()
+    collector.run_scoped_refresh(
+        scope_type="bu",
+        bu="FRANCE",
+        extra_focus="5G SA network slicing",
+        skip_rss=True,
+        fast_mode=True,
+    )
+    assert captured_flags and all(flag is False for flag in captured_flags)
 

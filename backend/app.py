@@ -2197,7 +2197,19 @@ def create_app(
             web_error = ""
             try:
                 search_query = f"Orange {norm_title[:100]}"
-                sr_list = llm.web_search(search_query, max_results=3, days=30)
+                bp_cur = (budget_manager.load_policy(force_reload=False).get("batch_policy") or {})
+                allow_ui_grounding = bool(
+                    bp_cur.get("interactive_allow_gemini_grounding", getattr(cfg, "interactive_allow_gemini_grounding", True))
+                )
+                try:
+                    sr_list = llm.web_search(
+                        search_query,
+                        max_results=3,
+                        days=30,
+                        allow_gemini_grounding=allow_ui_grounding,
+                    )
+                except TypeError:
+                    sr_list = llm.web_search(search_query, max_results=3, days=30)
                 web_sources = [sr.to_dict() for sr in sr_list]
             except Exception as exc:
                 web_error = str(exc)

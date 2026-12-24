@@ -1367,6 +1367,14 @@
                   <input type="checkbox" name="daily_pregen_tiered_enabled" ${bp.daily_pregen_tiered_enabled !== false ? "checked" : ""} />
                   <span>启用双 Tab 研判分级预生成（普通卡片仅预生成「新闻」，「对照」点开按需生成）</span>
                 </label>
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;color:#1E293B">
+                  <input type="checkbox" name="daily_allow_gemini_grounding" ${bp.daily_allow_gemini_grounding === true ? "checked" : ""} />
+                  <span>允许每日定时任务在主搜索引擎全部异常时使用 Gemini Grounding（默认关闭，防旧闻穿透与高额费用）</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;color:#1E293B">
+                  <input type="checkbox" name="interactive_allow_gemini_grounding" ${bp.interactive_allow_gemini_grounding !== false ? "checked" : ""} />
+                  <span>允许前端界面主动触发（定向刷新 / 溯源深挖 / 私有校验）使用 Gemini Grounding（默认开启）</span>
+                </label>
               </div>
             </div>
 
@@ -1451,6 +1459,8 @@
               daily_block_stale_merge: Boolean(form.querySelector('input[name="daily_block_stale_merge"]')?.checked),
               daily_high_dup_official_only: Boolean(form.querySelector('input[name="daily_high_dup_official_only"]')?.checked),
               daily_pregen_tiered_enabled: Boolean(form.querySelector('input[name="daily_pregen_tiered_enabled"]')?.checked),
+              daily_allow_gemini_grounding: Boolean(form.querySelector('input[name="daily_allow_gemini_grounding"]')?.checked),
+              interactive_allow_gemini_grounding: Boolean(form.querySelector('input[name="interactive_allow_gemini_grounding"]')?.checked),
             },
             pricing_usd_per_1m: pricingPatch,
           };

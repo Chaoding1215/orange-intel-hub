@@ -1,13 +1,13 @@
 {
-  "active_milestone": "PR #42 已合入 main 触发生产构建（f1bb7d6；PR #41 已以 [skip ci] 同步至 staging bd81ade，dev a0874cc）：严格修复历史归档混合回调 BU/维度/渠道/日期/关键词过滤泄漏（默认严格匹配 primary_bu，新增可选 include_related_bu 跨板块关联开关、DuckDB 缺列/类型防护、LIKE 通配符转义、语义重排回退截断保护、前端请求竞态防护与导航状态持久化），并补齐与实时情报看板一致的排序（发布时间/重要度/信息密度降序 + 语义重排自动解锁语义相似度降序）与分页功能（10/20/50 条/页）",
+  "active_milestone": "PR #44 已合入 main 触发生产构建（674583e；PR #43 已以 [skip ci] 同步至 staging 7e3957d，dev 4d390e4）：优化「展开研判 → 对照」Tab「相同点 · 多信源归一共识」排版，将条目改为纵向堆叠（正文全宽显示不被挤压）并在下方提供轻量可折叠印证信源栏（超过 4 源默认展示前 3 源 + 「+N 源 ▾」原位展开/收起，超长信源名省略号截断与悬停预览）",
   "staging_ahead_of_main_summary": [],
   "pending_next_steps": [
-    "确认生产 Cloud Build 自动构建（main f1bb7d6）与 Cloud Run Service 更新成功，并在生产环境验证历史归档混合回调的严格过滤、排序与翻页效果",
+    "确认生产 Cloud Build 自动构建（main 674583e）与 Cloud Run Service 更新成功，并在生产环境验证多信源归一共识排版与折叠交互",
     "观察下一轮每日定时批处理日志中的 optimization_stats（噪音过滤数、陈旧/重复拦截数、实际费用降幅）",
     "后续独立规划并实现全站样式与配色主题功能模块"
   ],
   "production_state": {
-    "cloud_run_revision": "PR #42 merged to main (f1bb7d6, 2026-12-21; archive hybrid recall strict filtering, sort_by date/importance/density + semantic mode, pagination & race-condition fixes on top of PR #40)",
+    "cloud_run_revision": "PR #44 merged to main (674583e, 2026-12-21; analysis compare tab consensus vertical layout & collapsible confirming-source bar on top of PR #42)",
     "models": "fast=gemini-4-hydrogen / deep=gemini-4-neon",
     "search_provider": "tavily+brave+serpapi (serpapi_enabled=true, monthly_budget=240)",
     "drive_state": "52 active cards (48 active_14d + 4 cooling_30d), 0 errors, last daily run 2026-12-16T07:47:19Z"
