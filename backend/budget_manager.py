@@ -69,6 +69,8 @@ DEFAULT_BUDGET_POLICY: dict[str, Any] = {
         "daily_vendor_lane_schedule": "alternate_days",  # alternate_days | weekly | daily | off
         "daily_pregen_tiered_enabled": True,
         "daily_pregen_detail_min_importance": 4,
+        "daily_allow_gemini_grounding": False,
+        "interactive_allow_gemini_grounding": True,
     },
     "pricing_usd_per_1m": {
         "gemini-4-hydrogen": {
@@ -312,6 +314,8 @@ def sanitize_policy(raw: dict[str, Any] | None) -> dict[str, Any]:
     bp["daily_pregen_detail_min_importance"] = int(
         max(1, min(6, int(bp.get("daily_pregen_detail_min_importance", 4))))
     )
+    bp["daily_allow_gemini_grounding"] = bool(bp.get("daily_allow_gemini_grounding", False))
+    bp["interactive_allow_gemini_grounding"] = bool(bp.get("interactive_allow_gemini_grounding", True))
     pol["batch_policy"] = bp
 
     pricing = pol.get("pricing_usd_per_1m") or {}

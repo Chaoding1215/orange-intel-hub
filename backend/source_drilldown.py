@@ -764,12 +764,23 @@ class SourceDrilldownEngine:
                 )
 
         # 2B. Live web historical trace (past lookback_days)
+        allow_ui_grounding = bool(getattr(self.settings, "interactive_allow_gemini_grounding", True))
+        try:
+            from backend.budget_manager import BudgetManager
+
+            _bm = BudgetManager(self.settings, storage=self.archive.storage, archive=self.archive, llm_client=self.llm)
+            _bp = (_bm.load_policy(force_reload=False).get("batch_policy") or {})
+            if "interactive_allow_gemini_grounding" in _bp:
+                allow_ui_grounding = bool(_bp["interactive_allow_gemini_grounding"])
+        except Exception:
+            pass
         can_web_search = bool(
             enable_web_trace
             and (
-                self.llm.has_gemini_key
+                (self.llm.has_gemini_key and allow_ui_grounding)
                 or bool(self.settings.tavily_api_key)
                 or bool(self.settings.brave_search_api_key)
+                or bool(getattr(self.settings, "serpapi_api_key", ""))
                 or type(self.llm).__name__ != "LLMSearchClient"
             )
         )
@@ -781,14 +792,25 @@ class SourceDrilldownEngine:
 
             for q in queries:
                 try:
-                    results: list[SearchResult] = self.llm.web_search(
-                        q,
-                        max_results=6,
-                        days=lookback_days,
-                        language=ctx["event"].get("language") or None,
-                        ensemble=True,
-                        include_raw_content=False,
-                    )
+                    try:
+                        results: list[SearchResult] = self.llm.web_search(
+                            q,
+                            max_results=6,
+                            days=lookback_days,
+                            language=ctx["event"].get("language") or None,
+                            ensemble=True,
+                            include_raw_content=False,
+                            allow_gemini_grounding=allow_ui_grounding,
+                        )
+                    except TypeError:
+                        results = self.llm.web_search(
+                            q,
+                            max_results=6,
+                            days=lookback_days,
+                            language=ctx["event"].get("language") or None,
+                            ensemble=True,
+                            include_raw_content=False,
+                        )
                 except Exception as exc:
                     logger.warning("Web historical trace failed for query '%s': %s", q, exc)
                     continue

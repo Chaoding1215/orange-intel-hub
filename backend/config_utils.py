@@ -78,6 +78,8 @@ class Settings:
     daily_high_dup_similarity_threshold: float = 0.90
     daily_high_dup_text_overlap_threshold: float = 0.72
     daily_max_sources_per_card: int = 5
+    daily_allow_gemini_grounding: bool = False
+    interactive_allow_gemini_grounding: bool = True
 
     @property
     def config_dir(self) -> Path:
@@ -110,6 +112,18 @@ class Settings:
     @property
     def frontend_dir(self) -> Path:
         return self.base_dir / "frontend"
+
+
+def _parse_bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    val = raw.strip().lower()
+    if val in ("1", "true", "yes", "on"):
+        return True
+    if val in ("0", "false", "no", "off"):
+        return False
+    return default
 
 
 def load_settings(base_dir: Path | str | None = None) -> Settings:
@@ -163,6 +177,8 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
             0.40, min(0.98, float(os.getenv("DAILY_HIGH_DUP_TEXT_OVERLAP_THRESHOLD", "0.72")))
         ),
         daily_max_sources_per_card=max(2, min(15, int(os.getenv("DAILY_MAX_SOURCES_PER_CARD", "5")))),
+        daily_allow_gemini_grounding=_parse_bool_env("DAILY_ALLOW_GEMINI_GROUNDING", False),
+        interactive_allow_gemini_grounding=_parse_bool_env("INTERACTIVE_ALLOW_GEMINI_GROUNDING", True),
     )
 
 
