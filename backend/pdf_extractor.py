@@ -48,6 +48,31 @@ def _clean_pdf_page_text(raw: str) -> str:
     return joined.strip()
 
 
+def _parse_pdf_date_str(val: Any) -> str | None:
+    """Parse pypdf datetime or raw PDF date string (e.g. D:20260226142000Z) into YYYY-MM-DD."""
+    if val is None:
+        return None
+    if hasattr(val, "year") and hasattr(val, "month") and hasattr(val, "day"):
+        try:
+            y, m, d = int(val.year), int(val.month), int(val.day)
+            if 2015 <= y <= 2035 and 1 <= m <= 12 and 1 <= d <= 31:
+                return f"{y:04d}-{m:02d}-{d:02d}"
+        except Exception:
+            return None
+    raw = str(val).strip()
+    m_iso = re.search(r"(\d{4})-(\d{2})-(\d{2})", raw)
+    if m_iso:
+        y, mo, da = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+        if 2015 <= y <= 2035 and 1 <= mo <= 12 and 1 <= da <= 31:
+            return f"{y:04d}-{mo:02d}-{da:02d}"
+    m_pdf = re.match(r"^(?:D:)?(\d{4})(\d{2})(\d{2})", raw)
+    if m_pdf:
+        y, mo, da = int(m_pdf.group(1)), int(m_pdf.group(2)), int(m_pdf.group(3))
+        if 2015 <= y <= 2035 and 1 <= mo <= 12 and 1 <= da <= 31:
+            return f"{y:04d}-{mo:02d}-{da:02d}"
+    return None
+
+
 def extract_pdf_bytes(
     pdf_bytes: bytes,
     *,
@@ -56,14 +81,29 @@ def extract_pdf_bytes(
 ) -> dict[str, Any]:
     """Extract clean page-delimited Markdown text & metadata from PDF bytes."""
     if not pdf_bytes:
-        return {"text": "", "page_count": 0, "extracted_pages": 0, "title": "", "is_pdf": False}
+        return {
+            "text": "",
+            "page_count": 0,
+            "extracted_pages": 0,
+            "title": "",
+            "published_date": None,
+            "is_pdf": False,
+        }
 
     reader = PdfReader(io.BytesIO(pdf_bytes))
     total_pages = len(reader.pages)
     meta_title = ""
+    meta_date: str | None = None
     try:
-        if reader.metadata and reader.metadata.title:
-            meta_title = str(reader.metadata.title).strip()
+        if reader.metadata:
+            if reader.metadata.title:
+                meta_title = str(reader.metadata.title).strip()
+            meta_date = (
+                _parse_pdf_date_str(getattr(reader.metadata, "creation_date", None))
+                or _parse_pdf_date_str(reader.metadata.get("/CreationDate"))
+                or _parse_pdf_date_str(getattr(reader.metadata, "modification_date", None))
+                or _parse_pdf_date_str(reader.metadata.get("/ModDate"))
+            )
     except Exception:
         pass
 
@@ -96,5 +136,6 @@ def extract_pdf_bytes(
         "page_count": total_pages,
         "extracted_pages": extracted_pages,
         "title": meta_title,
+        "published_date": meta_date,
         "is_pdf": True,
     }

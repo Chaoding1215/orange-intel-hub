@@ -495,6 +495,7 @@ class LLMSearchClient:
         include_domains: list[str] | None = None,
         use_serpapi: bool = False,
         search_depth: str = "advanced",
+        allow_gemini_grounding: bool | None = None,
     ) -> list[SearchResult]:
         """Execute live web search returning strictly verified source URLs (never LLM-fabricated).
 
@@ -503,12 +504,19 @@ class LLMSearchClient:
         When `use_serpapi=True` and SerpApi is configured within its monthly free-tier budget
         (default 240/month), runs SerpApi Google News/Search in parallel and merges/deduplicates
         with Tavily + Brave by normalized URL.
+        When `allow_gemini_grounding=False` (default for scheduled daily tasks), Gemini Grounding
+        is strictly disabled even if primary search engines fail or are unconfigured.
         """
         has_tavily = bool(self.settings.tavily_api_key)
         has_brave = bool(self.settings.brave_search_api_key)
         run_serpapi = bool(use_serpapi and self.can_use_serpapi())
         cleaned_domains = [str(d).strip().lower() for d in (include_domains or []) if str(d).strip()]
         eff_depth = "basic" if str(search_depth or "").strip().lower() == "basic" else "advanced"
+        eff_allow_grounding = (
+            bool(allow_gemini_grounding)
+            if allow_gemini_grounding is not None
+            else bool(getattr(self.settings, "interactive_allow_gemini_grounding", True))
+        )
 
         if cleaned_domains and has_tavily:
             return self._safe_tavily(
@@ -520,10 +528,17 @@ class LLMSearchClient:
                 search_depth=eff_depth,
             )
 
+        def _invoke_primary(fn: Any, *args: Any, **kwargs: Any) -> tuple[list[SearchResult], bool]:
+            self._genai_local.last_search_failed = False
+            res = fn(*args, **kwargs)
+            ok = not bool(getattr(self._genai_local, "last_search_failed", False))
+            return (res or []), ok
+
         active_engines = int(has_tavily) + int(has_brave) + int(run_serpapi)
         if active_engines >= 2 and (ensemble or run_serpapi):
             per_engine = max(3, max_results)
             engine_lists: list[list[SearchResult]] = []
+            any_succeeded = False
             with ThreadPoolExecutor(max_workers=active_engines) as pool:
                 futs: list[tuple[str, Any]] = []
                 if run_serpapi:
@@ -531,6 +546,7 @@ class LLMSearchClient:
                         (
                             "serpapi",
                             pool.submit(
+                                _invoke_primary,
                                 self._safe_serpapi,
                                 query,
                                 max_results=per_engine,
@@ -544,6 +560,7 @@ class LLMSearchClient:
                         (
                             "tavily",
                             pool.submit(
+                                _invoke_primary,
                                 self._safe_tavily,
                                 query,
                                 max_results=per_engine,
@@ -558,6 +575,7 @@ class LLMSearchClient:
                         (
                             "brave",
                             pool.submit(
+                                _invoke_primary,
                                 self._safe_brave,
                                 query,
                                 max_results=per_engine,
@@ -567,24 +585,41 @@ class LLMSearchClient:
                         )
                     )
                 for _name, fut in futs:
-                    engine_lists.append(fut.result())
+                    res_list, ok = fut.result()
+                    if ok:
+                        any_succeeded = True
+                    engine_lists.append(res_list)
 
             merged = self._merge_ensemble_results(*engine_lists, max_results=max_results)
             if merged:
                 return merged
+            # When at least one primary search engine executed normally and returned 0 results
+            # (e.g., quiet holiday inside a strict 1-day window), return [] instead of re-calling
+            # the same engines or falling back to unbounded Gemini Grounding.
+            if any_succeeded:
+                return []
+            if not eff_allow_grounding:
+                logger.info("Gemini Grounding disabled by config; skipping fallback for '%s'.", query)
+                return []
+            return self._search_gemini_grounding(query, max_results=max_results, days=days, language=language)
 
+        any_succeeded = False
         if run_serpapi:
-            results = self._safe_serpapi(
+            results, ok = _invoke_primary(
+                self._safe_serpapi,
                 query,
                 max_results=max_results,
                 days=days,
                 language=language,
             )
+            if ok:
+                any_succeeded = True
             if results:
                 return results
 
         if has_tavily:
-            results = self._safe_tavily(
+            results, ok = _invoke_primary(
+                self._safe_tavily,
                 query,
                 max_results=max_results,
                 days=days,
@@ -592,18 +627,30 @@ class LLMSearchClient:
                 include_domains=cleaned_domains or None,
                 search_depth=eff_depth,
             )
+            if ok:
+                any_succeeded = True
             if results:
                 return results
 
         if has_brave:
-            results = self._safe_brave(
+            results, ok = _invoke_primary(
+                self._safe_brave,
                 query,
                 max_results=max_results,
                 days=days,
                 language=language,
             )
+            if ok:
+                any_succeeded = True
             if results:
                 return results
+
+        if any_succeeded:
+            return []
+
+        if not eff_allow_grounding:
+            logger.info("Gemini Grounding disabled by config; skipping fallback for '%s'.", query)
+            return []
 
         return self._search_gemini_grounding(query, max_results=max_results, days=days, language=language)
 
@@ -627,6 +674,7 @@ class LLMSearchClient:
                 search_depth=search_depth,
             )
         except Exception as exc:
+            self._genai_local.last_search_failed = True
             logger.warning("Tavily search failed for '%s': %s", query, exc)
             return []
 
@@ -641,6 +689,7 @@ class LLMSearchClient:
         try:
             return self._search_brave(query, max_results=max_results, days=days, language=language)
         except Exception as exc:
+            self._genai_local.last_search_failed = True
             logger.warning("Brave search failed for '%s': %s", query, exc)
             return []
 
@@ -652,9 +701,13 @@ class LLMSearchClient:
         days: int | None,
         language: str | None,
     ) -> list[SearchResult]:
+        if not self.can_use_serpapi():
+            self._genai_local.last_search_failed = True
+            return []
         try:
             return self._search_serpapi(query, max_results=max_results, days=days, language=language)
         except Exception as exc:
+            self._genai_local.last_search_failed = True
             logger.warning("SerpApi search failed for '%s': %s", query, exc)
             return []
 
@@ -704,20 +757,22 @@ class LLMSearchClient:
                 with self._serpapi_lock:
                     self._serpapi_exhausted = True
                 logger.warning("SerpApi quota/auth exhausted (HTTP %d); auto-disabling for this process.", resp.status_code)
-                return []
+                raise RuntimeError(f"SerpApi quota/auth exhausted (HTTP {resp.status_code})")
             resp.raise_for_status()
 
         resp.raise_for_status()
         data = resp.json()
         err_msg = str(data.get("error") or "").strip()
         if err_msg:
+            if "hasn't returned any results" in err_msg.lower() or "no results" in err_msg.lower():
+                return []
             if any(tok in err_msg.lower() for tok in ("run out of searches", "exceeded", "limit", "invalid api key")):
                 with self._serpapi_lock:
                     self._serpapi_exhausted = True
                 logger.warning("SerpApi error indicates exhausted quota (%s); falling back to Tavily+Brave.", err_msg[:120])
-                return []
+                raise RuntimeError(f"SerpApi quota exhausted: {err_msg[:120]}")
             logger.warning("SerpApi returned error for '%s': %s", query, err_msg[:160])
-            return []
+            raise RuntimeError(f"SerpApi error: {err_msg[:160]}")
 
         # Track usage conservatively (cached hits inside 1h are free on SerpApi, non-cached consume 1 credit)
         meta = data.get("search_metadata") or {}

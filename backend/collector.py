@@ -487,6 +487,160 @@ def infer_source_channel(url: str, source_name: str = "") -> str:
     return "MAINSTREAM_MEDIA"
 
 
+_MONTH_NAME_MAP = {
+    "jan": 1, "january": 1, "janvier": 1, "enero": 1, "styczeń": 1, "stycznia": 1,
+    "feb": 2, "february": 2, "février": 2, "fevrier": 2, "febrero": 2,
+    "mar": 3, "march": 3, "mars": 3, "marzo": 3,
+    "apr": 4, "april": 4, "avril": 4, "abril": 4,
+    "may": 5, "mai": 5, "mayo": 5,
+    "jun": 6, "june": 6, "juin": 6, "junio": 6,
+    "jul": 7, "july": 7, "juillet": 7, "julio": 7,
+    "aug": 8, "august": 8, "août": 8, "aout": 8, "agosto": 8,
+    "sep": 9, "sept": 9, "september": 9, "septembre": 9, "septiembre": 9,
+    "oct": 10, "october": 10, "octobre": 10, "octubre": 10,
+    "nov": 11, "november": 11, "novembre": 11, "noviembre": 11,
+    "dec": 12, "december": 12, "décembre": 12, "decembre": 12, "diciembre": 12,
+}
+
+_DOMAIN_LIKE_TITLE_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$", flags=re.IGNORECASE)
+
+
+def _normalize_plausible_date(raw: str | None) -> str | None:
+    """Validate and normalize a date string to YYYY-MM-DD within plausible news range [2015-01-01, today+1d]."""
+    if not raw:
+        return None
+    d_str = _extract_valid_date_str(raw)
+    if not d_str:
+        s = str(raw).strip()
+        # Support "July 29, 2026" / "Jul 29 2026"
+        m_mdy = re.search(
+            r"\b([A-Za-zÀ-ÿ]{3,12})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b",
+            s,
+            flags=re.IGNORECASE,
+        )
+        if m_mdy:
+            mo = _MONTH_NAME_MAP.get(m_mdy.group(1).lower())
+            if mo:
+                try:
+                    d_str = date(int(m_mdy.group(3)), mo, int(m_mdy.group(2))).isoformat()
+                except ValueError:
+                    d_str = None
+        if not d_str:
+            # Support "29 July 2026" / "15 décembre 2026"
+            m_dmy = re.search(
+                r"\b(\d{1,2})(?:er|st|nd|rd|th)?\s+([A-Za-zÀ-ÿ]{3,12})\.?,?\s+(20\d{2})\b",
+                s,
+                flags=re.IGNORECASE,
+            )
+            if m_dmy:
+                mo = _MONTH_NAME_MAP.get(m_dmy.group(2).lower())
+                if mo:
+                    try:
+                        d_str = date(int(m_dmy.group(3)), mo, int(m_dmy.group(1))).isoformat()
+                    except ValueError:
+                        d_str = None
+    if not d_str:
+        return None
+    try:
+        parsed = date.fromisoformat(d_str)
+        max_allowed = today_utc() + timedelta(days=1)
+        if date(2015, 1, 1) <= parsed <= max_allowed:
+            return parsed.isoformat()
+    except ValueError:
+        return None
+    return None
+
+
+def extract_url_published_date(url: str) -> str | None:
+    """Extract YYYY-MM-DD publication date embedded in a URL path (e.g. /2026/07/29/ or /2026-07-29)."""
+    if not url:
+        return None
+    path = urlparse(url).path or ""
+    m = re.search(r"/(20\d{2})[-/](0[1-9]|1[0-2])[-/](0[1-9]|[12]\d|3[01])(?:/|-|_|\.| |$)", path)
+    if m:
+        return _normalize_plausible_date(f"{m.group(1)}-{m.group(2)}-{m.group(3)}")
+    return None
+
+
+def _extract_header_date_from_text(text: str) -> str | None:
+    """Scan only the leading header lines of extracted cloud markdown for an explicit publication date."""
+    if not text:
+        return None
+    head = text[:650]
+    for ln in head.splitlines()[:12]:
+        clean = ln.strip()
+        if not clean or len(clean) > 120:
+            continue
+        # Match standalone date line or explicit published/date prefix (avoid narrative sentences mentioning future dates)
+        if re.match(
+            r"^(?:published(?:\s+on)?|posted(?:\s+on)?|date|publi[ée]\s+le|publicado(?:\s+el)?)?\s*[:\-|]?\s*"
+            r"(?:[A-Za-zÀ-ÿ]{3,12}\.?\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+[A-Za-zÀ-ÿ]{3,12}\.?\s+20\d{2}|20\d{2}-\d{2}-\d{2})"
+            r"(?:\s*[|·\-–•].{0,45})?$",
+            clean,
+            flags=re.IGNORECASE,
+        ):
+            d = _normalize_plausible_date(clean)
+            if d:
+                return d
+    return None
+
+
+def extract_html_publication_metadata(html: str, url: str = "") -> dict[str, str | None]:
+    """Extract canonical publication date (YYYY-MM-DD) and page title from HTML metadata & trafilatura."""
+    pub_date: str | None = None
+    page_title: str | None = None
+    if not html:
+        return {"published_date": extract_url_published_date(url), "page_title": None}
+
+    head_slice = html[:120000]
+
+    # 1. JSON-LD "datePublished" (preferred: strictly publication date, not last-modified)
+    m_ld = re.search(r'"datePublished"\s*:\s*"([^"]{8,45})"', head_slice, flags=re.IGNORECASE)
+    if m_ld:
+        pub_date = _normalize_plausible_date(m_ld.group(1))
+
+    # 2. Standard HTML <meta> publication date tags
+    if not pub_date:
+        meta_patterns = [
+            r'<meta[^>]+(?:property|name|itemprop)=["\'](?:article:published_time|og:article:published_time|'
+            r'pubdate|publishdate|publish-date|datePublished|DC\.date\.issued|sailthru\.date|parsely-pub-date|'
+            r'cXenseParse:recs:publishtime)["\'][^>]+content=["\']([^"\']{8,45})["\']',
+            r'<meta[^>]+content=["\']([^"\']{8,45})["\'][^>]+(?:property|name|itemprop)=["\']'
+            r'(?:article:published_time|og:article:published_time|pubdate|publishdate|publish-date|'
+            r'datePublished|DC\.date\.issued|sailthru\.date|parsely-pub-date|cXenseParse:recs:publishtime)["\']',
+        ]
+        for pat in meta_patterns:
+            m_meta = re.search(pat, head_slice, flags=re.IGNORECASE)
+            if m_meta:
+                pub_date = _normalize_plausible_date(m_meta.group(1))
+                if pub_date:
+                    break
+
+    # 3. trafilatura.extract_metadata (covers OpenGraph, JSON-LD, byline dates, <time>, and title)
+    try:
+        meta = trafilatura.extract_metadata(html, default_url=url or None)
+        if meta is not None:
+            if not pub_date and getattr(meta, "date", None):
+                pub_date = _normalize_plausible_date(str(meta.date))
+            raw_t = getattr(meta, "title", None)
+            if raw_t and str(raw_t).strip() and not _DOMAIN_LIKE_TITLE_RE.match(str(raw_t).strip()):
+                page_title = str(raw_t).strip()[:240]
+    except Exception as exc:
+        logger.debug("trafilatura.extract_metadata failed for %s: %s", url, exc)
+
+    # 4. Fallback <time datetime="...">
+    if not pub_date:
+        m_time = re.search(r'<time[^>]+datetime=["\']([^"\']{8,45})["\']', head_slice, flags=re.IGNORECASE)
+        if m_time:
+            pub_date = _normalize_plausible_date(m_time.group(1))
+
+    # 5. URL path date fallback
+    if not pub_date and url:
+        pub_date = extract_url_published_date(url)
+
+    return {"published_date": pub_date, "page_title": page_title}
+
+
 def fetch_article_document(
     url: str,
     fallback_text: str = "",
@@ -494,10 +648,20 @@ def fetch_article_document(
     raw_content_hint: str = "",
     timeout: float = 15.0,
 ) -> dict[str, Any]:
-    """Fetch HTML or PDF document text: supports official/regulatory PDFs via pypdf + HTML via Tavily/trafilatura."""
+    """Fetch HTML or PDF document text + publication date metadata (pypdf + Tavily/trafilatura)."""
     cloud_text = (raw_content_hint or "").strip()
+    url_date = extract_url_published_date(url)
+    header_date = _extract_header_date_from_text(cloud_text) or _extract_header_date_from_text(fallback_text)
+    inferred_date = url_date or header_date
+
     if not url or not url.startswith(("http://", "https://")):
-        return {"text": cloud_text or fallback_text.strip(), "content_type": "html", "page_count": 0}
+        return {
+            "text": cloud_text or fallback_text.strip(),
+            "content_type": "html",
+            "page_count": 0,
+            "published_date": inferred_date,
+            "page_title": None,
+        }
 
     host = urlparse(url).netloc.lower()
     if host.startswith("www."):
@@ -506,10 +670,23 @@ def fetch_article_document(
     url_looks_pdf = is_pdf_url(url)
     if not url_looks_pdf:
         if len(cloud_text) >= 450:
-            return {"text": cloud_text, "content_type": "html", "page_count": 0}
+            return {
+                "text": cloud_text,
+                "content_type": "html",
+                "page_count": 0,
+                "published_date": inferred_date,
+                "page_title": None,
+            }
         if any(host == d or host.endswith("." + d) for d in SKIP_LOCAL_FETCH_DOMAINS):
-            return {"text": cloud_text or fallback_text.strip(), "content_type": "html", "page_count": 0}
+            return {
+                "text": cloud_text or fallback_text.strip(),
+                "content_type": "html",
+                "page_count": 0,
+                "published_date": inferred_date,
+                "page_title": None,
+            }
 
+    html_meta: dict[str, str | None] = {"published_date": inferred_date, "page_title": None}
     try:
         with httpx.Client(
             timeout=httpx.Timeout(timeout, connect=8.0),
@@ -531,8 +708,11 @@ def fetch_article_document(
                             "text": pdf_info["text"],
                             "content_type": "pdf",
                             "page_count": pdf_info["page_count"],
+                            "published_date": _normalize_plausible_date(pdf_info.get("published_date")) or inferred_date,
+                            "page_title": (pdf_info.get("title") or "").strip() or None,
                         }
                 elif resp.text:
+                    html_meta = extract_html_publication_metadata(resp.text, url=str(resp.url) or url)
                     extracted = trafilatura.extract(
                         resp.text,
                         url=url,
@@ -541,7 +721,13 @@ def fetch_article_document(
                         include_tables=True,
                     )
                     if extracted and len(extracted.strip()) >= max(80, len(cloud_text)):
-                        return {"text": extracted.strip(), "content_type": "html", "page_count": 0}
+                        return {
+                            "text": extracted.strip(),
+                            "content_type": "html",
+                            "page_count": 0,
+                            "published_date": html_meta.get("published_date") or inferred_date,
+                            "page_title": html_meta.get("page_title"),
+                        }
     except Exception as exc:
         logger.debug("fetch_article_document failed for %s: %s", url, exc)
 
@@ -549,6 +735,8 @@ def fetch_article_document(
         "text": cloud_text or fallback_text.strip(),
         "content_type": "pdf" if url_looks_pdf else "html",
         "page_count": 0,
+        "published_date": html_meta.get("published_date") or inferred_date,
+        "page_title": html_meta.get("page_title"),
     }
 
 
@@ -632,7 +820,8 @@ NOISE_TITLE_OR_URL_PATTERNS = [
 
 # Bare section/directory landing paths (with or without query parameters, no article slug)
 _INDEX_LANDING_PATH_RE = re.compile(
-    r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/(?:newsroom|news|press|press-releases|media|actualites|actualités|"
+    r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?(?:/(?:insights|news|press|media|corporate|group|about|resources|ressources))?"
+    r"/(?:newsroom|news|press|press-releases|media|actualites|actualités|"
     r"communiques-de-presse|blog|articles|insights|investors|publications|releases)$",
     flags=re.IGNORECASE,
 )
@@ -860,6 +1049,7 @@ class IntelCollector:
             "8. `evidence_quote` MUST be a verbatim excerpt (1-2 sentences) copied directly from the original-language article text, AND `evidence_quote_zh` MUST be its accurate Simplified Chinese translation.\n"
             "9. Tag `dimensions` strictly from the allowed dimension codes below and score `importance` 1-5.\n"
             "10. NEVER output or modify URLs.\n"
+            "11. Set `published_date` (YYYY-MM-DD) ONLY to the article's actual original publication date if explicitly present in the metadata or text; if not stated, return null (NEVER fabricate or guess today's date).\n"
         )
 
         clipped_text = raw_text[:7000]
@@ -920,14 +1110,12 @@ class IntelCollector:
         if primary_bu not in related_bus:
             related_bus.insert(0, primary_bu)
 
-        pub_at_final = published_at_hint
-        pub_date_str = (
-            parse_iso_date(published_at_hint).isoformat()
-            if published_at_hint
-            else parse_iso_date(parsed.get("published_date")).isoformat()
-        )
-        if not pub_at_final:
-            pub_at_final = f"{pub_date_str}T00:00:00Z"
+        hint_date_str = _normalize_plausible_date(published_at_hint)
+        llm_date_str = _normalize_plausible_date(parsed.get("published_date"))
+        verified_date_str = hint_date_str or llm_date_str
+        date_verified = bool(verified_date_str)
+        pub_date_str = verified_date_str or today_utc().isoformat()
+        pub_at_final = published_at_hint if hint_date_str else f"{pub_date_str}T00:00:00Z"
 
         summary_points = [
             normalize_terminology(str(p).strip(), self.terminology_map)
@@ -940,6 +1128,7 @@ class IntelCollector:
             "title_original": raw_title,
             "published_at": pub_at_final,
             "published_date": pub_date_str,
+            "date_verified": date_verified,
             "primary_bu": primary_bu,
             "related_bus": related_bus,
             "dimensions": valid_dims,
@@ -1021,8 +1210,10 @@ class IntelCollector:
             points = [normalize_terminology(raw_title, self.terminology_map)]
         quote = next((s for s in cleaned_lines if "orange" in s.lower() or "masorange" in s.lower()), points[0])
 
-        pub_date_str = parse_iso_date(published_at_hint).isoformat() if published_at_hint else today_utc().isoformat()
-        pub_at_final = published_at_hint or f"{pub_date_str}T00:00:00Z"
+        hint_date_str = _normalize_plausible_date(published_at_hint)
+        date_verified = bool(hint_date_str)
+        pub_date_str = hint_date_str or today_utc().isoformat()
+        pub_at_final = published_at_hint if hint_date_str else f"{pub_date_str}T00:00:00Z"
         primary_bu = hint_bu if hint_bu in VALID_BUS else "GROUP"
         source_channel = infer_source_channel(original_url, source_name)
         importance = 4 if (source_channel == "OFFICIAL" or found_execs or watchlist_item) else 3
@@ -1032,6 +1223,7 @@ class IntelCollector:
             "title_original": raw_title,
             "published_at": pub_at_final,
             "published_date": pub_date_str,
+            "date_verified": date_verified,
             "primary_bu": primary_bu,
             "related_bus": [primary_bu],
             "dimensions": matched_dims[:3],
@@ -1731,6 +1923,8 @@ class IntelCollector:
             "daily_vendor_lane_schedule": "alternate_days",
             "daily_pregen_tiered_enabled": True,
             "daily_pregen_detail_min_importance": 4,
+            "daily_allow_gemini_grounding": bool(getattr(self.settings, "daily_allow_gemini_grounding", False)),
+            "interactive_allow_gemini_grounding": bool(getattr(self.settings, "interactive_allow_gemini_grounding", True)),
         }
         try:
             from backend.budget_manager import BudgetManager
@@ -1977,11 +2171,13 @@ class IntelCollector:
         watchlist_item: dict[str, Any] | None = None,
         reference_date: date | None = None,
         merge_min_published_date: date | None = None,
+        min_published_date: date | None = None,
         high_dup_official_only: bool = False,
         high_dup_similarity_threshold: float = 0.90,
         high_dup_text_overlap_threshold: float = 0.72,
         max_sources_per_card: int | None = None,
         is_daily_refresh: bool = False,
+        search_provider: str = "",
     ) -> dict[str, Any] | None:
         if not url or not url.startswith(("http://", "https://")):
             return None
@@ -1994,8 +2190,32 @@ class IntelCollector:
 
         doc = fetch_article_document(url, fallback_text=snippet, raw_content_hint=raw_content_hint)
         full_text = doc["text"]
+        # Replace bare domain titles (e.g. from grounding fallback) with real extracted page headline
+        page_title = str(doc.get("page_title") or "").strip()
+        if page_title and (not title or _DOMAIN_LIKE_TITLE_RE.match(title.strip())):
+            title = page_title
         if len(full_text) < 40:
             full_text = f"{title}\n\n{snippet}".strip()
+
+        # Backfill missing search-API published_at from fetched HTML/PDF/URL metadata before LLM
+        effective_published_at = published_at if _normalize_plausible_date(published_at) else doc.get("published_date")
+        eff_pub_str = _normalize_plausible_date(effective_published_at)
+        if min_published_date is not None and eff_pub_str:
+            if parse_iso_date(eff_pub_str) < min_published_date:
+                logger.info(
+                    "Post-fetch stale-date filter dropped before LLM (%s < %s): %s",
+                    eff_pub_str,
+                    min_published_date.isoformat(),
+                    url,
+                )
+                dedup_seen_hashes.add(u_hash)
+                return {
+                    "action": "skipped_stale_candidate",
+                    "stage": "post_fetch",
+                    "published_date": eff_pub_str,
+                    "min_published_date": min_published_date.isoformat(),
+                    "url": url,
+                }
 
         # Pre-LLM information density & source authority gate
         quality = evaluate_source_quality(
@@ -2029,7 +2249,7 @@ class IntelCollector:
             raw_text=full_text,
             source_name=source_name,
             original_url=url,
-            published_at_hint=published_at,
+            published_at_hint=effective_published_at,
             hint_bu=hint_bu,
             dimensions=dimensions,
             watchlist_item=watchlist_item,
@@ -2037,6 +2257,35 @@ class IntelCollector:
         if not structured:
             dedup_seen_hashes.add(u_hash)
             return None
+
+        date_verified = bool(structured.pop("date_verified", True))
+
+        # Post-LLM freshness gate: blocks stale candidates on BOTH insert AND merge paths before archival
+        if min_published_date is not None:
+            extracted_pub_str = _normalize_plausible_date(structured.get("published_date"))
+            if extracted_pub_str and parse_iso_date(extracted_pub_str) < min_published_date:
+                logger.info(
+                    "Post-LLM stale-date filter dropped before archival (%s < %s): %s",
+                    extracted_pub_str,
+                    min_published_date.isoformat(),
+                    url,
+                )
+                dedup_seen_hashes.add(u_hash)
+                return {
+                    "action": "skipped_stale_candidate",
+                    "stage": "post_llm",
+                    "published_date": extracted_pub_str,
+                    "min_published_date": min_published_date.isoformat(),
+                    "url": url,
+                }
+            if is_daily_refresh and not date_verified and "grounding" in (search_provider or "").lower():
+                logger.info("Post-LLM undated grounding candidate dropped in daily mode: %s", url)
+                dedup_seen_hashes.add(u_hash)
+                return {
+                    "action": "skipped_stale_candidate",
+                    "stage": "undated_grounding",
+                    "url": url,
+                }
 
         # Post-LLM primary-subject verification: ensure extracted title/summary/quote actually involves Orange
         if not watchlist_item and channel not in ("OFFICIAL", "PARTNER"):
@@ -2170,14 +2419,21 @@ class IntelCollector:
         return candidates
 
     def _call_web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
-        """Call llm.web_search while staying backward-compatible with test stubs that omit search_depth."""
-        if "search_depth" in kwargs:
-            try:
-                return self.llm.web_search(query, **kwargs)
-            except TypeError:
-                fallback_kwargs = {k: v for k, v in kwargs.items() if k != "search_depth"}
-                return self.llm.web_search(query, **fallback_kwargs)
-        return self.llm.web_search(query, **kwargs)
+        """Call llm.web_search while staying backward-compatible with test stubs that omit newer kwargs."""
+        try:
+            return self.llm.web_search(query, **kwargs)
+        except TypeError:
+            # Strip optional newer kwargs one layer at a time for legacy/test stub compatibility
+            optional_keys = ("allow_gemini_grounding", "search_depth")
+            trimmed = dict(kwargs)
+            for opt_k in optional_keys:
+                if opt_k in trimmed:
+                    trimmed.pop(opt_k, None)
+                    try:
+                        return self.llm.web_search(query, **trimmed)
+                    except TypeError:
+                        continue
+            raise
 
     def _run_followup_fanout(
         self,
@@ -2202,6 +2458,7 @@ class IntelCollector:
         existing_active_events: list[dict[str, Any]] | None = None,
         opt_stats: dict[str, Any] | None = None,
         tavily_depth: str = "basic",
+        allow_gemini_grounding: bool = False,
     ) -> int:
         """Round-2 Agentic Follow-up Fan-out: cross-verify & enrich high-priority Round-1 discoveries."""
         if not seed_events or not self.llm.has_gemini_key:
@@ -2246,6 +2503,7 @@ class IntelCollector:
                     ensemble=True,
                     include_raw_content=True,
                     search_depth=tavily_depth,
+                    allow_gemini_grounding=allow_gemini_grounding,
                 )
                 if sr_list and (noise_cosine_threshold > 0.0 or is_daily_refresh):
                     sr_list = self._filter_candidates_by_semantic_cosine(
@@ -2262,6 +2520,7 @@ class IntelCollector:
                         max_stale_age_days=max(1, lookback_days),
                         stats_bucket=stats,
                     )
+                fu_min_pub_date = (ref_d - timedelta(days=max(1, lookback_days))) if is_daily_refresh else None
                 for sr in sr_list:
                     try:
                         res = self._process_candidate(
@@ -2277,11 +2536,13 @@ class IntelCollector:
                             watchlist_item=None,
                             reference_date=ref_d,
                             merge_min_published_date=merge_min_published_date,
+                            min_published_date=fu_min_pub_date,
                             high_dup_official_only=high_dup_official_only,
                             high_dup_similarity_threshold=high_dup_similarity_threshold,
                             high_dup_text_overlap_threshold=high_dup_text_overlap_threshold,
                             max_sources_per_card=max_sources_per_card,
                             is_daily_refresh=is_daily_refresh,
+                            search_provider=sr.provider,
                         )
                         if not res:
                             continue
@@ -2294,6 +2555,9 @@ class IntelCollector:
                         elif act == "merged":
                             merged_events.append(res["event"])
                             followup_hits += 1
+                        elif act == "skipped_stale_candidate":
+                            stat_k = "stale_pre_filtered_count" if res.get("stage") == "post_fetch" else "stale_post_filtered_count"
+                            stats[stat_k] = int(stats.get(stat_k, 0)) + 1
                         elif act in ("skipped_stale_merge", "skipped_redundant_non_official", "skipped_source_cap"):
                             key = f"{act}_count"
                             stats[key] = int(stats.get(key, 0)) + 1
@@ -2318,6 +2582,7 @@ class IntelCollector:
         economy_mode: bool = False,
         noise_cosine_threshold: float | None = None,
         daily_search_days: int | None = None,
+        allow_gemini_grounding: bool | None = None,
     ) -> dict[str, Any]:
         """Execute full daily / incremental intelligence collection under single-thread + cross-client write lock."""
         with _COLLECTOR_LOCK:
@@ -2339,6 +2604,7 @@ class IntelCollector:
                     economy_mode=economy_mode,
                     noise_cosine_threshold=noise_cosine_threshold,
                     daily_search_days=daily_search_days,
+                    allow_gemini_grounding=allow_gemini_grounding,
                 )
 
     def _run_daily_locked(
@@ -2356,6 +2622,7 @@ class IntelCollector:
         economy_mode: bool = False,
         noise_cosine_threshold: float | None = None,
         daily_search_days: int | None = None,
+        allow_gemini_grounding: bool | None = None,
     ) -> dict[str, Any]:
         with _COLLECTOR_LOCK:
             from backend.budget_manager import get_active_cost_session
@@ -2406,6 +2673,11 @@ class IntelCollector:
             vendor_lane_schedule = str(batch_pol.get("daily_vendor_lane_schedule") or "alternate_days").strip().lower()
             pregen_tiered_enabled = bool(batch_pol.get("daily_pregen_tiered_enabled", True))
             pregen_detail_min_imp = int(batch_pol.get("daily_pregen_detail_min_importance", 4))
+            eff_allow_grounding = (
+                bool(allow_gemini_grounding)
+                if allow_gemini_grounding is not None
+                else bool(batch_pol.get("daily_allow_gemini_grounding", False))
+            )
 
             if economy_mode:
                 max_candidates_per_bu = min(max_candidates_per_bu, 6)
@@ -2453,10 +2725,16 @@ class IntelCollector:
             except Exception:
                 existing_active_events, existing_active_mat = [], None
 
+            wl_min_pub_date = ref_date - timedelta(days=max(1, effective_search_days))
+            bu_max_stale_days = max(effective_search_days, vendor_search_days if run_vendor_lane else effective_search_days)
+            bu_min_pub_date = ref_date - timedelta(days=max(1, bu_max_stale_days))
+
             opt_stats: dict[str, Any] = {
                 "search_days": effective_search_days,
                 "missed_run_recovery": is_missed_run_recovery,
                 "merge_min_published_date": merge_min_pub_date.isoformat() if merge_min_pub_date else None,
+                "min_published_date": bu_min_pub_date.isoformat(),
+                "allow_gemini_grounding": eff_allow_grounding,
                 "vendor_lane_schedule": vendor_lane_schedule,
                 "vendor_lane_executed": bool(run_vendor_lane and not skip_search),
                 "pregen_tiered_enabled": pregen_tiered_enabled,
@@ -2469,6 +2747,7 @@ class IntelCollector:
                 "tavily_open_web_depth": open_web_tavily_depth,
                 "noise_filtered_count": 0,
                 "stale_pre_filtered_count": 0,
+                "stale_post_filtered_count": 0,
                 "pre_dup_filtered_count": 0,
                 "skipped_stale_merge_count": 0,
                 "skipped_redundant_non_official_count": 0,
@@ -2476,8 +2755,12 @@ class IntelCollector:
                 "noise_filtered_samples": [],
             }
 
-            def _record_skip_action(act: str) -> None:
-                if act in ("skipped_stale_merge", "skipped_redundant_non_official", "skipped_source_cap"):
+            def _record_skip_action(act: str, res_obj: dict[str, Any] | None = None) -> None:
+                if act == "skipped_stale_candidate":
+                    stage = str((res_obj or {}).get("stage") or "")
+                    k = "stale_pre_filtered_count" if stage == "post_fetch" else "stale_post_filtered_count"
+                    opt_stats[k] = int(opt_stats.get(k, 0)) + 1
+                elif act in ("skipped_stale_merge", "skipped_redundant_non_official", "skipped_source_cap"):
                     k = f"{act}_count"
                     opt_stats[k] = int(opt_stats.get(k, 0)) + 1
 
@@ -2529,6 +2812,7 @@ class IntelCollector:
                         ensemble=True,
                         include_raw_content=True,
                         search_depth=open_web_tavily_depth,
+                        allow_gemini_grounding=eff_allow_grounding,
                     )
                     # Pre-deduplicate URL & apply active cosine noise + stale-date pre-filter
                     wl_candidates: list[SearchResult] = []
@@ -2575,11 +2859,13 @@ class IntelCollector:
                                 watchlist_item=wl,
                                 reference_date=ref_date,
                                 merge_min_published_date=merge_min_pub_date,
+                                min_published_date=wl_min_pub_date,
                                 high_dup_official_only=high_dup_official_only,
                                 high_dup_similarity_threshold=high_dup_sim_thresh,
                                 high_dup_text_overlap_threshold=high_dup_text_thresh,
                                 max_sources_per_card=max_sources_per_card,
                                 is_daily_refresh=True,
+                                search_provider=sr.provider,
                             )
                             if not res:
                                 continue
@@ -2594,7 +2880,7 @@ class IntelCollector:
                                 merged_events.append(ev)
                                 hits_by_watchlist.setdefault(wid, []).append(ev["event_id"])
                             else:
-                                _record_skip_action(str(act or ""))
+                                _record_skip_action(str(act or ""), res)
                         except Exception as exc:
                             msg = f"Watchlist {wid} candidate error ({sr.url}): {exc}"
                             logger.warning(msg)
@@ -2652,6 +2938,7 @@ class IntelCollector:
                                     include_raw_content=True,
                                     include_domains=bu_auth_domains,
                                     search_depth="advanced",
+                                    allow_gemini_grounding=eff_allow_grounding,
                                 )
                             )
                         except Exception as exc:
@@ -2679,6 +2966,7 @@ class IntelCollector:
                                     include_raw_content=True,
                                     include_domains=vendor_domains,
                                     search_depth=open_web_tavily_depth,
+                                    allow_gemini_grounding=eff_allow_grounding,
                                 )
                             )
                         except Exception as exc:
@@ -2703,6 +2991,7 @@ class IntelCollector:
                                 include_raw_content=True,
                                 use_serpapi=(q_idx == serpapi_q_idx),
                                 search_depth=open_web_tavily_depth,
+                                allow_gemini_grounding=eff_allow_grounding,
                             )
                             candidates.extend(sr_list)
                         except Exception as exc:
@@ -2774,11 +3063,13 @@ class IntelCollector:
                             watchlist_item=None,
                             reference_date=ref_date,
                             merge_min_published_date=merge_min_pub_date,
+                            min_published_date=bu_min_pub_date,
                             high_dup_official_only=high_dup_official_only,
                             high_dup_similarity_threshold=high_dup_sim_thresh,
                             high_dup_text_overlap_threshold=high_dup_text_thresh,
                             max_sources_per_card=max_sources_per_card,
                             is_daily_refresh=True,
+                            search_provider=sr.provider,
                         )
                         processed_bu += 1
                         if not res:
@@ -2791,7 +3082,7 @@ class IntelCollector:
                         elif act == "merged":
                             merged_events.append(res["event"])
                         else:
-                            _record_skip_action(str(act or ""))
+                            _record_skip_action(str(act or ""), res)
                     except Exception as exc:
                         msg = f"BU {bu_code} candidate error ({sr.url}): {exc}"
                         logger.warning(msg)
@@ -2844,6 +3135,7 @@ class IntelCollector:
                             existing_active_events=existing_active_events,
                             opt_stats=opt_stats,
                             tavily_depth=open_web_tavily_depth,
+                            allow_gemini_grounding=eff_allow_grounding,
                         )
 
             # Separate inserted (new cards) vs merged (existing cards that gained new sources today)
@@ -3690,6 +3982,13 @@ class IntelCollector:
             raise RuntimeError(est.get("reason") or "未选定有效刷新范围")
 
         resolved_type = est["scope_type"]
+        batch_pol = self._load_daily_batch_policy()
+        interactive_allow_grounding = bool(
+            batch_pol.get(
+                "interactive_allow_gemini_grounding",
+                getattr(self.settings, "interactive_allow_gemini_grounding", True),
+            )
+        )
         has_user_overrides = bool(
             [str(k).strip() for k in (custom_keywords or []) if str(k).strip()]
             or str(extra_focus or "").strip()
@@ -3706,6 +4005,7 @@ class IntelCollector:
                 enable_followup=not fast_mode,
                 max_candidates_per_bu=6 if fast_mode else 10,
                 max_runtime_seconds=max_runtime_seconds,
+                allow_gemini_grounding=interactive_allow_grounding,
             )
             res["scope_type"] = "bu"
             res["scope_label"] = est["scope_label"]
@@ -3744,6 +4044,7 @@ class IntelCollector:
                     fast_mode=fast_mode,
                     skip_search=skip_search,
                     max_runtime_seconds=max_runtime_seconds,
+                    allow_gemini_grounding=interactive_allow_grounding,
                 )
 
     def _run_scoped_locked(
@@ -3764,6 +4065,7 @@ class IntelCollector:
         fast_mode: bool = False,
         skip_search: bool = False,
         max_runtime_seconds: float | None = None,
+        allow_gemini_grounding: bool = True,
     ) -> dict[str, Any]:
         with _COLLECTOR_LOCK:
             run_started_mono = time.monotonic()
@@ -3881,13 +4183,14 @@ class IntelCollector:
                     for q_obj in wl_queries:
                         executed_queries.append(q_obj["q"])
                         try:
-                            results = self.llm.web_search(
+                            results = self._call_web_search(
                                 q_obj["q"],
                                 max_results=6 if len(wl_queries) <= 2 else 5,
                                 days=effective_lookback_days,
                                 language=q_obj.get("lang", wl_lang),
                                 ensemble=True,
                                 include_raw_content=True,
+                                allow_gemini_grounding=allow_gemini_grounding,
                             )
                             for sr in results:
                                 try:
@@ -3955,7 +4258,7 @@ class IntelCollector:
                         executed_queries.append(f"[权威白名单] {q0['q']}")
                         try:
                             candidates.extend(
-                                self.llm.web_search(
+                                self._call_web_search(
                                     q0["q"],
                                     max_results=max(4, per_query_max),
                                     days=effective_lookback_days,
@@ -3963,6 +4266,7 @@ class IntelCollector:
                                     ensemble=False,
                                     include_raw_content=True,
                                     include_domains=scope_auth_domains,
+                                    allow_gemini_grounding=allow_gemini_grounding,
                                 )
                             )
                         except Exception as exc:
@@ -3980,7 +4284,7 @@ class IntelCollector:
                             executed_queries.append(f"[供应商/伙伴] {q0['q']}")
                             try:
                                 candidates.extend(
-                                    self.llm.web_search(
+                                    self._call_web_search(
                                         q0["q"],
                                         max_results=3,
                                         days=max(14, effective_lookback_days),
@@ -3988,6 +4292,7 @@ class IntelCollector:
                                         ensemble=False,
                                         include_raw_content=True,
                                         include_domains=vendor_domains,
+                                        allow_gemini_grounding=allow_gemini_grounding,
                                     )
                                 )
                             except Exception as exc:
@@ -3997,7 +4302,7 @@ class IntelCollector:
                     for q_idx, q_item in enumerate(queries_plan):
                         executed_queries.append(q_item["q"])
                         try:
-                            sr_list = self.llm.web_search(
+                            sr_list = self._call_web_search(
                                 q_item["q"],
                                 max_results=per_query_max,
                                 days=effective_lookback_days,
@@ -4005,6 +4310,7 @@ class IntelCollector:
                                 ensemble=True,
                                 include_raw_content=True,
                                 use_serpapi=(q_idx == 0),
+                                allow_gemini_grounding=allow_gemini_grounding,
                             )
                             candidates.extend(sr_list)
                         except Exception as exc:
