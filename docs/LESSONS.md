@@ -16,3 +16,5 @@
 ## Search, Taxonomy & LLM Cost Guardrails
 - **0 结果禁回退无界 Grounding**：当任一主搜索引擎（Tavily/Brave/SerpApi）正常返回 0 条结果（如节假日 1 天窄窗口）时应直接返回 `[]`，严禁误判为引擎故障回退高价 Gemini Grounding（`$35/1k`）。
 - **启发式降级禁毒化永久缓存**：当 Gemini 配额耗尽或超时回退至启发式规则输出时（含 `event_analysis` 与 `source_drilldown`），必须标记 `degraded_fallback=True` 且跳过云盘永久缓存写入，确保配额恢复后自动自愈。
+- **异步任务先落盘再改终态与懒加载入口**：`TaskRunner` 必须先将 `completed`/`failed` 信封写穿 `feed/jobs/<id>.json` 再更新内存状态，避免跨实例/重启轮询读到过期 `running`；`backend/app.py` 仅用 PEP 562 `__getattr__("app")` 懒初始化，严禁导入期起池或连云盘。
+- **热点泳道拒稿禁污染全局 URL 去重集**：Watchlist 泳道仅因与特定热点无关而过滤的候选严禁写入全局 `dedup_seen_hashes`，否则后续 BU 常规泳道会静默漏采合法板块新闻。
