@@ -1247,8 +1247,8 @@ class LLMSearchClient:
                 output_text="",
                 latency_ms=latency_ms,
             )
-            for emb in resp.embeddings:
-                vectors.append(list(emb.values))
+            for emb in resp.embeddings or []:
+                vectors.append(list(emb.values or []))
         return _l2_normalize(np.asarray(vectors, dtype=np.float32))
 
     def _embed_ollama(self, texts: list[str]) -> np.ndarray:

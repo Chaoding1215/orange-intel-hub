@@ -80,6 +80,10 @@ class Settings:
     daily_max_sources_per_card: int = 5
     daily_allow_gemini_grounding: bool = False
     interactive_allow_gemini_grounding: bool = True
+    allow_local_plugin_gdrive_token: bool = False
+    cors_allowed_origins: str = ""
+    max_fetch_bytes: int = 15 * 1024 * 1024
+    max_upload_bytes: int = 10 * 1024 * 1024
 
     @property
     def config_dir(self) -> Path:
@@ -123,7 +127,47 @@ def _parse_bool_env(name: str, default: bool) -> bool:
         return True
     if val in ("0", "false", "no", "off"):
         return False
-    return default
+    raise ValueError(f"Invalid boolean environment variable {name}={raw!r}")
+
+
+def _parse_int_env(name: str, default: int, *, min_value: int | None = None, max_value: int | None = None) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        val = default
+    else:
+        try:
+            val = int(raw.strip())
+        except ValueError as exc:
+            raise ValueError(f"Invalid integer environment variable {name}={raw!r}") from exc
+    if min_value is not None and val < min_value:
+        val = min_value
+    if max_value is not None and val > max_value:
+        val = max_value
+    return val
+
+
+def _parse_float_env(name: str, default: float, *, min_value: float | None = None, max_value: float | None = None) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        val = default
+    else:
+        try:
+            val = float(raw.strip())
+        except ValueError as exc:
+            raise ValueError(f"Invalid float environment variable {name}={raw!r}") from exc
+    if min_value is not None and val < min_value:
+        val = min_value
+    if max_value is not None and val > max_value:
+        val = max_value
+    return val
+
+
+def _parse_choice_env(name: str, default: str, allowed: tuple[str, ...]) -> str:
+    raw = os.getenv(name)
+    val = (raw.strip().lower() if raw and raw.strip() else default).lower()
+    if val not in allowed:
+        raise ValueError(f"Invalid {name}={raw!r}; expected one of {allowed}")
+    return val
 
 
 def load_settings(base_dir: Path | str | None = None) -> Settings:
@@ -133,7 +177,13 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
         load_dotenv(env_file, override=False)
 
     default_host = "0.0.0.0" if (os.getenv("K_SERVICE") or os.getenv("PORT")) else "127.0.0.1"
-    default_port = os.getenv("PORT") or os.getenv("APP_PORT") or "8765"
+    port_raw = (os.getenv("PORT") or os.getenv("APP_PORT") or "8765").strip()
+    try:
+        app_port = int(port_raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid PORT/APP_PORT={port_raw!r}") from exc
+    if not (1 <= app_port <= 65535):
+        raise ValueError(f"PORT/APP_PORT out of range: {app_port}")
 
     return Settings(
         base_dir=root,
@@ -142,21 +192,22 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
         gemini_model_deep=os.getenv("GEMINI_MODEL_DEEP", "gemini-4-neon").strip() or "gemini-4-neon",
         tavily_api_key=os.getenv("TAVILY_API_KEY", "").strip(),
         brave_search_api_key=os.getenv("BRAVE_SEARCH_API_KEY", "").strip(),
-        embedding_provider=(os.getenv("EMBEDDING_PROVIDER", "gemini").strip() or "gemini").lower(),
+        embedding_provider=_parse_choice_env("EMBEDDING_PROVIDER", "gemini", ("gemini", "ollama")),
         gemini_embedding_model=os.getenv("GEMINI_EMBEDDING_MODEL", "text-embedding-004").strip() or "text-embedding-004",
         ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/"),
         ollama_embedding_model=os.getenv("OLLAMA_EMBEDDING_MODEL", "bge-m3").strip() or "bge-m3",
         app_host=os.getenv("APP_HOST", default_host).strip() or default_host,
-        app_port=int(default_port),
-        active_window_days=int(os.getenv("ACTIVE_WINDOW_DAYS", "30")),
-        watchlist_expire_days=int(os.getenv("WATCHLIST_EXPIRE_DAYS", "7")),
-        dedup_similarity_threshold=float(os.getenv("DEDUP_SIMILARITY_THRESHOLD", "0.84")),
-        auto_archive_days=int(os.getenv("AUTO_ARCHIVE_DAYS", "7")),
-        storage_backend=(os.getenv("STORAGE_BACKEND", "local").strip() or "local").lower(),
+        app_port=app_port,
+        active_window_days=_parse_int_env("ACTIVE_WINDOW_DAYS", 30, min_value=1, max_value=365),
+        watchlist_expire_days=_parse_int_env("WATCHLIST_EXPIRE_DAYS", 7, min_value=1, max_value=90),
+        dedup_similarity_threshold=_parse_float_env("DEDUP_SIMILARITY_THRESHOLD", 0.84, min_value=0.1, max_value=0.99),
+        auto_archive_days=_parse_int_env("AUTO_ARCHIVE_DAYS", 7, min_value=1, max_value=365),
+        storage_backend=_parse_choice_env("STORAGE_BACKEND", "local", ("local", "gdrive")),
         gdrive_root_folder_id=os.getenv("GDRIVE_ROOT_FOLDER_ID", "").strip(),
-        gdrive_root_folder_name=os.getenv("GDRIVE_ROOT_FOLDER_NAME", "orange-intel-hub-data").strip() or "orange-intel-hub-data",
+        gdrive_root_folder_name=os.getenv("GDRIVE_ROOT_FOLDER_NAME", "orange-intel-hub-data-staging").strip()
+        or "orange-intel-hub-data-staging",
         gdrive_account=os.getenv("GDRIVE_ACCOUNT", "").strip(),
-        gdrive_transport=(os.getenv("GDRIVE_TRANSPORT", "auto").strip() or "auto").lower(),
+        gdrive_transport=_parse_choice_env("GDRIVE_TRANSPORT", "auto", ("auto", "sdk", "cli")),
         gdrive_oauth_token_json=os.getenv("GDRIVE_OAUTH_TOKEN_JSON", "").strip(),
         gdrive_oauth_token_file=os.getenv("GDRIVE_OAUTH_TOKEN_FILE", "").strip(),
         gdrive_oauth_client_id=os.getenv("GDRIVE_OAUTH_CLIENT_ID", "").strip(),
@@ -167,18 +218,22 @@ def load_settings(base_dir: Path | str | None = None) -> Settings:
         dashboard_auth_user=os.getenv("DASHBOARD_AUTH_USER", "").strip(),
         dashboard_auth_pass=os.getenv("DASHBOARD_AUTH_PASS", "").strip(),
         serpapi_api_key=os.getenv("SERPAPI_API_KEY", "").strip(),
-        serpapi_monthly_budget=max(0, int(os.getenv("SERPAPI_MONTHLY_BUDGET", "240"))),
-        daily_search_days=max(1, min(7, int(os.getenv("DAILY_SEARCH_DAYS", "1")))),
-        daily_noise_cosine_threshold=max(0.0, min(0.95, float(os.getenv("DAILY_NOISE_COSINE_THRESHOLD", "0.55")))),
-        daily_high_dup_similarity_threshold=max(
-            0.75, min(0.99, float(os.getenv("DAILY_HIGH_DUP_SIMILARITY_THRESHOLD", "0.90")))
+        serpapi_monthly_budget=_parse_int_env("SERPAPI_MONTHLY_BUDGET", 240, min_value=0),
+        daily_search_days=_parse_int_env("DAILY_SEARCH_DAYS", 1, min_value=1, max_value=7),
+        daily_noise_cosine_threshold=_parse_float_env("DAILY_NOISE_COSINE_THRESHOLD", 0.55, min_value=0.0, max_value=0.95),
+        daily_high_dup_similarity_threshold=_parse_float_env(
+            "DAILY_HIGH_DUP_SIMILARITY_THRESHOLD", 0.90, min_value=0.75, max_value=0.99
         ),
-        daily_high_dup_text_overlap_threshold=max(
-            0.40, min(0.98, float(os.getenv("DAILY_HIGH_DUP_TEXT_OVERLAP_THRESHOLD", "0.72")))
+        daily_high_dup_text_overlap_threshold=_parse_float_env(
+            "DAILY_HIGH_DUP_TEXT_OVERLAP_THRESHOLD", 0.72, min_value=0.40, max_value=0.98
         ),
-        daily_max_sources_per_card=max(2, min(15, int(os.getenv("DAILY_MAX_SOURCES_PER_CARD", "5")))),
+        daily_max_sources_per_card=_parse_int_env("DAILY_MAX_SOURCES_PER_CARD", 5, min_value=2, max_value=15),
         daily_allow_gemini_grounding=_parse_bool_env("DAILY_ALLOW_GEMINI_GROUNDING", False),
         interactive_allow_gemini_grounding=_parse_bool_env("INTERACTIVE_ALLOW_GEMINI_GROUNDING", True),
+        allow_local_plugin_gdrive_token=_parse_bool_env("ALLOW_LOCAL_PLUGIN_GDRIVE_TOKEN", False),
+        cors_allowed_origins=os.getenv("CORS_ALLOWED_ORIGINS", "").strip(),
+        max_fetch_bytes=_parse_int_env("MAX_FETCH_BYTES", 15 * 1024 * 1024, min_value=1024),
+        max_upload_bytes=_parse_int_env("MAX_UPLOAD_BYTES", 10 * 1024 * 1024, min_value=1024),
     )
 
 
@@ -250,7 +305,7 @@ def atomic_write_text(path: Path, content: str, encoding: str = "utf-8") -> None
         raise
 
 
-def atomic_write_json(path: Path, data: Any, indent: int = 2) -> None:
+def atomic_write_json(path: Path, data: Any, indent: int | None = 2) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     serialized = json.dumps(data, ensure_ascii=False, indent=indent)
     tmp_path = path.with_name(f"{path.name}.{os.getpid()}.tmp")
@@ -454,7 +509,7 @@ def _get_cloud_config_storage(settings: Settings) -> Any | None:
     """Return shared Google Drive StorageBackend when STORAGE_BACKEND=gdrive, else None."""
     if (settings.storage_backend or "local").strip().lower() != "gdrive":
         return None
-    from backend.storage_backend import get_shared_storage_backend
+    from backend.storage import get_shared_storage_backend
 
     return get_shared_storage_backend(settings)
 
@@ -463,52 +518,100 @@ def load_taxonomy(settings: Settings) -> dict[str, Any]:
     return read_json(settings.config_dir / "orange_taxonomy.json", default={})
 
 
-def load_dimensions(settings: Settings, *, storage: Any | None = None) -> list[dict[str, Any]]:
+def _load_cloud_list_config(
+    settings: Settings,
+    *,
+    rel_path: str,
+    local_filename: str,
+    storage: Any | None = None,
+) -> list[dict[str, Any]]:
+    """Load a list config from cloud storage without ever swallowing StorageReadError to overwrite remote data."""
+    store = storage if storage is not None else _get_cloud_config_storage(settings)
+    if store is None:
+        val = read_json(settings.config_dir / local_filename, default=[])
+        return val if isinstance(val, list) else []
+
+    # StorageReadError MUST propagate (never fall back to local seed and overwrite cloud config!)
+    cloud_val = store.read_json(rel_path, default=None)
+    if isinstance(cloud_val, list):
+        return cloud_val
+
+    seed = read_json(settings.config_dir / local_filename, default=[])
+    if not isinstance(seed, list):
+        seed = []
+    if seed:
+        with store.write_lock(
+            owner=f"config.seed:{local_filename}",
+            domain="config",
+            ttl_seconds=60,
+            wait_timeout_seconds=15.0,
+            invalidate_paths=[rel_path],
+        ):
+            rechecked = store.read_json(rel_path, default=None)
+            if isinstance(rechecked, list):
+                return rechecked
+            store.write_json(rel_path, seed)
+    return seed
+
+
+def _save_cloud_list_config(
+    settings: Settings,
+    data: list[dict[str, Any]],
+    *,
+    rel_path: str,
+    local_filename: str,
+    storage: Any | None = None,
+) -> None:
     store = storage if storage is not None else _get_cloud_config_storage(settings)
     if store is not None:
-        cloud_val = store.read_json("config/dimensions.json", default=None)
-        if isinstance(cloud_val, list):
-            return cloud_val
-        seed = read_json(settings.config_dir / "dimensions.json", default=[])
-        if seed:
-            try:
-                store.write_json("config/dimensions.json", seed)
-            except Exception:
-                pass
-        return seed
-    return read_json(settings.config_dir / "dimensions.json", default=[])
+        with store.write_lock(
+            owner=f"config.save:{local_filename}",
+            domain="config",
+            ttl_seconds=60,
+            wait_timeout_seconds=15.0,
+            invalidate_paths=[rel_path],
+        ):
+            store.write_json(rel_path, data)
+        return
+    atomic_write_json(settings.config_dir / local_filename, data)
+
+
+def load_dimensions(settings: Settings, *, storage: Any | None = None) -> list[dict[str, Any]]:
+    return _load_cloud_list_config(
+        settings,
+        rel_path="config/dimensions.json",
+        local_filename="dimensions.json",
+        storage=storage,
+    )
 
 
 def save_dimensions(settings: Settings, dimensions: list[dict[str, Any]], *, storage: Any | None = None) -> None:
-    store = storage if storage is not None else _get_cloud_config_storage(settings)
-    if store is not None:
-        store.write_json("config/dimensions.json", dimensions)
-        return
-    atomic_write_json(settings.config_dir / "dimensions.json", dimensions)
+    _save_cloud_list_config(
+        settings,
+        dimensions,
+        rel_path="config/dimensions.json",
+        local_filename="dimensions.json",
+        storage=storage,
+    )
 
 
 def load_watchlist(settings: Settings, *, storage: Any | None = None) -> list[dict[str, Any]]:
-    store = storage if storage is not None else _get_cloud_config_storage(settings)
-    if store is not None:
-        cloud_val = store.read_json("config/watchlist.json", default=None)
-        if isinstance(cloud_val, list):
-            return cloud_val
-        seed = read_json(settings.config_dir / "watchlist.json", default=[])
-        if seed:
-            try:
-                store.write_json("config/watchlist.json", seed)
-            except Exception:
-                pass
-        return seed
-    return read_json(settings.config_dir / "watchlist.json", default=[])
+    return _load_cloud_list_config(
+        settings,
+        rel_path="config/watchlist.json",
+        local_filename="watchlist.json",
+        storage=storage,
+    )
 
 
 def save_watchlist(settings: Settings, watchlist: list[dict[str, Any]], *, storage: Any | None = None) -> None:
-    store = storage if storage is not None else _get_cloud_config_storage(settings)
-    if store is not None:
-        store.write_json("config/watchlist.json", watchlist)
-        return
-    atomic_write_json(settings.config_dir / "watchlist.json", watchlist)
+    _save_cloud_list_config(
+        settings,
+        watchlist,
+        rel_path="config/watchlist.json",
+        local_filename="watchlist.json",
+        storage=storage,
+    )
 
 
 def sync_configs_to_cloud(settings: Settings, *, force_overwrite: bool = False, storage: Any | None = None) -> dict[str, Any]:
@@ -521,31 +624,17 @@ def sync_configs_to_cloud(settings: Settings, *, force_overwrite: bool = False, 
     targets: list[tuple[str, Any]] = [("watchlist.json", []), ("dimensions.json", [])]
     if (settings.config_dir / "budget_policy.json").exists():
         targets.append(("budget_policy.json", {}))
-    for name, default_val in targets:
-        rel = f"config/{name}"
-        local_data = read_json(settings.config_dir / name, default=default_val)
-        if force_overwrite or not store.exists(rel):
-            store.write_json(rel, local_data)
-            synced_files.append(rel)
+    with store.write_lock(
+        owner="config.sync_to_cloud",
+        domain="config",
+        ttl_seconds=120,
+        wait_timeout_seconds=30.0,
+        invalidate_paths=[f"config/{name}" for name, _ in targets],
+    ):
+        for name, default_val in targets:
+            rel = f"config/{name}"
+            local_data = read_json(settings.config_dir / name, default=default_val)
+            if force_overwrite or not store.exists(rel):
+                store.write_json(rel, local_data)
+                synced_files.append(rel)
     return {"synced": True, "uploaded": synced_files}
-
-
-def load_state(settings: Settings) -> dict[str, Any]:
-    return read_json(
-        settings.feed_dir / "state.json",
-        default={
-            "last_run_at": None,
-            "last_mode": None,
-            "last_window_hours": 0,
-            "last_new_events_count": 0,
-            "last_merged_events_count": 0,
-            "last_bu_breakdown": {},
-            "last_watchlist_hits": [],
-            "last_expired_watchlist_ids": [],
-            "total_active_30d": 0,
-        },
-    )
-
-
-def save_state(settings: Settings, state: dict[str, Any]) -> None:
-    atomic_write_json(settings.feed_dir / "state.json", state)

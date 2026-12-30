@@ -25,13 +25,9 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
 from backend.archive_engine import ArchiveEngine, _cosine_similarities
 from backend.config_utils import (
     Settings,
-    atomic_write_json,
-    atomic_write_text,
     load_dimensions,
     load_settings,
     load_taxonomy,
-    read_json,
-    read_jsonl,
     today_utc,
     utc_now_iso,
 )
@@ -292,7 +288,7 @@ class RetrievalClusterEngine:
         self,
         settings: Settings | None = None,
         archive: ArchiveEngine | None = None,
-        llm_client: LLMSearchClient | None = None,
+        llm_client: Any = None,
     ) -> None:
         self.settings = settings or load_settings()
         self.archive = archive or ArchiveEngine(self.settings)
@@ -710,8 +706,8 @@ class RetrievalClusterEngine:
             "",
             f"- **生成时间**: {utc_now_iso()}",
             f"- **入选情报数**: {len(events)} 条",
-            f"- **涉及板块分布**: " + ", ".join(f"{k} ({v})" for k, v in bu_counts.most_common()),
-            f"- **核心维度分布**: " + ", ".join(f"{k} ({v})" for k, v in dim_counts.most_common()),
+            "- **涉及板块分布**: " + ", ".join(f"{k} ({v})" for k, v in bu_counts.most_common()),
+            "- **核心维度分布**: " + ", ".join(f"{k} ({v})" for k, v in dim_counts.most_common()),
             "",
         ]
         if exec_summary:
@@ -772,7 +768,8 @@ class RetrievalClusterEngine:
             import umap
 
             n_neighbors = min(15, max(2, n_samples - 1))
-            reducer = umap.UMAP(
+            umap_mod: Any = umap
+            reducer = umap_mod.UMAP(
                 n_components=2,
                 n_neighbors=n_neighbors,
                 min_dist=0.1,

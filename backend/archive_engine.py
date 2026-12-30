@@ -29,7 +29,7 @@ from backend.config_utils import (
     url_hash,
     utc_now_iso,
 )
-from backend.storage_backend import StorageBackend, build_storage_backend, get_shared_storage_backend
+from backend.storage_backend import StorageBackend, get_shared_storage_backend
 
 logger = logging.getLogger(__name__)
 

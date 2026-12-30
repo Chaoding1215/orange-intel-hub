@@ -11,23 +11,18 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import copy
-import hashlib
-import json
 import logging
 import math
 import os
 import threading
 import time
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Any, Iterator
-
-import httpx
 
 from backend.config_utils import (
     Settings,
     atomic_write_json,
-    load_dimensions,
     load_taxonomy,
     load_watchlist,
     read_json,
@@ -35,6 +30,12 @@ from backend.config_utils import (
     utc_now,
     utc_now_iso,
 )
+from backend.core.security import (
+    OutboundURLBlockedError,
+    safe_http_fetch,
+    validate_safe_outbound_url,
+)
+from backend.storage.base import StorageReadError
 
 logger = logging.getLogger(__name__)
 
@@ -802,20 +803,26 @@ class BudgetManager:
 
         raw: dict[str, Any] | None = None
         if (self.settings.storage_backend or "local").strip().lower() == "gdrive":
-            try:
-                store = self._get_storage()
-                cloud_val = store.read_json("config/budget_policy.json", default=None)
-                if isinstance(cloud_val, dict):
-                    raw = cloud_val
-                else:
-                    seed = read_json(self.settings.config_dir / "budget_policy.json", default=DEFAULT_BUDGET_POLICY)
-                    raw = seed if isinstance(seed, dict) else DEFAULT_BUDGET_POLICY
-                    try:
+            store = self._get_storage()
+            # StorageReadError MUST propagate (never silently overwrite cloud policy with local defaults)
+            cloud_val = store.read_json("config/budget_policy.json", default=None)
+            if isinstance(cloud_val, dict):
+                raw = cloud_val
+            else:
+                seed = read_json(self.settings.config_dir / "budget_policy.json", default=DEFAULT_BUDGET_POLICY)
+                raw = seed if isinstance(seed, dict) else DEFAULT_BUDGET_POLICY
+                with store.write_lock(
+                    owner="budget.seed_policy",
+                    domain="config",
+                    ttl_seconds=60,
+                    wait_timeout_seconds=15.0,
+                    invalidate_paths=["config/budget_policy.json"],
+                ):
+                    rechecked = store.read_json("config/budget_policy.json", default=None)
+                    if isinstance(rechecked, dict):
+                        raw = rechecked
+                    else:
                         store.write_json("config/budget_policy.json", sanitize_policy(raw))
-                    except Exception:
-                        pass
-            except Exception as exc:
-                logger.warning("Failed to load budget_policy.json from Drive, using local fallback: %s", exc)
         if raw is None:
             local_val = read_json(self.settings.config_dir / "budget_policy.json", default=None)
             raw = local_val if isinstance(local_val, dict) else DEFAULT_BUDGET_POLICY
@@ -827,13 +834,33 @@ class BudgetManager:
         return copy.deepcopy(pol)
 
     def save_policy(self, patch_or_full: dict[str, Any]) -> dict[str, Any]:
-        current = self.load_policy(force_reload=True)
-        merged = sanitize_policy(_deep_merge_policy(current, patch_or_full))
-        if (self.settings.storage_backend or "local").strip().lower() == "gdrive":
+        if isinstance(patch_or_full, dict) and "alert_webhook_url" in patch_or_full:
+            raw_wh = str(patch_or_full.get("alert_webhook_url") or "").strip()
+            if raw_wh:
+                validate_safe_outbound_url(raw_wh)
+
+        is_gdrive = (self.settings.storage_backend or "local").strip().lower() == "gdrive"
+        if is_gdrive:
             store = self._get_storage()
-            store.write_json("config/budget_policy.json", merged)
+            with store.write_lock(
+                owner="budget.save_policy",
+                domain="config",
+                ttl_seconds=60,
+                wait_timeout_seconds=20.0,
+                invalidate_paths=["config/budget_policy.json"],
+            ):
+                current = self.load_policy(force_reload=True)
+                merged = sanitize_policy(_deep_merge_policy(current, patch_or_full))
+                if merged.get("alert_webhook_url"):
+                    validate_safe_outbound_url(str(merged["alert_webhook_url"]))
+                store.write_json("config/budget_policy.json", merged)
         else:
+            current = self.load_policy(force_reload=True)
+            merged = sanitize_policy(_deep_merge_policy(current, patch_or_full))
+            if merged.get("alert_webhook_url"):
+                validate_safe_outbound_url(str(merged["alert_webhook_url"]))
             atomic_write_json(self.settings.config_dir / "budget_policy.json", merged)
+
         with self._policy_lock:
             self._cached_policy = copy.deepcopy(merged)
             self._cached_policy_ts = time.monotonic()
@@ -1163,8 +1190,8 @@ class BudgetManager:
             est_events = int(p.get("event_count") or 0)
             if est_events <= 0 and self.archive is not None:
                 try:
-                    ev_list, _ = self.archive.load_recent_months(months=months)
-                    est_events = len(ev_list)
+                    recent_yms = self.archive.storage.list_archive_months()[:months]
+                    est_events = sum(len(self.archive.read_month_events(ym)) for ym in recent_yms)
                 except Exception:
                     est_events = months * 35
             if not use_llm:
@@ -1189,8 +1216,13 @@ class BudgetManager:
             multi_cnt = int(p.get("multi_source_count") or 0)
             if multi_cnt <= 0 and self.archive is not None:
                 try:
-                    ev_list, _ = self.archive.load_recent_months(months=months)
-                    multi_cnt = sum(1 for e in ev_list if len(e.get("sources") or []) >= 2)
+                    recent_yms = self.archive.storage.list_archive_months()[:months]
+                    multi_cnt = sum(
+                        1
+                        for ym in recent_yms
+                        for e in self.archive.read_month_events(ym)
+                        if len(e.get("sources") or []) >= 2
+                    )
                 except Exception:
                     multi_cnt = 12
             target_cnt = max(0, min(40, multi_cnt))
@@ -1668,17 +1700,23 @@ class BudgetManager:
             store = self._get_storage()
             rows = store.read_jsonl(self._ledger_rel(ym))
             return [r for r in rows if isinstance(r, dict)]
-        except Exception:
+        except StorageReadError:
+            raise
+        except Exception as exc:
+            logger.warning("Failed reading month ledger %s: %s", ym, exc)
             return []
 
     def _get_historical_task_avg_eur(self, task_type: str, limit: int = 7) -> float | None:
         ym = today_utc().strftime("%Y-%m")
-        rows = self._read_month_ledger(ym)
-        # Also peek previous month if early in the month
-        if len(rows) < limit:
-            first_of_month = today_utc().replace(day=1)
-            prev_ym = (first_of_month - timedelta(days=1)).strftime("%Y-%m")
-            rows = self._read_month_ledger(prev_ym) + rows
+        try:
+            rows = self._read_month_ledger(ym)
+            # Also peek previous month if early in the month
+            if len(rows) < limit:
+                first_of_month = today_utc().replace(day=1)
+                prev_ym = (first_of_month - timedelta(days=1)).strftime("%Y-%m")
+                rows = self._read_month_ledger(prev_ym) + rows
+        except StorageReadError:
+            return None
         matched = [
             float(r.get("actual_eur", 0.0))
             for r in rows
@@ -1706,11 +1744,19 @@ class BudgetManager:
 
         with self._ledger_lock:
             store = self._get_storage()
-            existing = store.read_jsonl(rel)
-            existing.append(summary_entry)
-            store.write_jsonl(rel, existing)
-            hot_summary = self._rebuild_summary_unlocked(ym=ym, current_month_rows=existing)
-            store.write_json(BUDGET_SUMMARY_REL, hot_summary)
+            with store.write_lock(
+                owner="budget.record_session",
+                domain="analytics_budget",
+                ttl_seconds=90,
+                wait_timeout_seconds=25.0,
+                invalidate_paths=[rel, BUDGET_SUMMARY_REL],
+            ):
+                # StorageReadError MUST abort write so remote ledger is never overwritten with a 1-row file
+                existing = store.read_jsonl(rel)
+                existing.append(summary_entry)
+                hot_summary = self._rebuild_summary_unlocked(ym=ym, current_month_rows=existing)
+                store.write_jsonl(rel, existing)
+                store.write_json(BUDGET_SUMMARY_REL, hot_summary)
 
         self._maybe_send_alerts(summary_entry, hot_summary)
         return summary_entry
@@ -1983,6 +2029,16 @@ class BudgetManager:
             "alerts": hot_summary.get("alerts"),
         }
         try:
-            httpx.post(webhook, json=payload, timeout=5.0)
+            validate_safe_outbound_url(webhook)
+            safe_http_fetch(
+                webhook,
+                method="POST",
+                json_body=payload,
+                timeout=5.0,
+                connect_timeout=4.0,
+                max_bytes=256 * 1024,
+            )
+        except OutboundURLBlockedError as exc:
+            logger.warning("Blocked unsafe budget alert webhook URL (%s): %s", webhook, exc)
         except Exception as exc:
             logger.debug("Budget alert webhook delivery skipped/failed: %s", exc)

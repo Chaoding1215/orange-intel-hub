@@ -13,7 +13,6 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -24,7 +23,6 @@ from pydantic import BaseModel, Field
 
 from backend.archive_engine import ArchiveEngine, VALID_BUS, _cosine_similarities, compute_event_source_date_span
 from backend.budget_manager import BudgetConfirmationRequiredError, BudgetManager
-from backend.storage_backend import StorageWriteLockError
 from backend.collector import (
     IntelCollector,
     archive_watchlist_item,
@@ -37,7 +35,6 @@ from backend.config_utils import (
     Settings,
     load_dimensions,
     load_settings,
-    load_state,
     load_taxonomy,
     load_watchlist,
     normalize_terminology,
@@ -48,10 +45,18 @@ from backend.config_utils import (
     today_utc,
     utc_now_iso,
 )
+from backend.core.security import (
+    OutboundURLBlockedError,
+    PayloadTooLargeError,
+    parse_cors_origins,
+    read_upload_with_limit,
+    verify_basic_auth_csrf,
+)
 from backend.llm_search_client import LLMSearchClient
 from backend.pdf_extractor import extract_pdf_bytes
 from backend.retrieval_cluster import RetrievalClusterEngine
 from backend.source_drilldown import SourceDrilldownEngine
+from backend.storage.base import StorageReadError, StorageWriteLockError
 
 logger = logging.getLogger(__name__)
 
@@ -623,7 +628,7 @@ def _discover_watchlist_cluster(
 
 def create_app(
     settings: Settings | None = None,
-    llm_client: LLMSearchClient | None = None,
+    llm_client: Any = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     llm = llm_client or LLMSearchClient(cfg)
@@ -639,15 +644,17 @@ def create_app(
         description="Local zero-database intelligence hub for Orange Group (Trust the Future 2026-2028).",
     )
     app.state.budget_manager = budget_manager
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    cors_origins, cors_allow_credentials = parse_cors_origins(cfg.cors_allowed_origins)
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=cors_allow_credentials,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "X-OIH-Client", "X-Budget-Confirmed", "X-Budget-Confirm-Token"],
+        )
 
-    # Optional HTTP Basic Auth middleware for public Cloud Run Service deployment
+    # Optional HTTP Basic Auth + CSRF middleware for public Cloud Run Service deployment
     if cfg.dashboard_auth_user and cfg.dashboard_auth_pass:
 
         @app.middleware("http")
@@ -655,6 +662,7 @@ def create_app(
             if request.url.path in ("/health", "/healthz", "/readyz"):
                 return await call_next(request)
             auth_header = request.headers.get("Authorization") or ""
+            authenticated = False
             if auth_header.startswith("Basic "):
                 try:
                     decoded = base64.b64decode(auth_header[6:].strip()).decode("utf-8")
@@ -662,20 +670,50 @@ def create_app(
                     if secrets.compare_digest(user, cfg.dashboard_auth_user) and secrets.compare_digest(
                         pwd, cfg.dashboard_auth_pass
                     ):
-                        return await call_next(request)
+                        authenticated = True
                 except Exception:
-                    pass
-            return Response(
-                content="Authentication required",
-                status_code=401,
-                headers={"WWW-Authenticate": 'Basic realm="Orange Intel Hub"'},
+                    authenticated = False
+            if not authenticated:
+                return Response(
+                    content="Authentication required",
+                    status_code=401,
+                    headers={"WWW-Authenticate": 'Basic realm="Orange Intel Hub"'},
+                )
+            csrf_ok, csrf_reason = verify_basic_auth_csrf(
+                method=request.method,
+                headers=request.headers,
+                request_host=request.headers.get("host") or (request.url.netloc if request.url else ""),
             )
+            if not csrf_ok:
+                return JSONResponse(status_code=403, content={"detail": csrf_reason})
+            return await call_next(request)
 
     @app.exception_handler(StorageWriteLockError)
     async def handle_write_lock_error(_request: Request, exc: StorageWriteLockError) -> JSONResponse:
         return JSONResponse(
             status_code=409,
-            content={"detail": {"message": str(exc), "holder": exc.holder}},
+            content={"detail": {"message": str(exc), "holder": exc.holder, "domain": exc.domain}},
+        )
+
+    @app.exception_handler(StorageReadError)
+    async def handle_storage_read_error(_request: Request, exc: StorageReadError) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": {"code": "STORAGE_READ_ERROR", "message": str(exc), "path": exc.rel_path}},
+        )
+
+    @app.exception_handler(PayloadTooLargeError)
+    async def handle_payload_too_large(_request: Request, exc: PayloadTooLargeError) -> JSONResponse:
+        return JSONResponse(
+            status_code=413,
+            content={"detail": str(exc)},
+        )
+
+    @app.exception_handler(OutboundURLBlockedError)
+    async def handle_outbound_url_blocked(_request: Request, exc: OutboundURLBlockedError) -> JSONResponse:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": str(exc)},
         )
 
     @app.exception_handler(BudgetConfirmationRequiredError)
@@ -1715,6 +1753,7 @@ def create_app(
         days = payload.days if payload else cfg.watchlist_expire_days
         with archive.storage.write_lock(
             owner="api.extend_watchlist",
+            domain="config",
             ttl_seconds=120,
             wait_timeout_seconds=25.0,
             invalidate_paths=["config/watchlist.json"],
@@ -1765,6 +1804,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="Manual confirmation is required to archive a watchlist topic")
         with archive.storage.write_lock(
             owner="api.archive_watchlist",
+            domain="config",
             ttl_seconds=120,
             wait_timeout_seconds=25.0,
             invalidate_paths=["config/watchlist.json"],
@@ -1783,6 +1823,7 @@ def create_app(
     def reactivate_watchlist(item_id: str) -> dict[str, Any]:
         with archive.storage.write_lock(
             owner="api.reactivate_watchlist",
+            domain="config",
             ttl_seconds=120,
             wait_timeout_seconds=25.0,
             invalidate_paths=["config/watchlist.json"],
@@ -2045,6 +2086,7 @@ def create_app(
 
         with archive.storage.write_lock(
             owner="api.create_dimension",
+            domain="config",
             ttl_seconds=120,
             wait_timeout_seconds=25.0,
             invalidate_paths=["config/dimensions.json"],
@@ -2080,17 +2122,20 @@ def create_app(
             form = await request.form()
             upload = form.get("file")
             if upload is not None and hasattr(upload, "read"):
-                raw_bytes = await upload.read()
+                raw_bytes = await read_upload_with_limit(upload, max_bytes=cfg.max_upload_bytes)
                 filename = getattr(upload, "filename", "") or ""
                 if filename.lower().endswith(".pdf") or raw_bytes[:5] == b"%PDF-":
-                    pdf_parsed = extract_pdf_bytes(raw_bytes)
+                    pdf_parsed = extract_pdf_bytes(raw_bytes, max_bytes=cfg.max_upload_bytes)
                     raw_text = pdf_parsed["text"]
                     if not source_label or source_label == "本地私有信源":
                         source_label = f"{filename} (PDF {pdf_parsed['page_count']}页)"
                 else:
                     raw_text = raw_bytes.decode("utf-8", errors="replace")
             if form.get("text"):
-                raw_text = (raw_text + "\n\n" + str(form.get("text"))).strip()
+                pasted = str(form.get("text"))
+                if len(pasted.encode("utf-8")) > cfg.max_upload_bytes:
+                    raise PayloadTooLargeError(cfg.max_upload_bytes, len(pasted.encode("utf-8")), context="pasted text")
+                raw_text = (raw_text + "\n\n" + pasted).strip()
             if form.get("source_label"):
                 source_label = str(form.get("source_label")).strip() or source_label
             if form.get("primary_bu"):

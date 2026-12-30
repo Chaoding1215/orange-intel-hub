@@ -123,7 +123,7 @@ gcloud run deploy $ServiceName `
     --cpu=1 `
     --timeout=300 `
     --min-instances=0 `
-    --max-instances=2 `
+    --max-instances=1 `
     --concurrency=20 `
     --set-env-vars=$serviceEnv `
     --set-secrets=$serviceSecrets

@@ -1350,8 +1350,9 @@ def build_event_analysis(
         fp_pre = _compute_fingerprint(event, has_llm=has_llm, graph_min_sources=gmin)
         mem_key_pre = f"{archive.settings.base_dir}:{event_id}:{fp_pre}"
         quick_hit = _mem_cache_get(mem_key_pre) if should_read_cache else None
+        quick_analysis = quick_hit.get("analysis") if isinstance(quick_hit, dict) else None
         if quick_hit is not None and not _is_analysis_cache_acceptable(
-            quick_hit.get("analysis") if isinstance(quick_hit, dict) else {},
+            quick_analysis if isinstance(quick_analysis, dict) else {},
             require_llm=has_llm,
         ):
             quick_hit = None
@@ -1729,15 +1730,13 @@ def load_analysis_bundle_30d(
         and bool(raw.get("has_llm", False)) == has_llm
         and isinstance(raw.get("items"), dict)
     ):
-        clean_items = {
-            eid: item
-            for eid, item in raw["items"].items()
-            if isinstance(item, dict)
-            and _is_analysis_cache_acceptable(
-                item.get("analysis") if isinstance(item.get("analysis"), dict) else {},
-                require_llm=has_llm,
-            )
-        }
+        clean_items: dict[str, Any] = {}
+        for eid, item in raw["items"].items():
+            if not isinstance(item, dict):
+                continue
+            item_an = item.get("analysis")
+            if _is_analysis_cache_acceptable(item_an if isinstance(item_an, dict) else {}, require_llm=has_llm):
+                clean_items[eid] = item
         cleaned = {**raw, "items": clean_items, "ready_count": len(clean_items)}
         _bundle_mem_put(archive, cleaned)
         return cleaned
@@ -1834,15 +1833,15 @@ def pregenerate_event_analyses(
 
     active_events = list((active_feed or {}).get("events") or [])
     active_by_id = {str(ev.get("event_id") or ""): ev for ev in active_events if ev.get("event_id")}
-    bundle_items = (
+    raw_bundle_items = (
         existing_bundle.get("items")
         if isinstance(existing_bundle, dict)
         and existing_bundle.get("schema_version") == ANALYSIS_SCHEMA_VERSION
         and existing_bundle.get("graph_min_sources") == gmin
         and bool(existing_bundle.get("has_llm", False)) == has_llm
-        and isinstance(existing_bundle.get("items"), dict)
-        else {}
+        else None
     )
+    bundle_items: dict[str, Any] = raw_bundle_items if isinstance(raw_bundle_items, dict) else {}
 
     generated = 0
     cache_hits = 0
@@ -2006,29 +2005,3 @@ def pregenerate_event_analyses(
     }
     logger.info("Event analysis pre-generation finished: %s", summary)
     return summary
-
-
-def pregenerate_news_analyses(
-    archive: ArchiveEngine,
-    llm: Any,
-    cfg: Settings,
-    event_ids: list[str],
-    *,
-    section: str = "all",
-    max_events: int | None = None,
-    max_workers: int = 2,
-    budget_seconds: float = 360.0,
-    rebuild_bundle: bool = True,
-) -> dict[str, Any]:
-    """Backwards-compatible alias for ``pregenerate_event_analyses()`` (now pre-generates News + Detail)."""
-    return pregenerate_event_analyses(
-        archive,
-        llm,
-        cfg,
-        event_ids,
-        section=section,
-        max_events=max_events,
-        max_workers=max_workers,
-        budget_seconds=budget_seconds,
-        rebuild_bundle=rebuild_bundle,
-    )

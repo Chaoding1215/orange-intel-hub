@@ -1,0 +1,62 @@
+[project]
+name = "orange-intel-hub"
+version = "2.0.0-dev"
+description = "Zero-database Orange Group Global Intelligence Hub"
+requires-python = ">=3.12"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.8.0",
+    "pyright>=1.1.390",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = [
+    ".venv",
+    "venv",
+    "data",
+    "frontend",
+    "deploy",
+    ".agents",
+    "docs",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+ignore = [
+    "E501",  # Existing long prompt / Chinese copy lines
+    "B008",  # FastAPI Depends/Query default calls
+    "B905",  # Legacy zip() calls without explicit strict=
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["B017", "E402"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+venvPath = "."
+venv = ".venv"
+typeCheckingMode = "basic"
+include = ["backend", "tests", "scripts"]
+exclude = [
+    "**/__pycache__",
+    ".venv",
+    "venv",
+    "data",
+    "frontend",
+    "deploy",
+]
+reportMissingImports = "error"
+reportMissingTypeStubs = "none"
+reportUnusedImport = "none"
+reportUnusedVariable = "none"
+reportOptionalSubscript = "warning"
+reportOptionalMemberAccess = "warning"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-q --strict-markers"

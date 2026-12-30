@@ -1517,7 +1517,9 @@ def test_gdrive_sdk_v3_crud_and_distributed_write_lock() -> None:
 
     # After Client A releases, lock file MUST be trashed and Client B acquires immediately
     active_locks = [
-        it for it in server.items.values() if it["name"] == ".orange_write_lock.json" and not it["trashed"]
+        it
+        for it in server.items.values()
+        if it["name"] in (".orange_write_lock.json", ".lock_feed_archive.json") and not it["trashed"]
     ]
     assert active_locks == []
     with client_b.write_lock(owner="client_b_after_release", ttl_seconds=60, wait_timeout_seconds=1.0):
@@ -1640,9 +1642,9 @@ def test_cloud_configs_cloud_run_auth_409_and_job_runner(
     assert client.get("/").status_code == 401
     assert client.get("/api/dashboard").status_code == 401
 
-    # Valid Basic Auth succeeds and ?fresh=1 works
+    # Valid Basic Auth succeeds and ?fresh=1 works (mutating requests include CSRF guard header)
     token = base64.b64encode(b"orange_admin:s3cr3t_pass").decode("ascii")
-    headers = {"Authorization": f"Basic {token}"}
+    headers = {"Authorization": f"Basic {token}", "X-OIH-Client": "1"}
     dash = client.get("/api/dashboard?fresh=1", headers=headers)
     assert dash.status_code == 200
     assert dash.json()["runtime_env"]["auth_enabled"] is True
@@ -3531,14 +3533,14 @@ def test_gdrive_write_lock_surgical_invalidation_and_404_self_heal() -> None:
                     it = server.items.get(fileId)
                     if it is None or (it["trashed"] and not (kwargs.get("body") or {}).get("trashed")):
                         raise _Http404(fileId)
-                    return base_svc.files().update(fileId=fileId, *args, **kwargs)
+                    return base_svc.files().update(*args, fileId=fileId, **kwargs)
 
                 def get_media(self, fileId: str, *args: Any, **kwargs: Any) -> Any:
                     server.download_calls += 1
                     it = server.items.get(fileId)
                     if it is None or it["trashed"]:
                         raise _Http404(fileId)
-                    return base_svc.files().get_media(fileId=fileId, *args, **kwargs)
+                    return base_svc.files().get_media(*args, fileId=fileId, **kwargs)
 
             class _WrappedService:
                 def files(self) -> _WrappedFiles:
@@ -3901,7 +3903,7 @@ def test_event_adaptive_analysis_news_and_detail_modes(
     from backend.app import create_app
     from backend.cloud_job import run_job_task
     from backend.config_utils import today_utc
-    from backend.event_analysis import clear_analysis_mem_cache, pregenerate_news_analyses
+    from backend.event_analysis import clear_analysis_mem_cache, pregenerate_event_analyses
 
     clear_analysis_mem_cache()
     today_iso = today_utc().isoformat()
@@ -4060,7 +4062,7 @@ def test_event_adaptive_analysis_news_and_detail_modes(
     client = TestClient(app)
 
     # 1. Pre-generate BOTH News & Detail analyses via scheduled job helper -> first API call & bundle hit cache immediately!
-    pregen = pregenerate_news_analyses(archive, llm_stub, isolated_settings, [e_two, e_graph, e_single], max_events=10)
+    pregen = pregenerate_event_analyses(archive, llm_stub, isolated_settings, [e_two, e_graph, e_single], max_events=10)
     assert pregen["section"] == "all"
     assert pregen["generated"] == 3
     assert pregen["failed"] == 0

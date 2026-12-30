@@ -78,20 +78,29 @@ def extract_pdf_bytes(
     *,
     max_pages: int = 35,
     max_chars: int = 45000,
+    max_bytes: int = 15 * 1024 * 1024,
 ) -> dict[str, Any]:
     """Extract clean page-delimited Markdown text & metadata from PDF bytes."""
+    empty_result: dict[str, Any] = {
+        "text": "",
+        "page_count": 0,
+        "extracted_pages": 0,
+        "title": "",
+        "published_date": None,
+        "is_pdf": False,
+    }
     if not pdf_bytes:
-        return {
-            "text": "",
-            "page_count": 0,
-            "extracted_pages": 0,
-            "title": "",
-            "published_date": None,
-            "is_pdf": False,
-        }
+        return empty_result
+    if len(pdf_bytes) > max(1, int(max_bytes)):
+        logger.warning("Skipping PDF extraction: payload size %d exceeds limit %d", len(pdf_bytes), max_bytes)
+        return empty_result
 
-    reader = PdfReader(io.BytesIO(pdf_bytes))
-    total_pages = len(reader.pages)
+    try:
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        total_pages = len(reader.pages)
+    except Exception as exc:
+        logger.warning("Corrupted or unreadable PDF payload skipped: %s", exc)
+        return empty_result
     meta_title = ""
     meta_date: str | None = None
     try:

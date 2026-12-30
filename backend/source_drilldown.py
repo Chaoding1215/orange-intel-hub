@@ -29,7 +29,6 @@ from backend.config_utils import (
     load_settings,
     normalize_terminology,
     normalize_url,
-    slugify,
 )
 from backend.llm_search_client import LLMSearchClient, SearchResult
 
@@ -312,7 +311,7 @@ class SourceDrilldownEngine:
         self,
         settings: Settings | None = None,
         archive: ArchiveEngine | None = None,
-        llm: LLMSearchClient | None = None,
+        llm: Any = None,
     ) -> None:
         self.settings = settings or load_settings()
         self.archive = archive or ArchiveEngine(self.settings)
@@ -423,8 +422,6 @@ class SourceDrilldownEngine:
     ) -> dict[str, Any]:
         """Step 1: Identify key entities (organizations/persons) and distill core consensus."""
         ctx = self._load_target_context(event_id, source_id=source_id)
-        event = ctx["event"]
-        primary_src = ctx["primary_source"]
         max_entities = max(1, min(6, int(max_entities)))
 
         if self.llm.has_gemini_key:
@@ -1157,7 +1154,6 @@ class SourceDrilldownEngine:
                 }
             )
 
-        e0 = evidence_map["E0"]
         cur_pol = polarities[-1][1] if polarities else "NEUTRAL"
         hist_pols = [p for ev, p in polarities if not ev.get("is_current_source")]
 

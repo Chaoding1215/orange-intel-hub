@@ -16,9 +16,6 @@ from typing import Any
 from urllib.parse import urlparse
 
 import feedparser
-import httpx
-import pyarrow as pa
-import pyarrow.parquet as pq
 import trafilatura
 from pydantic import BaseModel, Field
 
@@ -29,23 +26,24 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
 from backend.archive_engine import ArchiveEngine, VALID_BUS, _cosine_similarities, _extract_valid_date_str
 from backend.config_utils import (
     Settings,
-    atomic_write_jsonl,
-    atomic_write_parquet,
     load_dimensions,
     load_settings,
-    load_state,
     load_taxonomy,
     load_watchlist,
     normalize_terminology,
     parse_iso_date,
     parse_iso_datetime,
-    read_jsonl,
-    save_state,
     save_watchlist,
     today_utc,
     url_hash,
     utc_now,
     utc_now_iso,
+)
+from backend.core.security import (
+    DEFAULT_MAX_FETCH_BYTES,
+    OutboundURLBlockedError,
+    PayloadTooLargeError,
+    safe_http_fetch,
 )
 from backend.llm_search_client import LLMSearchClient, SearchResult
 from backend.pdf_extractor import extract_pdf_bytes, is_pdf_response, is_pdf_url
@@ -688,46 +686,51 @@ def fetch_article_document(
 
     html_meta: dict[str, str | None] = {"published_date": inferred_date, "page_title": None}
     try:
-        with httpx.Client(
-            timeout=httpx.Timeout(timeout, connect=8.0),
-            follow_redirects=True,
+        resp = safe_http_fetch(
+            url,
+            method="GET",
+            timeout=timeout,
+            connect_timeout=8.0,
+            max_bytes=DEFAULT_MAX_FETCH_BYTES,
+            truncate_on_limit=False,
             headers={
                 "User-Agent": (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
                 )
             },
-        ) as client:
-            resp = client.get(url)
-            if resp.status_code == 200 and resp.content:
-                ct = resp.headers.get("content-type", "")
-                if is_pdf_response(url, ct, resp.content):
-                    pdf_info = extract_pdf_bytes(resp.content)
-                    if pdf_info["text"]:
-                        return {
-                            "text": pdf_info["text"],
-                            "content_type": "pdf",
-                            "page_count": pdf_info["page_count"],
-                            "published_date": _normalize_plausible_date(pdf_info.get("published_date")) or inferred_date,
-                            "page_title": (pdf_info.get("title") or "").strip() or None,
-                        }
-                elif resp.text:
-                    html_meta = extract_html_publication_metadata(resp.text, url=str(resp.url) or url)
-                    extracted = trafilatura.extract(
-                        resp.text,
-                        url=url,
-                        output_format="markdown",
-                        include_comments=False,
-                        include_tables=True,
-                    )
-                    if extracted and len(extracted.strip()) >= max(80, len(cloud_text)):
-                        return {
-                            "text": extracted.strip(),
-                            "content_type": "html",
-                            "page_count": 0,
-                            "published_date": html_meta.get("published_date") or inferred_date,
-                            "page_title": html_meta.get("page_title"),
-                        }
+        )
+        if resp.status_code == 200 and resp.content:
+            ct = resp.headers.get("content-type", "")
+            if is_pdf_response(url, ct, resp.content):
+                pdf_info = extract_pdf_bytes(resp.content, max_bytes=DEFAULT_MAX_FETCH_BYTES)
+                if pdf_info["text"]:
+                    return {
+                        "text": pdf_info["text"],
+                        "content_type": "pdf",
+                        "page_count": pdf_info["page_count"],
+                        "published_date": _normalize_plausible_date(pdf_info.get("published_date")) or inferred_date,
+                        "page_title": (pdf_info.get("title") or "").strip() or None,
+                    }
+            elif resp.text:
+                html_meta = extract_html_publication_metadata(resp.text, url=resp.url or url)
+                extracted = trafilatura.extract(
+                    resp.text,
+                    url=url,
+                    output_format="markdown",
+                    include_comments=False,
+                    include_tables=True,
+                )
+                if extracted and len(extracted.strip()) >= max(80, len(cloud_text)):
+                    return {
+                        "text": extracted.strip(),
+                        "content_type": "html",
+                        "page_count": 0,
+                        "published_date": html_meta.get("published_date") or inferred_date,
+                        "page_title": html_meta.get("page_title"),
+                    }
+    except (OutboundURLBlockedError, PayloadTooLargeError) as exc:
+        logger.warning("Blocked or oversized outbound fetch for %s: %s", url, exc)
     except Exception as exc:
         logger.debug("fetch_article_document failed for %s: %s", url, exc)
 
@@ -996,7 +999,7 @@ class IntelCollector:
         self,
         settings: Settings | None = None,
         archive: ArchiveEngine | None = None,
-        llm_client: LLMSearchClient | None = None,
+        llm_client: Any = None,
     ) -> None:
         self.settings = settings or load_settings()
         self.archive = archive or ArchiveEngine(self.settings)
@@ -1366,7 +1369,6 @@ class IntelCollector:
             # Phase A: Deterministic source-quality & noise gate (skip already verified+enriched events to avoid redundant Drive snapshot reads)
             kept: list[dict[str, Any]] = []
             month_pruned_ids: set[str] = set()
-            month_modified = False
             for ev in records:
                 if ev.get("source_channel") == "PRIVATE_LOCAL":
                     ev.setdefault("info_density_score", 80)
@@ -1583,7 +1585,7 @@ class IntelCollector:
         ]
         if not skip_cross_link_phase and len(embedded_refs) >= 2:
             mat = np.vstack([x[3] for x in embedded_refs]).astype(np.float32)
-            for i, (ym_i, idx_i, ev_i, vec_i) in enumerate(embedded_refs):
+            for i, (ym_i, _idx_i, ev_i, vec_i) in enumerate(embedded_refs):
                 if allowed_ids is not None and str(ev_i.get("event_id") or "") not in allowed_ids:
                     continue
                 if len(ev_i.get("sources") or []) >= max_sources_per_card:
@@ -2355,67 +2357,72 @@ class IntelCollector:
         keywords = bu_cfg.get("keywords") or []
         executives = bu_cfg.get("executives") or []
 
-        with httpx.Client(
-            timeout=httpx.Timeout(15.0, connect=8.0),
-            follow_redirects=True,
-            headers={"User-Agent": "OrangeIntelHub/1.0 (+local-collector)"},
-        ) as client:
-            for feed_url in bu_cfg.get("rss_seeds") or []:
-                is_gnews = "news.google.com/rss" in feed_url
-                try:
-                    resp = client.get(feed_url)
-                    if resp.status_code != 200:
-                        logger.warning("RSS %s returned status %d", feed_url, resp.status_code)
+        for feed_url in bu_cfg.get("rss_seeds") or []:
+            is_gnews = "news.google.com/rss" in feed_url
+            try:
+                resp = safe_http_fetch(
+                    feed_url,
+                    method="GET",
+                    timeout=15.0,
+                    connect_timeout=8.0,
+                    max_bytes=DEFAULT_MAX_FETCH_BYTES,
+                    truncate_on_limit=False,
+                    headers={"User-Agent": "OrangeIntelHub/1.0 (+local-collector)"},
+                )
+                if resp.status_code != 200:
+                    logger.warning("RSS %s returned status %d", feed_url, resp.status_code)
+                    continue
+                parsed = feedparser.parse(resp.content)
+                feed_title = (parsed.feed.get("title") or urlparse(feed_url).netloc).strip()
+                taken = 0
+                for entry in parsed.entries[:20]:
+                    link = (entry.get("link") or "").strip()
+                    title = (entry.get("title") or "").strip()
+                    summary_html = (entry.get("summary") or entry.get("description") or "").strip()
+                    summary_clean = re.sub(r"<[^>]+>", " ", summary_html)
+                    summary_clean = re.sub(r"\s+", " ", summary_clean).strip()
+
+                    if not link or not title:
                         continue
-                    parsed = feedparser.parse(resp.content)
-                    feed_title = (parsed.feed.get("title") or urlparse(feed_url).netloc).strip()
-                    taken = 0
-                    for entry in parsed.entries[:20]:
-                        link = (entry.get("link") or "").strip()
-                        title = (entry.get("title") or "").strip()
-                        summary_html = (entry.get("summary") or entry.get("description") or "").strip()
-                        summary_clean = re.sub(r"<[^>]+>", " ", summary_html)
-                        summary_clean = re.sub(r"\s+", " ", summary_clean).strip()
 
-                        if not link or not title:
+                    # Extract real publisher name from Google News <source> tag
+                    source_name = feed_title
+                    if is_gnews:
+                        src_obj = entry.get("source")
+                        if isinstance(src_obj, dict) and src_obj.get("title"):
+                            source_name = str(src_obj["title"]).strip()
+                        elif " - " in title:
+                            parts = title.rsplit(" - ", 1)
+                            title, source_name = parts[0].strip(), parts[1].strip()
+
+                    pub_iso: str | None = None
+                    tm = entry.get("published_parsed") or entry.get("updated_parsed")
+                    if tm:
+                        pub_dt = datetime.fromtimestamp(calendar.timegm(tm), tz=timezone.utc)
+                        if pub_dt < cutoff_dt:
                             continue
+                        pub_iso = pub_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-                        # Extract real publisher name from Google News <source> tag
-                        source_name = feed_title
-                        if is_gnews:
-                            src_obj = entry.get("source")
-                            if isinstance(src_obj, dict) and src_obj.get("title"):
-                                source_name = str(src_obj["title"]).strip()
-                            elif " - " in title:
-                                parts = title.rsplit(" - ", 1)
-                                title, source_name = parts[0].strip(), parts[1].strip()
+                    if not _is_orange_keyword_hit(f"{title} {summary_clean}", keywords, executives):
+                        continue
 
-                        pub_iso: str | None = None
-                        tm = entry.get("published_parsed") or entry.get("updated_parsed")
-                        if tm:
-                            pub_dt = datetime.fromtimestamp(calendar.timegm(tm), tz=timezone.utc)
-                            if pub_dt < cutoff_dt:
-                                continue
-                            pub_iso = pub_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-                        if not _is_orange_keyword_hit(f"{title} {summary_clean}", keywords, executives):
-                            continue
-
-                        candidates.append(
-                            SearchResult(
-                                title=title,
-                                url=link,
-                                snippet=summary_clean[:1000],
-                                source_name=source_name,
-                                published_at=pub_iso,
-                                provider="google_news_rss" if is_gnews else "rss",
-                            )
+                    candidates.append(
+                        SearchResult(
+                            title=title,
+                            url=link,
+                            snippet=summary_clean[:1000],
+                            source_name=source_name,
+                            published_at=pub_iso,
+                            provider="google_news_rss" if is_gnews else "rss",
                         )
-                        taken += 1
-                        if taken >= max_per_feed:
-                            break
-                except Exception as exc:
-                    logger.warning("Failed fetching RSS %s for BU %s: %s", feed_url, bu_code, exc)
+                    )
+                    taken += 1
+                    if taken >= max_per_feed:
+                        break
+            except (OutboundURLBlockedError, PayloadTooLargeError) as exc:
+                logger.warning("Blocked or oversized RSS feed %s for BU %s: %s", feed_url, bu_code, exc)
+            except Exception as exc:
+                logger.warning("Failed fetching RSS %s for BU %s: %s", feed_url, bu_code, exc)
         return candidates
 
     def _call_web_search(self, query: str, **kwargs: Any) -> list[SearchResult]:
@@ -4432,7 +4439,7 @@ class IntelCollector:
                         if len(ym) == 7:
                             if ym not in month_cache:
                                 month_cache[ym] = {
-                                    e.get("event_id"): e
+                                    str(e["event_id"]): e
                                     for e in self.archive.read_month_events(ym)
                                     if e.get("event_id")
                                 }
