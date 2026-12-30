@@ -1,17 +1,17 @@
-# Orange Intel Hub — Project Always-On Rules
+# Project Guardrails (orange-intel-hub)
 
-## 1. 新对话首轮自动对齐（强制）
-- 每次新对话第 1 轮，先读取 `.agents/CONTEXT_SNAPSHOT.md` 对齐当前阶段、分支拓扑与待办（严禁一上来全量扫描 `git log` 或遍历整个代码库）。
-- 确认本地分支位于 `dev`；运行环境已由 `.agents/environment.json` 自动执行 `bash scripts/setup_dev_env.sh` 准备就绪（需要复核时可幂等重跑）。
+## Session Lifecycle & Branch / Drive Red Lines
+- 首轮必读 `.agents/CONTEXT_SNAPSHOT.md`、`docs/LESSONS.md` 与 `docs/REFACTOR_BLUEPRINT.md` 当前目标 Phase；严禁开局全库盲扫。
+- **施工分支锁死**：重构在 `refactor/v2-arch-convergence`（基于 `dev`）按 Phase 顺序推进；每次会话仅执行当前指定 Phase，严禁跨 Phase 编码。
+- **发布与云盘红线**：遵循 `dev → staging → main`（纯文档变更带 `[skip ci]`）；**未经用户明确确认严禁合入 `main`**；默认仅读写 Staging Drive（`1j535_FIqoE1I0unCu1wdT-aV7AVD1pu4`），**严禁写入 Production Drive（`1-Qf4RhHtfGlIeHD-iw5gAuG2fQWGZ6qF`）**。
 
-## 2. 分支与 CI/CD 红线（强制）
-- 所有开发保持在 `dev`；改动通过 PR 合入 `staging` 验证（三层稳定拓扑：`dev` → `staging` → `main`）。
-- **未经用户明确确认，严禁合入或直推 `main`**；严禁删除 `dev` 或 `staging` 分支。
-- 无应用代码变更（仅改文档/快照/脚本等）合并到 `staging` 或 `main` 时，必须在提交信息、PR 标题及 PR 合并提交的 `--subject`/`--body` 中包含 `[skip ci]`，避免误触发 GCP Cloud Build。
+## Architecture & Security Hard Lines
+- **零数据库与 100% 真实溯源**：严禁引入 PostgreSQL/MySQL/SQLite；所有 `original_url` 必须由抓取/搜索 API 硬编码透传，严禁 LLM 生成或改写 URL。
+- **三轴分类单一真源 (SSOT)**：业务板块 (`BU`)、信源渠道 (`source_channel`) 与内容维度 (`dimensions`) 统一由 `config/` 声明并通过 API 下发，严禁在前后端新增硬编码枚举。
+- **五大横切契约**：新/改功能必须复用 `TaskRunner`、`EventContextLoader`、`RecallPipeline`、`SegmentedLock + ArchiveBatchWriter` 与前端 `WorkbenchShell`；所有网络抓取与 LLM 推理必须在云端写锁**之外**执行，锁内仅做批量落盘，且读取异常必须显式抛出，严禁吞异常回退空列表/种子覆写云盘。
+- **安全与异构兼容**：外发 URL/Webhook 强制经 `validate_safe_outbound_url()` 拦截私网与 Metadata IP，抓取与上传强制字节流上限；严禁篡改宿主机 `~/.bashrc`、硬编码本地路径或提交 `.env*`/`token.json`；多主题仅用 `/assets/css/tokens.css` 语义令牌（禁硬编码 Hex 色值）。
+- **模块健康红线**：新建或拆分后的源码单文件软上限 `<= 550` 行（硬上限 `<= 650` 行）。
 
-## 3. 数据隔离与架构红线（强制）
-- **Google Drive 隔离**：默认仅读写 Staging Drive（`orange-intel-hub-data-staging` / `1j535_FIqoE1I0unCu1wdT-aV7AVD1pu4`）；Production Drive（`orange-intel-hub-data` / `1-Qf4RhHtfGlIeHD-iw5gAuG2fQWGZ6qF`）未经明确授权严禁写入。
-- **架构纪律**：零数据库双轨文件架构（禁引 PostgreSQL/MySQL/SQLite）；100% 真实信源 URL 透传（严禁 LLM 伪造 URL）；文件写入遵循 `.tmp` + `os.replace()` 原子替换；详细操作遵循 `orange-intel-ops` 与 `orange-intel-context` 技能。
-
-## 4. 阶段收尾快照（强制）
-- 完成重要里程碑、合并 PR 或准备新开对话前，更新 `.agents/context_focus.json` 并运行 `python3 scripts/update_context_snapshot.py` 原子覆写 `.agents/CONTEXT_SNAPSHOT.md`（严禁写入任何密钥或 Token）。
+## Verification & Project Skills Discipline
+- **实证铁律**：最终代码改动后，必须亲眼看到 `ruff check`、`pyright`、`pytest`（含 `StorageContractTest`）及前端 JS 静态/冒烟检查真实退出码为 `0`，方可宣称完成。
+- 同一问题连续报错超 2 轮立即启用 `phase-debug`；每 Phase 提交前必跑 `spec-review` 双轴自查；`git commit` 后运行 `handoff-learn` 更新 `docs/LESSONS.md` 并执行 `python3 scripts/update_context_snapshot.py`，随后新开干净会话进入下一 Phase（每 2 Phase 按需跑 `arch-check`）。
