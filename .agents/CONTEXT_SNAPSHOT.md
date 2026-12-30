@@ -1,6 +1,6 @@
 # Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)
 
-> **Last Overwritten**: `2026-12-30 17:17 UTC` | **Remote Sync**: `local-only` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
+> **Last Overwritten**: `2026-12-30 17:25 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
 
 ## 1. 当前焦点与待办 (Active Focus)
 - **当前阶段**: v2 架构收敛重构 Phase 1 已在 dev 分支验收提交（276e901，基线 bdc42da）：完成 Drop 资产清理、单实例部署锁定（--max-instances=1）、setup_dev_env.sh 去 ~/.bashrc 改造、pyproject.toml 静态门禁（ruff 0错 + pyright 0错）、backend/core/security.py（SSRF/重定向/15MB流式抓取/10MB上传/CORS白名单/Basic Auth CSRF守卫）、backend/storage/ 模块化拆分（3域分段锁 + ArchiveBatchWriter 单次批写 + 细粒度缓存锁 + 默认禁用本机插件 token.json + 显式 StorageReadError 防吞异常毁库），全量 82/82 后端单测（含 Local+FakeDrive 对称契约与 SSRF 套件）+ 前端 JS 语法全绿
@@ -9,9 +9,9 @@
 - **下一步**: 全阶段验收后经 dev -> staging 预发验证，获用户明确确认再合入 main
 
 ## 2. 分支与发布拓扑 (Live Git & Runtime State)
-- **本地当前分支**: `dev`（工作区: `2 uncommitted file(s)`）
-- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）；`dev` 领先 `origin/staging` 3 个提交
-- **`dev`**: `276e901 refactor(phase1): harden storage segmented locks, batch writer, security guards and static gates`
+- **本地当前分支**: `dev`（工作区: `clean`）
+- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）；`dev` 领先 `origin/staging` 4 个提交
+- **`dev`**: `2727fc8 chore(phase1): update lessons and context snapshot [skip ci]`
 - **`origin/staging`**: `dd769e0 Merge pull request from Chaoding1215/dev [skip ci]`
 - **`origin/main`**: `3393ecb Merge pull request from Chaoding1215/staging`
 - **测试与语法**: Backend `available (tests/test_backend_core.py)` | Frontend JS `OK (node --check, 2 script block)`
@@ -20,6 +20,7 @@
 - **Production Drive Health**: 66 active cards (36 active_14d + 30 cooling_30d), 268 sources, 0 errors, remediated 2026-12-24 dates/merges/historical archives (analysis_bundle_30d ready=59/66)
 
 ### `dev` 领先 `origin/staging` 的提交
+- `2727fc8 chore(phase1): update lessons and context snapshot [skip ci]`
 - `276e901 refactor(phase1): harden storage segmented locks, batch writer, security guards and static gates`
 - `bdc42da chore: bootstrap v2 refactor blueprint and plan b+ guardrails [skip ci]`
 - `131e0bd chore(context): update snapshot after releasing PR #45/#46 [skip ci]`
