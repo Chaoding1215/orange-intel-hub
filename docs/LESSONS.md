@@ -4,7 +4,8 @@
 
 ## Cloud Run & Deployment Topology
 - **单实例与请求后 CPU 节流**：Cloud Run Service 保持 `min-instances=0` + `max-instances=1`；HTTP 响应返回后容器 CPU 会被节流甚至回收，严禁在 `BackgroundTasks` 或脱离请求生命周期的线程中长持 Google Drive 分布式写锁。
-- **健康探针与无 Node 容器**：Google Frontend 保留 `/healthz` 路径，外部探针统一用 `/health`；生产 Python 镜像不含 `node`，`pytest` 内联前端语法探针须对 `shutil.which("node")` 做优雅跳过并在独立 CI 步骤校验。
+- **健康探针与无 Node 容器**：Google Frontend 保留 `/healthz` 路径，外部探针统一用 `/health`；生产 Python 镜像不含 `node`，`pytest` 内联前端语法探针须对 `shutil.which("node")` 做优雅跳过，并由 Cloud Build 独立 `node:22-slim` 步骤校验 `frontend/js/**/*.js`。
+- **Cloud Build 容器门禁转义与路径**：Cloud Build YAML `args:` 中的 Bash 变量/命令替换须写成 `$${VAR}` / `$$(cmd)` 防误解析为 Substitution；容器内无 `.venv` 且 `pytest` 直接脚本不加 CWD，须用 `pyright --pythonpath "$$(which python)"` 与 `python -m pytest` 执行。
 - **纯文档提交防误触构建**：仅修改文档/快照合并至 `staging` 或 `main` 时，提交信息与 PR 合并标题/正文必须带 `[skip ci]`，避免浪费 Cloud Build 额度与滚动重启服务。
 - **NumPy 2.4+ 破坏 Numba/UMAP**：`numpy>=2.6` 移除了 `np.row_stack`/`np.trapz`/`np.in1d` 会导致 `numba 0.63` + `umap-learn` 导入崩溃 -> `requirements.txt` 须保留 `numpy>=2.0.0,<2.4.0` 上界直至 `numba` 正式兼容。
 

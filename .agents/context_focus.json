@@ -1,9 +1,9 @@
 {
-  "active_milestone": "v2 架构收敛重构 Phase 3 已在 dev 分支验收提交（e246760）：完成零重抓两阶段存量维度回填（backend/archive/dimension_retagger.py + POST /api/dimensions/reclassify 与 /async TaskRunner + ArchiveBatchWriter 单次原子写回 events.jsonl & active_30d.json + event_analysis 排序 dimensions 指纹联动）、平滑增量重聚类（backend/archive/clustering.py + cluster_helpers.py + 瘦身 retrieval_cluster.py 224L：锁外计算、analytics_budget 短锁、稳态簇 Jaccard>=0.90 零 LLM 复用与防降级覆写、内存 dimension_lens_alpha 融合且原始 embeddings.parquet SHA256 不变）、预算样本数统一接入 EventContextLoader 与 dimension_reclassify 精算门控，并将 6,144L tests/test_backend_core.py 按域拆分为 tests/conftest.py + 7 个清晰测试模块（含 test_arch_guardrails.py 机械守卫）；所有新建/重构后端模块 <=533L，ruff/pyright/node --check/pytest 全量 98/98 全绿",
+  "active_milestone": "v2 架构收敛重构 Phase 1–4 已在 dev 分支全量收官（Phase 4 提交 24eed8d）：完成 /assets/css/tokens.css 语义 Design Token（light/dark 双主题 + .viz-canvas-scope，业务视图零裸 Hex）、6 个页面零构建原生 ES Modules 拆解（frontend/ 下全部 37 个 .html/.css/.js 文件均 <= 549L）、/assets/js/core/ 横切底座（api.js CSRF+409、taxonomy-store.js 零硬编码三轴分类、GlobalJobDock 跨页任务托盘移除 drilldown 重复轮询器、workbench-shell.js 契约 5）、Phase 3 存量维度回填与维度透镜平滑重聚类 UI 接线、/assets/{asset_path:path} 防穿越静态路由与 /favicon.ico、全栈 test_arch_guardrails.py 与 Cloud Build 前后端静态门禁；ruff/pyright/node --check/103 项 pytest 全绿且通过本地 6 页面 + 深色主题 + 三档响应式浏览器冒烟",
   "staging_ahead_of_main_summary": [],
   "pending_next_steps": [
-    "在新会话的 dev 分支执行 Phase 4 前端工程收官（/assets/css/tokens.css 语义 Design Token 清零硬编码 Hex、/assets/js/core/ WorkbenchShell & GlobalJobDock 跨页任务托盘、巨型 HTML 拆解为原生 ES Modules、自定义维度回填与维度透镜重聚类 UI 开关、以及 Cloud Build 全套前后端静态门禁）",
-    "Phase 4 验收提交后可按需执行一次只读 arch-check 全站体检，随后经 dev -> staging 预发验证，获用户明确确认再合入 main"
+    "等待用户审阅 Phase 1–4 完整改动并确认推送 dev / 发起 dev -> staging PR 进行 Staging Cloud Run 与 Staging Drive 预发联调",
+    "Staging 预发验收通过并获用户明确确认后，再推进 staging -> main 生产发布"
   ],
   "production_state": {
     "cloud_run_revision": "PR #46 merged to main (3393ecb, 2026-12-24; daily freshness hard gates, metadata date extraction & configurable Gemini Grounding policy on top of PR #44)",
