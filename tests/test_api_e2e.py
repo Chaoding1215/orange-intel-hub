@@ -991,38 +991,71 @@ def test_standalone_frontend_pages_and_event_detail_api(isolated_settings: Setti
     app = create_app(settings=isolated_settings, llm_client=DeterministicStubLLM())
     client = TestClient(app)
 
-    # 1. All 5 standalone HTML pages and .html aliases return 200
+    # 1. All 6 HTML pages (main + 5 standalone subpages + .html aliases) return 200 and link semantic tokens + ES modules
+    idx_resp = client.get("/")
+    assert idx_resp.status_code == 200
+    assert "/assets/css/tokens.css" in idx_resp.text
+    assert "/assets/css/common.css" in idx_resp.text
+    assert "/assets/js/dashboard/app.js" in idx_resp.text
+    assert 'id="async-job-dock"' in idx_resp.text
+    assert 'id="cluster-lens-alpha"' in idx_resp.text
+    assert 'id="btn-dim-reclassify"' in idx_resp.text
+    for forbidden_id in ('id="audit-drawer"', 'id="modal-private"', 'id="modal-brief"', 'id="modal-drilldown"'):
+        assert forbidden_id not in idx_resp.text
+
     page_checks = [
-        ("/analysis", "/analysis.html", "展开研判"),
-        ("/drilldown", "/drilldown.html", "定向钻取"),
-        ("/audit", "/audit.html", "信源审计"),
-        ("/brief", "/brief.html", "简报"),
-        ("/private", "/private.html", "私有"),
+        ("/analysis", "/analysis.html", "展开研判", "/assets/js/subpages/analysis-app.js"),
+        ("/drilldown", "/drilldown.html", "定向钻取", "/assets/js/subpages/drilldown-app.js"),
+        ("/audit", "/audit.html", "信源审计", "/assets/js/subpages/audit-app.js"),
+        ("/brief", "/brief.html", "简报", "/assets/js/subpages/brief-app.js"),
+        ("/private", "/private.html", "私有", "/assets/js/subpages/private-app.js"),
     ]
-    for clean_path, html_path, marker in page_checks:
+    for clean_path, html_path, marker, module_src in page_checks:
         r1 = client.get(clean_path)
         assert r1.status_code == 200, f"{clean_path} failed: {r1.status_code}"
         assert marker in r1.text
-        assert "/assets/common.css" in r1.text
-        assert "/assets/common.js" in r1.text
+        assert "/assets/css/tokens.css" in r1.text
+        assert "/assets/css/common.css" in r1.text
+        assert module_src in r1.text
+        assert 'id="async-job-dock"' in r1.text
         r2 = client.get(html_path)
         assert r2.status_code == 200
         assert r2.text == r1.text
 
-    # 2. Index page is decoupled from those 5 workbenches/modals
-    idx_resp = client.get("/")
-    assert idx_resp.status_code == 200
-    for forbidden_id in ('id="audit-drawer"', 'id="modal-private"', 'id="modal-brief"', 'id="modal-drilldown"'):
-        assert forbidden_id not in idx_resp.text
+    # 2. Health probes remain intact
+    assert client.get("/health").status_code == 200
+    assert client.get("/healthz").status_code == 200
 
-    # 3. Shared assets work and block arbitrary filenames
-    css_resp = client.get("/assets/common.css")
-    assert css_resp.status_code == 200
-    assert "text/css" in css_resp.headers["content-type"]
-    js_resp = client.get("/assets/common.js")
-    assert js_resp.status_code == 200
-    assert "javascript" in js_resp.headers["content-type"]
-    assert client.get("/assets/index.html").status_code == 404
+    # 3. Nested static CSS / ES Module assets return 200 with standard MIME types; path traversal & forbidden extensions blocked
+    for css_url in ("/assets/css/tokens.css", "/assets/css/common.css", "/assets/css/dashboard.css", "/assets/css/subpages.css"):
+        css_resp = client.get(css_url)
+        assert css_resp.status_code == 200, f"{css_url} failed"
+        assert "text/css" in css_resp.headers["content-type"]
+
+    for js_url in (
+        "/assets/js/core/api.js",
+        "/assets/js/core/taxonomy-store.js",
+        "/assets/js/core/job-dock.js",
+        "/assets/js/core/workbench-shell.js",
+        "/assets/js/dashboard/app.js",
+        "/assets/js/subpages/analysis-app.js",
+    ):
+        js_resp = client.get(js_url)
+        assert js_resp.status_code == 200, f"{js_url} failed"
+        assert "javascript" in js_resp.headers["content-type"]
+
+    for blocked_url in (
+        "/assets/index.html",
+        "/assets/common.js",
+        "/assets/../pyproject.toml",
+        "/assets/js/../../pyproject.toml",
+        "/assets/js/%2e%2e/%2e%2e/pyproject.toml",
+        "/assets/css/..%2findex.html",
+        "/assets/js\\core\\api.js",
+        "/assets/js/core/api.py",
+    ):
+        blocked_resp = client.get(blocked_url)
+        assert blocked_resp.status_code in (400, 404), f"Expected 404/400 for {blocked_url}, got {blocked_resp.status_code}"
 
     # 4. Fast single-event detail endpoint works and 404s on missing ID
     ev_resp = client.get(f"/api/events/{eid}")
@@ -1036,16 +1069,27 @@ def test_standalone_frontend_pages_and_event_detail_api(isolated_settings: Setti
 
 
 def test_same_tab_navigation_and_instant_return_wiring() -> None:
-    """Verify all 5 standalone pages use same-tab navigation, BFCache/sessionStorage instant return, and v5 analysis UI rules."""
+    """Verify modular WorkbenchShell, cross-page GlobalJobDock, same-tab navigation, and v5 analysis UI rules."""
     frontend_dir = DEFAULT_BASE_DIR / "frontend"
-    common_js = (frontend_dir / "common.js").read_text(encoding="utf-8")
-    index_html = (frontend_dir / "index.html").read_text(encoding="utf-8")
+    shell_js = (frontend_dir / "js" / "core" / "workbench-shell.js").read_text(encoding="utf-8")
+    api_js = (frontend_dir / "js" / "core" / "api.js").read_text(encoding="utf-8")
+    job_dock_js = (frontend_dir / "js" / "core" / "job-dock.js").read_text(encoding="utf-8")
+    dash_app_js = (frontend_dir / "js" / "dashboard" / "app.js").read_text(encoding="utf-8")
+    card_tpl_js = (frontend_dir / "js" / "dashboard" / "feed-card-template.js").read_text(encoding="utf-8")
     analysis_html = (frontend_dir / "analysis.html").read_text(encoding="utf-8")
+    analysis_app_js = (frontend_dir / "js" / "subpages" / "analysis-app.js").read_text(encoding="utf-8")
+    analysis_render_js = (frontend_dir / "js" / "subpages" / "analysis-render.js").read_text(encoding="utf-8")
+    analysis_share_js = (frontend_dir / "js" / "subpages" / "analysis-share.js").read_text(encoding="utf-8")
+    analysis_canvas_js = (frontend_dir / "js" / "subpages" / "analysis-share-canvas.js").read_text(encoding="utf-8")
+    analysis_css = (frontend_dir / "css" / "subpage-analysis.css").read_text(encoding="utf-8")
+    drilldown_app_js = (frontend_dir / "js" / "subpages" / "drilldown-app.js").read_text(encoding="utf-8")
 
-    # common.js defaults to same-tab navigation (newTab = false) and exposes cache/back/bundle helpers
+    # Core CSRF header & WorkbenchShell defaults to same-tab navigation (newTab = false)
+    assert "X-OIH-Client" in api_js
+    assert "mountGlobalJobDock" in job_dock_js and "registerAsyncJob" in job_dock_js
     for fn in ("openAnalysisPage", "openAuditPage", "openDrilldownPage", "openBriefPage", "openPrivatePage"):
-        assert f"{fn}(" in common_js
-        assert "newTab = true" not in common_js
+        assert f"export function {fn}(" in shell_js
+        assert "newTab = true" not in shell_js
     for helper in (
         "goBackToDashboard",
         "saveDashboardCache",
@@ -1060,65 +1104,67 @@ def test_same_tab_navigation_and_instant_return_wiring() -> None:
         "patchCachedBundleAnalysis",
         "cacheAuditDoc",
         "getCachedAuditDoc",
+        "initWorkbenchShell",
     ):
-        assert helper in common_js
+        assert helper in shell_js
 
-    # index.html never passes newTab=true for standalone pages, wires boot cache + pageshow sync + bundle prefetch
-    assert "openAnalysisPage(eventId, ev, false)" in index_html
-    assert "openAuditPage(eventId, ev, false)" in index_html
-    assert 'openDrilldownPage(eventId || "", presetSourceId || "", presetDrilldownId || "", ev, false)' in index_html
-    assert "openPrivatePage(false)" in index_html
-    assert "openBriefPage(" in index_html
-    assert ", true)" not in "\n".join(
-        ln for ln in index_html.splitlines() if "window.OIH.open" in ln
-    )
-    assert "bootDashboard()" in index_html
-    assert 'addEventListener("pageshow"' in index_html
-    assert "prefetchAnalysisBundle" in index_html
-    assert "/api/analysis/bundle" in index_html
-    # Main dashboard cards follow compact scanning: omit strategic significance/impact boxes and quote boxes
-    assert 'class="insight-grid"' not in index_html
-    assert 'class="evidence-box"' not in index_html
+    # Dashboard app.js wires same-tab navigation, boot cache, pageshow sync & bundle prefetch
+    assert "navAnalysisPage(eventId, ev, false)" in dash_app_js
+    assert "navAuditPage(eventId, ev, false)" in dash_app_js
+    assert 'navDrilldownPage(eventId || "", presetSourceId || "", presetDrilldownId || "", ev, false)' in dash_app_js
+    assert "navPrivatePage(false)" in dash_app_js
+    assert "bootDashboard()" in dash_app_js
+    assert 'addEventListener("pageshow"' in dash_app_js
+    assert "prefetchAnalysisBundle" in dash_app_js
+    assert "/api/analysis/bundle" in dash_app_js
+    # Main dashboard cards follow compact scanning
+    assert 'class="insight-grid"' not in card_tpl_js
+    assert 'class="evidence-box"' not in card_tpl_js
 
-    # All 5 standalone pages wire OIH.goBackToDashboard for instant return
+    # Drilldown subpage removed standalone pollDrilldownJob and delegates to GlobalJobDock
+    assert "pollDrilldownJob" not in drilldown_app_js
+    assert "registerAsyncJob" in drilldown_app_js
+    assert "subscribeJobEvents" in drilldown_app_js
+
+    # All 5 standalone subpages wire WorkbenchShell back navigation hook
     for fname in ("analysis.html", "audit.html", "drilldown.html", "brief.html", "private.html"):
         html = (frontend_dir / fname).read_text(encoding="utf-8")
-        assert "OIH.goBackToDashboard(event)" in html, f"{fname} missing OIH.goBackToDashboard(event)"
+        assert 'data-oih-back="1"' in html, f"{fname} missing data-oih-back='1'"
 
-    # analysis.html v5 UI guarantees: 0ms bundle hydrate, single-call fallback, no superset translation, 对照 tab, share card
-    assert "SUPERSET_TRANSLATION" not in analysis_html
-    assert "一屏要点" not in analysis_html
-    assert "MULTI_SOURCE_GRAPH" in analysis_html
-    assert "MULTI_SOURCE_LIST" in analysis_html
-    assert "SINGLE_SOURCE_DETAIL" in analysis_html
-    assert "outlook-kw-pill" in analysis_html
-    assert 'if (STATE.activeTab !== "news") return "";' in analysis_html
-    assert "switchModeTab('detail')\">对照" in analysis_html
-    assert "getCachedBundleAnalysis" in analysis_html
-    assert "loadAllAnalysis" in analysis_html
-    assert "每日批处理预生成" in analysis_html
+    # Analysis subpage v5 UI guarantees across modular HTML + JS + CSS
+    analysis_all = "\n".join([analysis_html, analysis_app_js, analysis_render_js, analysis_share_js, analysis_canvas_js, analysis_css])
+    assert "SUPERSET_TRANSLATION" not in analysis_all
+    assert "一屏要点" not in analysis_all
+    assert "MULTI_SOURCE_GRAPH" in analysis_render_js
+    assert "MULTI_SOURCE_LIST" in analysis_app_js
+    assert "SINGLE_SOURCE_DETAIL" in analysis_render_js
+    assert "outlook-kw-pill" in analysis_render_js
+    assert 'if (activeTab !== "news") return "";' in analysis_render_js
+    assert "switchModeTab('detail')\">对照" in analysis_app_js
+    assert "getCachedBundleAnalysis" in analysis_app_js
+    assert "loadAllAnalysis" in analysis_app_js
+    assert "每日批处理预生成" in analysis_app_js
     assert "📤 卡片分享" in analysis_html
     assert 'id="share-card-modal"' in analysis_html
     assert 'id="share-card-pure"' in analysis_html
     assert 'id="btn-share-screenshot"' in analysis_html
     assert "shareCardScreenshot()" in analysis_html
-    assert "renderPureShareCardToPngBlob" in analysis_html
-    assert "ClipboardItem" in analysis_html
-    assert "resolveHeadlineQuote" in analysis_html
-    assert "主源链接" in analysis_html
-    # Consensus items must stack vertically so numerous confirming sources never squeeze statement text
-    assert ".compare-hub-confirm-tags" not in analysis_html
-    assert "flex-direction: column;" in analysis_html[analysis_html.index(".compare-hub-item {"):analysis_html.index(".compare-hub-body {")]
-    assert "renderConsensusItemsHtml" in analysis_html
-    assert "toggleConsensusSources" in analysis_html
-    assert "compare-hub-confirm-bar" in analysis_html
-    assert "confirm-src-toggle" in analysis_html
-    assert "confirm-src-tag.is-extra" in analysis_html
+    assert "renderPureShareCardToPngBlob" in analysis_canvas_js
+    assert "ClipboardItem" in analysis_canvas_js
+    assert "resolveHeadlineQuote" in analysis_render_js
+    assert "主源链接" in analysis_share_js
+    assert ".compare-hub-confirm-tags" not in analysis_all
+    assert "flex-direction: column;" in analysis_css[analysis_css.index(".compare-hub-item {") : analysis_css.index(".compare-hub-body {")]
+    assert "renderConsensusItemsHtml" in analysis_render_js
+    assert "toggleConsensusSources" in analysis_render_js
+    assert "compare-hub-confirm-bar" in analysis_render_js
+    assert "confirm-src-toggle" in analysis_render_js
+    assert "confirm-src-tag.is-extra" in analysis_css
 
 
 def test_focus_priority_inserted_merged_split_and_date_span_api(isolated_settings: Settings) -> None:
     """Verify Req 3: daily inserted/merged batch split in /api/dashboard, earliest/latest source dates,
-    and frontend selectDefaultDailyFeedOrder & computeCardDateDisplay behavior via Node.js."""
+    and modular frontend selectDefaultDailyFeedOrder & computeCardDateDisplay behavior via Node.js."""
     import re
     import subprocess
     from fastapi.testclient import TestClient
@@ -1255,15 +1301,17 @@ def test_focus_priority_inserted_merged_split_and_date_span_api(isolated_setting
     assert by_id[inserted_id]["earliest_source_date"] == d0
     assert by_id[inserted_id]["latest_source_date"] == d0
 
-    # Verify frontend contract assertions in Python, and execute the live Node.js probe when node is available
-    html_path = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
-    html_text = html_path.read_text(encoding="utf-8")
-    m_date = re.search(r"(function computeCardDateDisplay\([\s\S]*?)\n\n    function renderSingleEventCardHtml", html_text)
-    m_order = re.search(r"(function selectDefaultDailyFeedOrder\([\s\S]*?)\n\n    function renderLiveFeed", html_text)
+    # Verify modular frontend contract in Python, and execute the live Node.js probe when node is available
+    feed_cards_path = Path(__file__).resolve().parent.parent / "frontend" / "js" / "dashboard" / "feed-cards.js"
+    card_tpl_path = Path(__file__).resolve().parent.parent / "frontend" / "js" / "dashboard" / "feed-card-template.js"
+    feed_js = feed_cards_path.read_text(encoding="utf-8")
+    tpl_js = card_tpl_path.read_text(encoding="utf-8")
+    m_date = re.search(r"export (function computeCardDateDisplay\([\s\S]*?)\n\nexport function selectDefaultDailyFeedOrder", feed_js)
+    m_order = re.search(r"export (function selectDefaultDailyFeedOrder\([\s\S]*?)\n\n/\*", feed_js)
     assert m_date and m_order
     assert "isTodayDailyMerged" in m_date.group(1)
     assert "dailyInsertedSet" in m_order.group(1) and "dailyMergedSet" in m_order.group(1)
-    assert "card-date-range" in html_text
+    assert "card-date-range" in tpl_js
 
     node_bin = shutil.which("node")
     if node_bin:

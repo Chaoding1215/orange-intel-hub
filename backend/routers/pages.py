@@ -80,22 +80,65 @@ def build_pages_router(container: AppContainer) -> APIRouter:
     def serve_private_page() -> HTMLResponse:
         return _serve_frontend_html("private.html", "上传私有信源")
 
-    @router.get("/assets/{filename}")
-    def serve_frontend_asset(filename: str) -> Response:
-        allowed_assets = {
-            "common.css": "text/css; charset=utf-8",
-            "common.js": "application/javascript; charset=utf-8",
-        }
-        media_type = allowed_assets.get(filename)
-        if not media_type:
-            raise HTTPException(status_code=404, detail="Asset not found")
-        asset_path = cfg.frontend_dir / filename
-        if not asset_path.exists():
-            raise HTTPException(status_code=404, detail="Asset not found")
+    @router.get("/favicon.ico")
+    def serve_favicon() -> Response:
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+            '<rect width="32" height="32" rx="6" fill="#FF7900"/>'
+            '<rect x="5" y="21" width="22" height="5" rx="1" fill="#FFFFFF"/>'
+            "</svg>"
+        )
         return Response(
-            content=asset_path.read_text(encoding="utf-8"),
+            content=svg,
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    allowed_asset_roots = {"css", "js", "img", "icons"}
+    allowed_asset_mimes = {
+        ".css": "text/css; charset=utf-8",
+        ".js": "text/javascript; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".ico": "image/x-icon",
+    }
+
+    @router.get("/assets/{asset_path:path}")
+    def serve_frontend_asset(asset_path: str) -> Response:
+        normalized = (asset_path or "").strip()
+        if (
+            not normalized
+            or normalized.startswith("/")
+            or "\\" in normalized
+            or "\x00" in normalized
+        ):
+            raise HTTPException(status_code=404, detail="Asset not found")
+
+        parts = [p for p in normalized.split("/") if p]
+        if not parts or any(p in (".", "..") for p in parts):
+            raise HTTPException(status_code=404, detail="Asset not found")
+        if parts[0] not in allowed_asset_roots:
+            raise HTTPException(status_code=404, detail="Asset not found")
+
+        frontend_root = cfg.frontend_dir.resolve()
+        candidate = (frontend_root / normalized).resolve()
+        try:
+            rel = candidate.relative_to(frontend_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="Asset not found") from exc
+
+        if not rel.parts or rel.parts[0] not in allowed_asset_roots:
+            raise HTTPException(status_code=404, detail="Asset not found")
+
+        media_type = allowed_asset_mimes.get(candidate.suffix.lower())
+        if not media_type or not candidate.is_file():
+            raise HTTPException(status_code=404, detail="Asset not found")
+
+        return Response(
+            content=candidate.read_bytes(),
             media_type=media_type,
             headers={"Cache-Control": "no-cache"},
         )
 
     return router
+

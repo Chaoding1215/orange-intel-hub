@@ -15,7 +15,6 @@ import json
 import os
 import re
 import subprocess
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -103,32 +102,43 @@ def _recent_prs(limit: int = 8) -> list[str]:
 def _count_pytest_cases() -> str:
     py_bin = REPO_DIR / ".venv" / "bin" / "python"
     python_exe = str(py_bin) if py_bin.exists() else "python3"
-    rc, out = _run([python_exe, "-m", "pytest", "--collect-only", "-q", "tests/test_backend_core.py"], timeout=30)
+    test_files = sorted((REPO_DIR / "tests").glob("test_*.py"))
+    rc, out = _run([python_exe, "-m", "pytest", "--collect-only", "-q", "tests"], timeout=30)
     if rc != 0:
-        return "collection unavailable"
+        return f"collection unavailable ({len(test_files)} test modules)"
     for line in reversed(out.splitlines()):
         m = re.search(r"(\d+)\s+tests?\s+collected", line)
         if m:
-            return f"{m.group(1)} collected (tests/test_backend_core.py)"
-    return "available (tests/test_backend_core.py)"
+            return f"{m.group(1)} collected across {len(test_files)} modules (tests/test_*.py)"
+    return f"available across {len(test_files)} modules (tests/test_*.py)"
 
 
 def _check_frontend_js() -> str:
-    index_html = REPO_DIR / "frontend" / "index.html"
-    if not index_html.exists():
-        return "missing"
-    html = index_html.read_text(encoding="utf-8")
-    scripts = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, flags=re.S)
-    for idx, js in enumerate(scripts):
-        if not js.strip():
-            continue
-        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=True) as tmp:
-            tmp.write(js)
-            tmp.flush()
-            rc, err = _run(["node", "--check", tmp.name], timeout=10)
-            if rc != 0:
-                return f"SYNTAX ERROR in script #{idx}: {err.splitlines()[0] if err else 'unknown'}"
-    return f"OK (node --check, {len(scripts)} script block)"
+    js_root = REPO_DIR / "frontend" / "js"
+    js_files = sorted(js_root.rglob("*.js")) if js_root.exists() else []
+    if not js_files:
+        return "missing (frontend/js/**/*.js)"
+    if not _run(["which", "node"])[0] == 0:
+        return f"{len(js_files)} ES modules (node unavailable; skipped --check)"
+    for js_file in js_files:
+        rc, err = _run(["node", "--check", str(js_file)], timeout=10)
+        if rc != 0:
+            rel = js_file.relative_to(REPO_DIR).as_posix()
+            return f"SYNTAX ERROR in {rel}: {err.splitlines()[0] if err else 'unknown'}"
+    return f"OK (node --check, {len(js_files)} ES modules)"
+
+
+def _module_inventory_summary() -> str:
+    backend_py = [p for p in (REPO_DIR / "backend").rglob("*.py") if "__pycache__" not in p.parts]
+    frontend_js = list((REPO_DIR / "frontend" / "js").rglob("*.js")) if (REPO_DIR / "frontend" / "js").exists() else []
+    frontend_css = list((REPO_DIR / "frontend" / "css").glob("*.css")) if (REPO_DIR / "frontend" / "css").exists() else []
+    frontend_html = list((REPO_DIR / "frontend").glob("*.html"))
+    test_py = list((REPO_DIR / "tests").glob("test_*.py"))
+    return (
+        f"backend `{len(backend_py)}` `.py` | "
+        f"frontend `{len(frontend_html)}` `.html` + `{len(frontend_css)}` `.css` + `{len(frontend_js)}` `.js` | "
+        f"tests `{len(test_py)}` `test_*.py`"
+    )
 
 
 def _load_focus() -> dict[str, Any]:
@@ -217,6 +227,7 @@ def build_snapshot(*, skip_checks: bool = False, fetch_remote: bool = True) -> s
             f"- **`dev`**: `{dev_head}`",
             f"- **`origin/staging`**: `{staging_head}`",
             f"- **`origin/main`**: `{main_head}`",
+            f"- **代码模块拓扑**: {_module_inventory_summary()}",
             f"- **测试与语法**: Backend `{test_summary}` | Frontend JS `{js_summary}`",
         ]
     )
@@ -253,14 +264,14 @@ def build_snapshot(*, skip_checks: bool = False, fetch_remote: bool = True) -> s
             "  - **Staging Drive（默认安全目录）**: `orange-intel-hub-data-staging` (`1j535_FIqoE1I0unCu1wdT-aV7AVD1pu4`)",
             "  - **Production Drive（只读红线，未经授权禁写）**: `orange-intel-hub-data` (`1-Qf4RhHtfGlIeHD-iw5gAuG2fQWGZ6qF`)",
             "- **零数据库双轨架构**：严禁引入 PostgreSQL/MySQL/SQLite；100% 真实信源 URL 透传（严禁 LLM 伪造 URL）；原子写盘（`.tmp` + `os.replace`）。",
-            "- **核心代码定位**：后端 API [`backend/app.py`](../backend/app.py)、归档引擎 [`backend/archive_engine.py`](../backend/archive_engine.py)、云端存储与锁 [`backend/storage_backend.py`](../backend/storage_backend.py)、采集引擎 [`backend/collector.py`](../backend/collector.py)、检索聚类 [`backend/retrieval_cluster.py`](../backend/retrieval_cluster.py)、单页前端 [`frontend/index.html`](../frontend/index.html)、单测 [`tests/test_backend_core.py`](../tests/test_backend_core.py)。",
+            "- **核心代码定位**：后端入口 [`backend/app.py`](../backend/app.py) + 路由 `backend/routers/*.py` + 横切内核 `backend/core/*.py` + 存储引擎 `backend/storage/*.py` + 服务 `backend/services/*.py`；前端 Design Tokens [`frontend/css/tokens.css`](../frontend/css/tokens.css) + 原生 ES Modules `frontend/js/{core,dashboard,subpages}/*.js`；全栈分域测试 `tests/test_*.py`。",
             "",
             "## 5. 秒级恢复与刷新命令 (Quick Commands)",
             "```bash",
             "# 1) 幂等重建/校验运行环境（<0.3s 当依赖未变）",
             "bash scripts/setup_dev_env.sh",
-            "# 2) 运行全量后端单测",
-            "python3 -m pytest -q tests/test_backend_core.py",
+            "# 2) 运行全套静态门禁与分域单测",
+            ".venv/bin/ruff check backend tests scripts && .venv/bin/pyright && .venv/bin/pytest -q tests/",
             "# 3) 阶段收尾/PR合并后原子覆写本上下文快照（自动 fetch main/staging/dev）",
             "python3 scripts/update_context_snapshot.py",
             "```",
