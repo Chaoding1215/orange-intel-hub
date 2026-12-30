@@ -1,10 +1,9 @@
 {
-  "active_milestone": "v2 架构收敛重构 Phase 2 已在 dev 分支验收提交（70ef427）：完成三轴分类 SSOT（TaxonomyRegistry + config 规则驱动渠道与维度元数据 + GET /api/taxonomy/meta + /api/dashboard 内嵌 taxonomy_meta，彻底清除后端硬编码 VALID_BUS/BU_LABELS/OFFICIAL_DOMAINS/STRATEGY_TECH）、共享底座（EventContextLoader 批量按月查找与证据绑定 EvidenceCitationRegistry + TaskRunner 写穿 feed/jobs 持久化/40条裁剪/kind+fingerprint 幂等/防降级毒化）、无锁采集拆解（backend/collector/ + ArchiveBatchWriter 单次批写 + Max-Pooling 多锚点余弦放行 + 维度每日补充查询）、归档月份分区剪枝（backend/archive/hybrid_recall.py + sql_filters.py）、分析/钻取服务迁移（backend/services/event_analysis/ & source_drilldown/）与轻量工厂+模块化路由拆分（backend/app.py 209L PEP 562 懒加载 + 7个 <=421L 路由模块）；56个新建/拆分文件全部 <=536L，ruff/pyright/node --check/pytest 全量 89/89 全绿",
+  "active_milestone": "v2 架构收敛重构 Phase 3 已在 dev 分支验收提交（e246760）：完成零重抓两阶段存量维度回填（backend/archive/dimension_retagger.py + POST /api/dimensions/reclassify 与 /async TaskRunner + ArchiveBatchWriter 单次原子写回 events.jsonl & active_30d.json + event_analysis 排序 dimensions 指纹联动）、平滑增量重聚类（backend/archive/clustering.py + cluster_helpers.py + 瘦身 retrieval_cluster.py 224L：锁外计算、analytics_budget 短锁、稳态簇 Jaccard>=0.90 零 LLM 复用与防降级覆写、内存 dimension_lens_alpha 融合且原始 embeddings.parquet SHA256 不变）、预算样本数统一接入 EventContextLoader 与 dimension_reclassify 精算门控，并将 6,144L tests/test_backend_core.py 按域拆分为 tests/conftest.py + 7 个清晰测试模块（含 test_arch_guardrails.py 机械守卫）；所有新建/重构后端模块 <=533L，ruff/pyright/node --check/pytest 全量 98/98 全绿",
   "staging_ahead_of_main_summary": [],
   "pending_next_steps": [
-    "已连续完成 Phase 1 + Phase 2 两个重构阶段，建议新开干净会话按需先执行一次只读 arch-check 架构健康度与底座复用体检",
-    "在新会话的 dev 分支执行 Phase 3（零重抓存量历史维度向量回填 /api/dimensions/reclassify、UMAP 稳态簇缓存与维度透镜重聚类、以及 tests/test_backend_core.py 按域拆分）",
-    "随后进入 Phase 4 前端工程收敛（WorkbenchShell / tokens.css / GlobalJobDock / 瘦身页面），全阶段验收后经 dev -> staging 预发验证，获用户明确确认再合入 main"
+    "在新会话的 dev 分支执行 Phase 4 前端工程收官（/assets/css/tokens.css 语义 Design Token 清零硬编码 Hex、/assets/js/core/ WorkbenchShell & GlobalJobDock 跨页任务托盘、巨型 HTML 拆解为原生 ES Modules、自定义维度回填与维度透镜重聚类 UI 开关、以及 Cloud Build 全套前后端静态门禁）",
+    "Phase 4 验收提交后可按需执行一次只读 arch-check 全站体检，随后经 dev -> staging 预发验证，获用户明确确认再合入 main"
   ],
   "production_state": {
     "cloud_run_revision": "PR #46 merged to main (3393ecb, 2026-12-24; daily freshness hard gates, metadata date extraction & configurable Gemini Grounding policy on top of PR #44)",
