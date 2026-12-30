@@ -16,6 +16,7 @@ import yaml
 
 from backend.config_utils import (
     Settings,
+    load_dimensions,
     load_settings,
     load_taxonomy,
     load_watchlist,
@@ -29,11 +30,11 @@ from backend.config_utils import (
     url_hash,
     utc_now_iso,
 )
+from backend.core.taxonomy_registry import TaxonomyRegistry
 from backend.storage_backend import StorageBackend, get_shared_storage_backend
 
 logger = logging.getLogger(__name__)
 
-VALID_BUS = {"GROUP", "FRANCE", "EUROPE", "OMEA", "OB"}
 _GENERIC_ENTITY_NAMES = {"orange", "orange group", "orange sa"}
 
 
@@ -244,6 +245,10 @@ class ArchiveEngine:
         self.settings = settings or load_settings()
         self.storage = storage or get_shared_storage_backend(self.settings)
         self.taxonomy = load_taxonomy(self.settings)
+        self.taxonomy_registry = TaxonomyRegistry(
+            self.taxonomy,
+            load_dimensions(self.settings, storage=self.storage),
+        )
         self.terminology_map: dict[str, str] = self.taxonomy.get("terminology_map") or {}
 
         # Only create local directories when using local storage backend (zero local files in gdrive mode!)
@@ -455,7 +460,7 @@ class ArchiveEngine:
         """Write YAML-Frontmatter Markdown card to archive/YYYY/YYYY-MM/<BU>/<YYYY-MM-DD>_<slug>.md."""
         ym = event["archive_month"]
         year = ym.split("-")[0]
-        bu = event["primary_bu"] if event["primary_bu"] in VALID_BUS else "GROUP"
+        bu = self.taxonomy_registry.normalize_bu(event.get("primary_bu"))
         if event.get("markdown_path"):
             rel_path = event["markdown_path"]
         else:
@@ -546,16 +551,16 @@ class ArchiveEngine:
         orig_url = (event.get("original_url") or "").strip()
         u_hash = event.get("url_hash") or (url_hash(orig_url) if orig_url else short_hash(f"{event.get('title')}:{pub_date_str}", 32))
 
-        primary_bu = str(event.get("primary_bu") or "GROUP").upper()
-        if primary_bu not in VALID_BUS:
-            primary_bu = "GROUP"
-
-        related_bus = [str(b).upper() for b in (event.get("related_bus") or [primary_bu]) if str(b).upper() in VALID_BUS]
-        if primary_bu not in related_bus:
-            related_bus.insert(0, primary_bu)
+        primary_bu = self.taxonomy_registry.normalize_bu(event.get("primary_bu"))
+        related_bus = self.taxonomy_registry.normalize_related_bus(event.get("related_bus"), primary_bu=primary_bu)
 
         source_name = (event.get("source_name") or "Unknown Source").strip()
-        source_channel = str(event.get("source_channel") or "MAINSTREAM_MEDIA").upper()
+        raw_channel = str(event.get("source_channel") or "").strip().upper()
+        source_channel = (
+            raw_channel
+            if raw_channel
+            else self.taxonomy_registry.infer_source_channel(orig_url, source_name)
+        )
 
         snapshot_path = event.get("snapshot_path") or ""
         if not snapshot_path and raw_content:
@@ -583,7 +588,8 @@ class ArchiveEngine:
             wl_id = wl_ids[0]
 
         sources = event.get("sources")
-        content_type = (event.get("content_type") or ("private" if source_channel == "PRIVATE_LOCAL" else "html")).lower()
+        is_priv = self.taxonomy_registry.is_private_channel(source_channel)
+        content_type = (event.get("content_type") or ("private" if is_priv else "html")).lower()
         page_count = int(event.get("page_count") or 0)
         if not sources:
             sources = [
@@ -631,6 +637,9 @@ class ArchiveEngine:
             "competitors": list(entities.get("competitors") or []),
         }
 
+        raw_dims = [str(d).strip() for d in (event.get("dimensions") or []) if str(d).strip()]
+        normalized_dims = list(dict.fromkeys(raw_dims)) if raw_dims else self.taxonomy_registry.normalize_dimensions([])
+
         event_record = {
             "event_id": event_id,
             "title": (event.get("title") or "Untitled Event").strip(),
@@ -640,7 +649,7 @@ class ArchiveEngine:
             "collected_at": event.get("collected_at") or utc_now_iso(),
             "primary_bu": primary_bu,
             "related_bus": related_bus,
-            "dimensions": list(dict.fromkeys(event.get("dimensions") or [])),
+            "dimensions": normalized_dims,
             "importance": max(1, min(5, int(event.get("importance", 3)))),
             "info_density_score": max(0, min(100, int(event.get("info_density_score", 60)))),
             "summary_points": summary_points[:5],
@@ -869,14 +878,14 @@ class ArchiveEngine:
             if len(recent_events) > 0 and recent_mat.size > 0:
                 sims = _cosine_similarities(norm_vec, recent_mat)
                 if sims.size > 0:
-                    incoming_private = event.get("source_channel") == "PRIVATE_LOCAL"
+                    incoming_private = self.taxonomy_registry.is_private_channel(event.get("source_channel"))
                     top_indices = np.argsort(sims)[::-1][:3]
                     matched: dict[str, Any] | None = None
                     matched_sim = 0.0
                     for idx_np in top_indices:
                         idx = int(idx_np)
                         cand = recent_events[idx]
-                        if (cand.get("source_channel") == "PRIVATE_LOCAL") != incoming_private:
+                        if self.taxonomy_registry.is_private_channel(cand.get("source_channel")) != incoming_private:
                             continue
                         sim_val = float(sims[idx])
                         if is_same_event_match(
@@ -890,7 +899,7 @@ class ArchiveEngine:
                             break
 
                     if matched is not None:
-                        incoming_channel = str(event.get("source_channel") or "MAINSTREAM_MEDIA").upper()
+                        incoming_channel = str(event.get("source_channel") or self.taxonomy_registry.default_channel_code).upper()
                         incoming_pub_d = parse_iso_date(event.get("published_date") or event.get("published_at"))
 
                         # Guardrail 1-2: Do NOT merge sources whose published date is earlier than the daily run date
@@ -905,14 +914,14 @@ class ArchiveEngine:
                                 "event": event,
                             }
 
-                        # Guardrail 1-1: If incoming source is highly repetitive with existing card, ONLY allow OFFICIAL channel
+                        # Guardrail 1-1: If incoming source is highly repetitive, only allow channels configured for high-dup merge
                         if high_dup_official_only:
                             overlap_score = compute_content_overlap_score(event, matched)
                             is_highly_redundant = (
                                 matched_sim >= float(high_dup_similarity_threshold)
                                 or overlap_score >= float(high_dup_text_overlap_threshold)
                             )
-                            if is_highly_redundant and incoming_channel != "OFFICIAL":
+                            if is_highly_redundant and not self.taxonomy_registry.channel_allows_high_dup_merge(incoming_channel):
                                 _record_skipped_url(matched, "skipped_redundant_non_official")
                                 return {
                                     "action": "skipped_redundant_non_official",
@@ -923,8 +932,12 @@ class ArchiveEngine:
                                     "event": event,
                                 }
 
-                        # Anti-bloat source cap: prevent existing card from accumulating endless secondary reprints
-                        if max_sources_per_card is not None and max_sources_per_card > 0 and incoming_channel != "OFFICIAL":
+                        # Anti-bloat source cap: respect channel bypass_source_cap policy from SSOT
+                        if (
+                            max_sources_per_card is not None
+                            and max_sources_per_card > 0
+                            and not self.taxonomy_registry.channel_bypasses_source_cap(incoming_channel)
+                        ):
                             direct_src_count = sum(
                                 1
                                 for s in (matched.get("sources") or [])
@@ -1008,6 +1021,18 @@ class ArchiveEngine:
             "event": event,
         }
 
+    def ingest_events_batch(
+        self,
+        items: list[Any],
+        *,
+        reference_date: date | None = None,
+        owner: str = "archive.batch_ingest",
+    ) -> list[dict[str, Any]]:
+        """Commit a batch of PendingIngestItem records inside a single short feed_archive lock."""
+        from backend.archive.batch_ingest import ingest_events_batch as _batch_ingest
+
+        return _batch_ingest(self, items, reference_date=reference_date, owner=owner)
+
     def consolidate_duplicate_events(
         self,
         *,
@@ -1035,7 +1060,7 @@ class ArchiveEngine:
             for idx, ev in enumerate(recs):
                 if ev.get("archived_from_feed") or ev.get("manually_archived"):
                     continue
-                if ev.get("source_channel") == "PRIVATE_LOCAL":
+                if self.taxonomy_registry.is_private_channel(ev.get("source_channel")):
                     continue
                 eid = ev.get("event_id")
                 vec = m_embs.get(eid) if eid else None
@@ -1067,7 +1092,7 @@ class ArchiveEngine:
         sim_matrix = (mat @ mat.T).astype(np.float32)
 
         def _anchor_priority(ev: dict[str, Any]) -> tuple[int, int, int, int, int]:
-            is_official = 1 if ev.get("source_channel") == "OFFICIAL" else 0
+            is_official = 1 if self.taxonomy_registry.is_primary_authority_channel(ev.get("source_channel")) else 0
             own_srcs = sum(1 for s in (ev.get("sources") or []) if s.get("role") != "CROSS_REFERENCE")
             imp = int(ev.get("importance", 3))
             density = int(ev.get("info_density_score", 60))
@@ -1413,12 +1438,12 @@ class ArchiveEngine:
                         ct = src.get("content_type") or (
                             "pdf"
                             if orig_url.lower().endswith(".pdf")
-                            else ("private" if src.get("source_channel") == "PRIVATE_LOCAL" else "html")
+                            else ("private" if self.taxonomy_registry.is_private_channel(src.get("source_channel")) else "html")
                         )
                         registry[s_id] = {
                             "source_id": s_id,
                             "source_name": src.get("source_name") or ev.get("source_name", "Unknown"),
-                            "source_channel": src.get("source_channel") or ev.get("source_channel", "MAINSTREAM_MEDIA"),
+                            "source_channel": src.get("source_channel") or ev.get("source_channel", self.taxonomy_registry.default_channel_code),
                             "content_type": ct,
                             "page_count": int(src.get("page_count") or ev.get("page_count") or 0),
                             "original_url": orig_url,

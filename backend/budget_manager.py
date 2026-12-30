@@ -1190,8 +1190,9 @@ class BudgetManager:
             est_events = int(p.get("event_count") or 0)
             if est_events <= 0 and self.archive is not None:
                 try:
-                    recent_yms = self.archive.storage.list_archive_months()[:months]
-                    est_events = sum(len(self.archive.read_month_events(ym)) for ym in recent_yms)
+                    from backend.core.context_loader import EventContextLoader
+
+                    est_events = EventContextLoader(self.archive).count_recent_events(months=months)
                 except Exception:
                     est_events = months * 35
             if not use_llm:
@@ -1216,7 +1217,7 @@ class BudgetManager:
             multi_cnt = int(p.get("multi_source_count") or 0)
             if multi_cnt <= 0 and self.archive is not None:
                 try:
-                    recent_yms = self.archive.storage.list_archive_months()[:months]
+                    recent_yms = self.archive.list_archive_months()[:months]
                     multi_cnt = sum(
                         1
                         for ym in recent_yms
