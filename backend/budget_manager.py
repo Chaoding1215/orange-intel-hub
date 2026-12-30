@@ -23,6 +23,7 @@ from typing import Any, Iterator
 from backend.config_utils import (
     Settings,
     atomic_write_json,
+    load_dimensions,
     load_taxonomy,
     load_watchlist,
     read_json,
@@ -167,6 +168,7 @@ TASK_TYPE_LABELS: dict[str, str] = {
     "private_inspect": "私有信源审核",
     "private_commit": "私有信源入库",
     "dimension_analyze": "自定义维度重叠分析",
+    "dimension_reclassify": "存量历史维度回填",
     "watchlist_preview": "热点预览聚类",
     "archive_query": "归档语义检索",
 }
@@ -186,6 +188,7 @@ PURPOSE_LABELS: dict[str, str] = {
     "export_brief": "专题简报执行摘要",
     "private_inspect": "私有信源联网核验裁决",
     "dimension_rewrite": "自定义维度边界改写建议",
+    "dimension_reclassify": "存量维度批量复核",
     "gemini_grounding": "Gemini 联网搜索兜底",
     "embedding": "语义向量化 (Embedding)",
     "llm_call": "通用 LLM 调用",
@@ -1084,7 +1087,7 @@ class BudgetManager:
             char_len = int(p.get("source_chars") or 0)
             if not force and event_id and self.archive is not None:
                 try:
-                    from backend.event_analysis import (
+                    from backend.services.event_analysis import (
                         _compute_fingerprint,
                         _extract_cached_payload,
                         get_detail_graph_min_sources,
@@ -1186,6 +1189,8 @@ class BudgetManager:
 
         elif ttype == "cluster":
             use_llm = bool(p.get("use_llm_insights", True))
+            force_refresh = bool(p.get("force_refresh", False))
+            lens_alpha = max(0.0, min(0.25, float(p.get("dimension_lens_alpha") or 0.0)))
             months = max(1, min(12, int(p.get("months") or 3)))
             est_events = int(p.get("event_count") or 0)
             if est_events <= 0 and self.archive is not None:
@@ -1195,6 +1200,21 @@ class BudgetManager:
                     est_events = EventContextLoader(self.archive).count_recent_events(months=months)
                 except Exception:
                     est_events = months * 35
+            if lens_alpha > 0.0:
+                cfg_store = self.storage if (self.storage is not None and self.storage.backend_name != "local") else None
+                dim_cnt = len(load_dimensions(self.settings, storage=cfg_store))
+                steps.append(
+                    self._step_cost(
+                        step=f"维度引导透镜原型向量（{dim_cnt} 个维度，alpha={lens_alpha:.2f}）",
+                        purpose="embedding",
+                        model=emb_m,
+                        calls=max(1, dim_cnt),
+                        avg_input_tokens=110,
+                        avg_output_tokens=0,
+                        policy=pol,
+                        is_local_free=is_local_emb,
+                    )
+                )
             if not use_llm:
                 notes.append("已关闭 LLM 簇级洞察，仅执行本地 UMAP/HDBSCAN 数学聚类（€0.00）。")
             else:
@@ -1211,18 +1231,19 @@ class BudgetManager:
                         policy=pol,
                     )
                 )
+                if not force_refresh:
+                    notes.append("稳态簇（与上次聚类 Jaccard ≥ 0.90）将 0 成本复用历史洞察，实际费用通常显著低于上限。")
 
         elif ttype == "resynthesize":
             months = max(1, min(6, int(p.get("months") or 3)))
             multi_cnt = int(p.get("multi_source_count") or 0)
             if multi_cnt <= 0 and self.archive is not None:
                 try:
-                    recent_yms = self.archive.list_archive_months()[:months]
-                    multi_cnt = sum(
-                        1
-                        for ym in recent_yms
-                        for e in self.archive.read_month_events(ym)
-                        if len(e.get("sources") or []) >= 2
+                    from backend.core.context_loader import EventContextLoader
+
+                    multi_cnt = EventContextLoader(self.archive).count_recent_events(
+                        months=months,
+                        only_multi_source=True,
                     )
                 except Exception:
                     multi_cnt = 12
@@ -1328,6 +1349,61 @@ class BudgetManager:
                     policy=pol,
                 )
             )
+
+        elif ttype == "dimension_reclassify":
+            months = max(1, min(12, int(p.get("months") or 3)))
+            batch_size = max(1, min(30, int(p.get("batch_size") or 15)))
+            dim_codes = [str(c).strip().upper() for c in (p.get("dimension_codes") or []) if str(c).strip()]
+            cfg_store = self.storage if (self.storage is not None and self.storage.backend_name != "local") else None
+            all_dims = load_dimensions(self.settings, storage=cfg_store)
+            target_dim_cnt = len(dim_codes) if dim_codes else max(1, len(all_dims))
+
+            steps.append(
+                self._step_cost(
+                    step=f"Stage 1 · 目标维度查询向量生成（{target_dim_cnt} 个维度，零网页重抓）",
+                    purpose="embedding",
+                    model=emb_m,
+                    calls=target_dim_cnt,
+                    avg_input_tokens=110,
+                    avg_output_tokens=0,
+                    policy=pol,
+                    is_local_free=is_local_emb,
+                )
+            )
+
+            explicit_cand = p.get("candidate_count")
+            if explicit_cand is not None:
+                cand_cnt = max(0, int(explicit_cand))
+            else:
+                total_events = int(p.get("event_count") or 0)
+                if total_events <= 0 and self.archive is not None:
+                    try:
+                        from backend.core.context_loader import EventContextLoader
+
+                        total_events = EventContextLoader(self.archive).count_recent_events(months=months)
+                    except Exception:
+                        total_events = months * 35
+                # Stage 1 vector + lexical funnel filters down to a subset of historical events
+                ratio = 0.35 if dim_codes else 0.65
+                cand_cnt = max(1, int(round(total_events * ratio))) if total_events > 0 else 0
+
+            batch_calls = (cand_cnt + batch_size - 1) // batch_size if cand_cnt > 0 else 0
+            if batch_calls > 0:
+                avg_items_per_batch = max(1, min(batch_size, cand_cnt))
+                steps.append(
+                    self._step_cost(
+                        step=f"Stage 2 · 候选事件快模型批量复核（约 {cand_cnt} 条 / {batch_calls} 批，{batch_size} 条/批）",
+                        purpose="dimension_reclassify",
+                        model=fast_m,
+                        calls=batch_calls,
+                        avg_input_tokens=900 + avg_items_per_batch * 135,
+                        avg_output_tokens=220 + avg_items_per_batch * 45,
+                        policy=pol,
+                    )
+                )
+            else:
+                notes.append("当前时间窗口内无待回填候选事件，无需调用 LLM（€0.00）。")
+            notes.append("全程 0 次外部网页重抓，未命中 Stage 1 向量/关键词初筛的历史事件 0 次 LLM 调用。")
 
         elif ttype in ("watchlist_preview", "archive_query"):
             q = str(p.get("semantic_query") or p.get("query") or "").strip()

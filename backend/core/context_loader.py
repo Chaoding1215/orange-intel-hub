@@ -300,15 +300,18 @@ class EventContextLoader:
         resolved = self.load_events_by_ids(event_ids)
         return [resolved[eid] for eid in event_ids if eid in resolved]
 
-    def count_recent_events(self, *, months: int = 3) -> int:
+    def count_recent_events(self, *, months: int = 3, only_multi_source: bool = False) -> int:
         """Count distinct events across the latest N archive months (used by BudgetManager & analytics)."""
         month_list = self.archive.list_archive_months()[: max(1, int(months))]
         seen: set[str] = set()
         for ym in month_list:
             for ev in self.archive.read_month_events(ym):
                 eid = str(ev.get("event_id") or "")
-                if eid:
-                    seen.add(eid)
+                if not eid or eid in seen:
+                    continue
+                if only_multi_source and len(ev.get("sources") or []) < 2:
+                    continue
+                seen.add(eid)
         return len(seen)
 
     def load_source_documents(

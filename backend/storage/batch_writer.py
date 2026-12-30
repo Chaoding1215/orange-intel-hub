@@ -72,6 +72,7 @@ class ArchiveBatchWriter:
         self._url_dedup_updates: dict[str, dict[str, Any]] = {}
         self._url_dedup_deletes: set[str] = set()
         self._active_feed: list[dict[str, Any]] | None = None
+        self._active_event_patches: dict[str, dict[str, Any]] = {}
         self._active_embeddings: np.ndarray | None = None
         self._state: dict[str, Any] | None = None
         self._raw_files: dict[str, tuple[bytes, str | None]] = {}
@@ -131,6 +132,14 @@ class ArchiveBatchWriter:
         if active_embeddings is not None:
             self._active_embeddings = np.asarray(active_embeddings, dtype=np.float32)
 
+    def stage_active_event_patch(self, event_id: str, fields: dict[str, Any]) -> None:
+        """Stage lossless field updates to merge into matching events in feed/active_30d.json."""
+        eid = str(event_id or "").strip()
+        if not eid or not fields:
+            return
+        cur = self._active_event_patches.setdefault(eid, {})
+        cur.update(dict(fields))
+
     def stage_state(self, state: dict[str, Any]) -> None:
         self._state = dict(state)
 
@@ -151,6 +160,7 @@ class ArchiveBatchWriter:
             or self._url_dedup_updates
             or self._url_dedup_deletes
             or self._active_feed is not None
+            or self._active_event_patches
             or self._active_embeddings is not None
             or self._state is not None
             or self._raw_files
@@ -163,6 +173,7 @@ class ArchiveBatchWriter:
         self._url_dedup_updates.clear()
         self._url_dedup_deletes.clear()
         self._active_feed = None
+        self._active_event_patches.clear()
         self._active_embeddings = None
         self._state = None
         self._raw_files.clear()
@@ -177,7 +188,7 @@ class ArchiveBatchWriter:
             paths.append(_embeddings_parquet_rel(ym))
         if self._url_dedup_updates or self._url_dedup_deletes:
             paths.append("feed/url_dedup_index.json")
-        if self._active_feed is not None:
+        if self._active_feed is not None or self._active_event_patches:
             paths.append("feed/active_30d.json")
         if self._active_embeddings is not None:
             paths.append("feed/embeddings_30d.npy")
@@ -285,6 +296,27 @@ class ArchiveBatchWriter:
                     merged_dedup.pop(u_hash, None)
                 merged_dedup.update(self._url_dedup_updates)
 
+            patched_active_doc: dict[str, Any] | None = None
+            if self._active_feed is None and self._active_event_patches:
+                raw_active = self.storage.read_json("feed/active_30d.json", default=None)
+                if isinstance(raw_active, dict) and isinstance(raw_active.get("events"), list):
+                    changed_active = False
+                    new_events: list[dict[str, Any]] = []
+                    for ev in raw_active["events"]:
+                        if isinstance(ev, dict):
+                            eid = str(ev.get("event_id") or "")
+                            patch = self._active_event_patches.get(eid)
+                            if patch:
+                                merged_ev = dict(ev)
+                                merged_ev.update(patch)
+                                new_events.append(merged_ev)
+                                changed_active = True
+                                continue
+                        new_events.append(ev)
+                    if changed_active:
+                        patched_active_doc = dict(raw_active)
+                        patched_active_doc["events"] = new_events
+
             # Phase B: Execute exactly ONE write per affected file
             for rel, (payload, mime_type) in sorted(self._raw_files.items()):
                 self.storage.write_bytes(rel, payload, mime_type=mime_type)
@@ -307,6 +339,9 @@ class ArchiveBatchWriter:
 
             if self._active_feed is not None:
                 self.storage.write_json("feed/active_30d.json", self._active_feed)
+                stats.written_paths.append("feed/active_30d.json")
+            elif patched_active_doc is not None:
+                self.storage.write_json("feed/active_30d.json", patched_active_doc)
                 stats.written_paths.append("feed/active_30d.json")
 
             if self._active_embeddings is not None:

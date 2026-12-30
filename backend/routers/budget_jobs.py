@@ -12,6 +12,7 @@ from backend.schemas.requests import (
     BudgetEstimateRequest,
     BudgetPolicyUpdateRequest,
     ClusterRunRequest,
+    DimensionReclassifyRequest,
     DrilldownRunRequest,
     RefreshRequest,
 )
@@ -23,6 +24,7 @@ def build_budget_jobs_router(container: AppContainer) -> APIRouter:
     collector = container.collector
     cluster_engine = container.cluster_engine
     drilldown_engine = container.drilldown_engine
+    dimension_retagger = container.dimension_retagger
     budget_manager = container.budget_manager
     task_runner = container.task_runner
 
@@ -189,18 +191,33 @@ def build_budget_jobs_router(container: AppContainer) -> APIRouter:
         b_confirmed, b_token = extract_budget_confirm(request, req)
         cost_est = task_runner.enforce_budget(
             task_type="cluster",
-            params={"months": req.months, "use_llm_insights": req.use_llm_insights},
+            params={
+                "months": req.months,
+                "use_llm_insights": req.use_llm_insights,
+                "force_refresh": req.force_refresh,
+                "dimension_lens_alpha": req.dimension_lens_alpha,
+            },
             mode="interactive",
             confirmed=b_confirmed,
             confirm_token=b_token,
         )
-        fp = compute_task_fingerprint("cluster", {"months": req.months, "use_llm_insights": req.use_llm_insights})
+        fp = compute_task_fingerprint(
+            "cluster",
+            {
+                "months": req.months,
+                "use_llm_insights": req.use_llm_insights,
+                "force_refresh": req.force_refresh,
+                "dimension_lens_alpha": round(float(req.dimension_lens_alpha), 4),
+            },
+        )
 
         def _run_cluster(set_stage: Any) -> dict[str, Any]:
-            set_stage(f"并发加载近 {req.months} 个月归档向量并执行 UMAP / HDBSCAN 聚类...", 32)
+            set_stage(f"锁外加载近 {req.months} 个月归档向量并执行增量语义聚类...", 32)
             res = cluster_engine.run_clustering(
                 months=req.months,
                 use_llm_insights=req.use_llm_insights,
+                force_refresh=req.force_refresh,
+                dimension_lens_alpha=req.dimension_lens_alpha,
             )
             set_stage("聚类报告与演进洞察已落盘", 96)
             return res
@@ -211,7 +228,73 @@ def build_budget_jobs_router(container: AppContainer) -> APIRouter:
             initial_stage="准备加载历史向量矩阵...",
             estimated_seconds=25,
             runner=_run_cluster,
-            meta={"months": req.months},
+            meta={
+                "months": req.months,
+                "force_refresh": bool(req.force_refresh),
+                "dimension_lens_alpha": float(req.dimension_lens_alpha),
+            },
+            cost_estimate=cost_est,
+            fingerprint=fp,
+        )
+
+    @router.post("/api/dimensions/reclassify/async", status_code=202)
+    def trigger_dimension_reclassify_async(
+        request: Request,
+        payload: DimensionReclassifyRequest | None = None,
+    ) -> dict[str, Any]:
+        req = payload or DimensionReclassifyRequest()
+        norm_codes = sorted({str(c).strip().upper() for c in (req.dimension_codes or []) if str(c).strip()})
+        registry = container.get_taxonomy_registry(refresh=True)
+        unknown = [c for c in norm_codes if c not in registry.dimension_codes]
+        if unknown:
+            raise HTTPException(status_code=400, detail=f"Unknown dimension codes: {', '.join(unknown)}")
+
+        b_confirmed, b_token = extract_budget_confirm(request, req)
+        cost_est = task_runner.enforce_budget(
+            task_type="dimension_reclassify",
+            params={
+                "months": req.months,
+                "dimension_codes": norm_codes,
+                "batch_size": req.batch_size,
+                "dry_run": req.dry_run,
+            },
+            mode="interactive",
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
+        fp = compute_task_fingerprint(
+            "dimension_reclassify",
+            {
+                "months": req.months,
+                "dimension_codes": norm_codes,
+                "similarity_threshold": round(float(req.similarity_threshold), 4),
+                "batch_size": req.batch_size,
+                "dry_run": bool(req.dry_run),
+            },
+        )
+        scope_tag = ",".join(norm_codes[:3]) if norm_codes else "全维度"
+
+        def _run_reclassify(set_stage: Any) -> dict[str, Any]:
+            return dimension_retagger.reclassify(
+                months=req.months,
+                dimension_codes=norm_codes or None,
+                similarity_threshold=req.similarity_threshold,
+                batch_size=req.batch_size,
+                dry_run=req.dry_run,
+                progress_cb=set_stage,
+            )
+
+        return task_runner.submit_async(
+            kind="dimension_reclassify",
+            label=f"存量维度回填 · {scope_tag}（近 {req.months} 月）",
+            initial_stage="已启动零重抓两阶段存量维度回填任务...",
+            estimated_seconds=20,
+            runner=_run_reclassify,
+            meta={
+                "months": req.months,
+                "dimension_codes": norm_codes,
+                "dry_run": bool(req.dry_run),
+            },
             cost_estimate=cost_est,
             fingerprint=fp,
         )

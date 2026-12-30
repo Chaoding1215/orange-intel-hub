@@ -17,6 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
+from backend.archive.dimension_retagger import DimensionRetagger
 from backend.archive_engine import ArchiveEngine
 from backend.budget_manager import BudgetConfirmationRequiredError, BudgetManager
 from backend.collector import IntelCollector
@@ -61,6 +62,7 @@ def create_app(
     collector = IntelCollector(cfg, archive=archive, llm_client=llm)
     cluster_engine = RetrievalClusterEngine(cfg, archive=archive, llm_client=llm)
     drilldown_engine = SourceDrilldownEngine(cfg, archive=archive, llm=llm, context_loader=context_loader)
+    dimension_retagger = DimensionRetagger(archive=archive, llm_client=llm, settings=cfg)
     budget_manager = BudgetManager(cfg, storage=archive.storage, archive=archive, llm_client=llm, collector=collector)
     task_runner = TaskRunner(storage=archive.storage, budget_manager=budget_manager, max_workers=3)
 
@@ -74,6 +76,7 @@ def create_app(
         budget_manager=budget_manager,
         context_loader=context_loader,
         task_runner=task_runner,
+        dimension_retagger=dimension_retagger,
     )
 
     @asynccontextmanager
@@ -98,6 +101,7 @@ def create_app(
     app.state.collector = collector
     app.state.cluster_engine = cluster_engine
     app.state.drilldown_engine = drilldown_engine
+    app.state.dimension_retagger = dimension_retagger
     app.state.budget_manager = budget_manager
     app.state.context_loader = context_loader
     app.state.task_runner = task_runner

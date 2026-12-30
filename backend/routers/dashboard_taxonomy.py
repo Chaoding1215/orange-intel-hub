@@ -21,8 +21,13 @@ from backend.config_utils import (
     today_utc,
 )
 from backend.core.container import AppContainer, extract_budget_confirm
+from backend.core.task_runner import compute_task_fingerprint
 from backend.core.taxonomy_registry import TaxonomyRegistry
-from backend.schemas.requests import DimensionAnalyzeRequest, DimensionCreateRequest
+from backend.schemas.requests import (
+    DimensionAnalyzeRequest,
+    DimensionCreateRequest,
+    DimensionReclassifyRequest,
+)
 from backend.services.dimension_analyzer import analyze_dimension_overlap_service
 
 
@@ -374,5 +379,81 @@ def build_dashboard_taxonomy_router(container: AppContainer) -> APIRouter:
             save_dimensions(cfg, dimensions)
             container.get_taxonomy_registry(refresh=True)
             return {"dimension": new_dim, "dimensions": dimensions}
+
+    @router.post("/api/dimensions/reclassify")
+    def reclassify_dimensions(
+        request: Request,
+        payload: DimensionReclassifyRequest | None = None,
+        async_mode: bool = False,
+    ) -> dict[str, Any]:
+        req = payload or DimensionReclassifyRequest()
+        norm_codes = sorted({str(c).strip().upper() for c in (req.dimension_codes or []) if str(c).strip()})
+        registry = container.get_taxonomy_registry(refresh=True)
+        unknown = [c for c in norm_codes if c not in registry.dimension_codes]
+        if unknown:
+            raise HTTPException(status_code=400, detail=f"Unknown dimension codes: {', '.join(unknown)}")
+
+        b_confirmed, b_token = extract_budget_confirm(request, req)
+        cost_est = budget_manager.enforce_confirmation_gate(
+            "dimension_reclassify",
+            {
+                "months": req.months,
+                "dimension_codes": norm_codes,
+                "batch_size": req.batch_size,
+                "dry_run": req.dry_run,
+            },
+            confirmed=b_confirmed,
+            confirm_token=b_token,
+        )
+        scope_tag = ",".join(norm_codes[:3]) if norm_codes else "全维度"
+
+        if async_mode:
+            fp = compute_task_fingerprint(
+                "dimension_reclassify",
+                {
+                    "months": req.months,
+                    "dimension_codes": norm_codes,
+                    "similarity_threshold": round(float(req.similarity_threshold), 4),
+                    "batch_size": req.batch_size,
+                    "dry_run": bool(req.dry_run),
+                },
+            )
+
+            def _run_reclassify(set_stage: Any) -> dict[str, Any]:
+                return container.dimension_retagger.reclassify(
+                    months=req.months,
+                    dimension_codes=norm_codes or None,
+                    similarity_threshold=req.similarity_threshold,
+                    batch_size=req.batch_size,
+                    dry_run=req.dry_run,
+                    progress_cb=set_stage,
+                )
+
+            return container.task_runner.submit_async(
+                kind="dimension_reclassify",
+                label=f"存量维度回填 · {scope_tag}（近 {req.months} 月）",
+                initial_stage="已启动零重抓两阶段存量维度回填任务...",
+                estimated_seconds=20,
+                runner=_run_reclassify,
+                meta={"months": req.months, "dimension_codes": norm_codes, "dry_run": bool(req.dry_run)},
+                cost_estimate=cost_est,
+                fingerprint=fp,
+            )
+
+        with budget_manager.track_task(
+            task_type="dimension_reclassify",
+            label=f"存量维度回填 · {scope_tag}（近 {req.months} 月）",
+            trigger_source="interactive",
+            estimate=cost_est,
+        ) as cost_session:
+            res = container.dimension_retagger.reclassify(
+                months=req.months,
+                dimension_codes=norm_codes or None,
+                similarity_threshold=req.similarity_threshold,
+                batch_size=req.batch_size,
+                dry_run=req.dry_run,
+            )
+        res["llm_cost"] = cost_session.summarize(include_calls=True)
+        return res
 
     return router

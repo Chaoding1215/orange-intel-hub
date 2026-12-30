@@ -5,7 +5,6 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import logging
-import sys
 from typing import Any
 
 from backend.archive_engine import ArchiveEngine
@@ -112,16 +111,6 @@ def _load_source_documents(archive: ArchiveEngine, event: dict[str, Any]) -> lis
     return docs
 
 
-def _resolve_load_source_documents() -> Any:
-    """Honor monkeypatches applied to `backend.event_analysis._load_source_documents` in legacy tests."""
-    shim = sys.modules.get("backend.event_analysis")
-    if shim is not None:
-        fn = getattr(shim, "_load_source_documents", None)
-        if callable(fn) and fn is not _load_source_documents:
-            return fn
-    return _load_source_documents
-
-
 def _extract_sources_meta_light(event: dict[str, Any]) -> list[dict[str, Any]]:
     raw_sources = event.get("sources") or []
     if not raw_sources:
@@ -188,6 +177,10 @@ def _compute_fingerprint(
     h.update(
         f"|{event.get('event_id', '')}|{event.get('last_updated_at', '')}|{event.get('title', '')}".encode("utf-8")
     )
+    sorted_dims = sorted(
+        {str(d).strip().upper() for d in (event.get("dimensions") or []) if str(d).strip()}
+    )
+    h.update(f"|dims={','.join(sorted_dims)}".encode("utf-8"))
     raw_sources = event.get("sources") or []
     if raw_sources:
         for idx, s in enumerate(raw_sources):
@@ -385,8 +378,7 @@ def build_event_analysis(
         analysis_data["from_cache"] = True
         sources_meta = cached_sources or _extract_sources_meta_light(event)
     else:
-        load_docs_fn = _resolve_load_source_documents()
-        source_docs = load_docs_fn(archive, event)
+        source_docs = _load_source_documents(archive, event)
         sources_meta = _build_sources_meta_from_docs(source_docs)
 
         news_res: tuple[dict[str, Any], dict[str, Any]] | None = None

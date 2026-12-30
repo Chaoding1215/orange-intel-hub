@@ -105,6 +105,16 @@ class DimensionCreateRequest(BaseModel):
     badge_token: str = ""
 
 
+class DimensionReclassifyRequest(BaseModel):
+    months: int = Field(default=3, ge=1, le=12)
+    dimension_codes: list[str] = Field(default_factory=list)
+    similarity_threshold: float = Field(default=0.56, ge=0.0, le=1.0)
+    batch_size: int = Field(default=15, ge=1, le=30)
+    dry_run: bool = False
+    budget_confirmed: bool = False
+    budget_confirm_token: str | None = None
+
+
 class DimensionRewriteSuggestionSchema(BaseModel):
     suggested_label: str
     suggested_description: str
@@ -173,8 +183,12 @@ class ExportBriefRequest(BaseModel):
 
 
 class ClusterRunRequest(BaseModel):
-    months: int = 3
+    months: int = Field(default=3, ge=1, le=12)
     use_llm_insights: bool = True
+    force_refresh: bool = False
+    dimension_lens_alpha: float = Field(default=0.0, ge=0.0, le=0.25)
+    budget_confirmed: bool = False
+    budget_confirm_token: str | None = None
 
 
 class DrilldownEntitiesRequest(BaseModel):

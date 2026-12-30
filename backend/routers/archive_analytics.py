@@ -114,7 +114,12 @@ def build_archive_analytics_router(container: AppContainer) -> APIRouter:
         b_confirmed, b_token = extract_budget_confirm(request, req)
         cost_est = budget_manager.enforce_confirmation_gate(
             "cluster",
-            {"months": req.months, "use_llm_insights": req.use_llm_insights},
+            {
+                "months": req.months,
+                "use_llm_insights": req.use_llm_insights,
+                "force_refresh": req.force_refresh,
+                "dimension_lens_alpha": req.dimension_lens_alpha,
+            },
             confirmed=b_confirmed,
             confirm_token=b_token,
         )
@@ -127,6 +132,8 @@ def build_archive_analytics_router(container: AppContainer) -> APIRouter:
             res = cluster_engine.run_clustering(
                 months=req.months,
                 use_llm_insights=req.use_llm_insights,
+                force_refresh=req.force_refresh,
+                dimension_lens_alpha=req.dimension_lens_alpha,
             )
         res["llm_cost"] = cost_session.summarize(include_calls=True)
         return res

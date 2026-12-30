@@ -627,3 +627,354 @@ def test_settings_strict_env_validation(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.delenv("PORT", raising=False)
     with pytest.raises(ValueError, match="PORT"):
         load_settings(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Migrated Atomic I/O, Zero-Local Remote Storage & GDrive SDK v3 Contract Tests
+# ---------------------------------------------------------------------------
+from datetime import date
+from backend.archive_engine import ArchiveEngine
+from backend.config_utils import atomic_write_json, atomic_write_jsonl, atomic_write_npy, read_jsonl
+from backend.retrieval_cluster import RetrievalClusterEngine
+from tests.conftest import DeterministicStubLLM, _FakeDriveServer
+
+
+def test_atomic_writes_and_no_leftover_tmp(tmp_path: Path) -> None:
+    json_file = tmp_path / "state.json"
+    atomic_write_json(json_file, {"ok": True, "count": 42})
+    assert json.loads(json_file.read_text(encoding="utf-8")) == {"ok": True, "count": 42}
+
+    # Existing file stays intact if serialization fails before replace
+    with pytest.raises(TypeError):
+        atomic_write_json(json_file, {"bad": object()})
+    assert json.loads(json_file.read_text(encoding="utf-8")) == {"ok": True, "count": 42}
+
+    jsonl_file = tmp_path / "events.jsonl"
+    atomic_write_jsonl(jsonl_file, [{"id": 1}, {"id": 2}])
+    assert len(read_jsonl(jsonl_file)) == 2
+
+    npy_file = tmp_path / "embs.npy"
+    arr = np.eye(4, dtype=np.float32)
+    atomic_write_npy(npy_file, arr)
+    loaded = np.load(npy_file)
+    assert np.allclose(loaded, arr)
+
+    # Verify zero lingering .tmp files
+    tmp_leftovers = list(tmp_path.glob("*.tmp*"))
+    assert tmp_leftovers == []
+
+
+def test_remote_storage_backend_writes_zero_local_files(isolated_settings: Settings) -> None:
+    """Verify cloud StorageBackend (like GDriveStorageBackend) performs archive, DuckDB query, and clustering with ZERO local data/ writes."""
+    from backend.storage_backend import StorageBackend, normalize_rel_data_path, to_canonical_data_path
+
+    class InMemoryCloudStorage(StorageBackend):
+        backend_name = "gdrive"
+
+        def __init__(self) -> None:
+            self.blobs: dict[str, bytes] = {}
+
+        def exists(self, rel_path: str) -> bool:
+            norm = normalize_rel_data_path(rel_path)
+            if norm in self.blobs:
+                return True
+            prefix = norm + "/"
+            return any(k.startswith(prefix) for k in self.blobs)
+
+        def read_bytes(self, rel_path: str) -> bytes | None:
+            return self.blobs.get(normalize_rel_data_path(rel_path))
+
+        def write_bytes(self, rel_path: str, data: bytes, mime_type: str | None = None) -> str:
+            norm = normalize_rel_data_path(rel_path)
+            self.blobs[norm] = data
+            return to_canonical_data_path(norm)
+
+        def delete(self, rel_path: str) -> bool:
+            return self.blobs.pop(normalize_rel_data_path(rel_path), None) is not None
+
+        def list_dir(self, rel_dir: str = "") -> list[dict[str, Any]]:
+            norm = normalize_rel_data_path(rel_dir)
+            prefix = f"{norm}/" if norm else ""
+            seen: dict[str, bool] = {}
+            for key in self.blobs:
+                if not key.startswith(prefix):
+                    continue
+                rest = key[len(prefix):]
+                if not rest:
+                    continue
+                seg = rest.split("/", 1)[0]
+                is_dir = "/" in rest
+                seen[seg] = seen.get(seg, False) or is_dir
+            return [{"name": k, "is_dir": v, "id": k} for k, v in sorted(seen.items())]
+
+    cloud = InMemoryCloudStorage()
+    engine = ArchiveEngine(isolated_settings, storage=cloud)
+    llm = DeterministicStubLLM()
+    rc = RetrievalClusterEngine(isolated_settings, archive=engine, llm_client=llm)
+
+    ev = {
+        "title": "Orange Business 云端直写测试事件",
+        "published_at": "2026-12-04T09:00:00Z",
+        "published_date": "2026-12-04",
+        "primary_bu": "OB",
+        "dimensions": ["STRATEGY_TECH"],
+        "importance": 4,
+        "summary_points": ["验证云端直写零本地落盘"],
+        "source_channel": "OFFICIAL",
+        "source_name": "Orange Newsroom",
+        "original_url": "https://newsroom.orange.com/cloud-storage-test",
+    }
+    res = engine.ingest_event(ev, llm.embed_text(ev["title"]), raw_content="Cloud snapshot body.")
+    assert res["action"] == "inserted"
+    feed = engine.rebuild_active_feed(reference_date=date(2026, 12, 4))
+    assert feed["total"] == 1
+
+    # DuckDB query over remote storage works without local files
+    q = rc.query_archive(bu="OB")
+    assert q["total"] == 1
+    assert "gdrive_events_archive" in q["executed_sql"]
+
+    # Clustering writes directly to cloud storage
+    cl = rc.run_clustering(months=3, use_llm_insights=False, reference_date=date(2026, 12, 4))
+    assert cl["total_events"] == 1
+    assert "analytics/clusters_latest.json" in cloud.blobs
+
+    # CRITICAL ASSERTION: ZERO files created under local data/ directory!
+    local_data_files = list(isolated_settings.data_dir.rglob("*")) if isolated_settings.data_dir.exists() else []
+    assert local_data_files == []
+
+
+def test_parse_oauth_token_payload_formats() -> None:
+    from backend.storage_backend import parse_oauth_token_payload
+
+    # 1. Standard Google authorized_user flat JSON
+    flat_payload = json.dumps(
+        {
+            "type": "authorized_user",
+            "client_id": "flat-client-id.apps.googleusercontent.com",
+            "client_secret": "flat-secret",
+            "refresh_token": "1//flat-refresh",
+            "token": "ya29.flat-access",
+            "token_uri": "https://oauth2.googleapis.com/token",
+        }
+    )
+    parsed_flat = parse_oauth_token_payload(flat_payload)
+    assert parsed_flat is not None
+    assert parsed_flat["client_id"] == "flat-client-id.apps.googleusercontent.com"
+    assert parsed_flat["client_secret"] == "flat-secret"
+    assert parsed_flat["refresh_token"] == "1//flat-refresh"
+    assert parsed_flat["token"] == "ya29.flat-access"
+
+    # 2. Antigravity plugin nested token.json format
+    nested_payload = json.dumps(
+        {
+            "client_id": "agy-client-id.apps.googleusercontent.com",
+            "client_secret": "agy-secret",
+            "email": "user@example.com",
+            "scopes": ["https://www.googleapis.com/auth/drive"],
+            "token": {
+                "access_token": "ya29.nested-access",
+                "refresh_token": "1//nested-refresh",
+                "token_type": "Bearer",
+            },
+        }
+    )
+    parsed_nested = parse_oauth_token_payload(nested_payload)
+    assert parsed_nested is not None
+    assert parsed_nested["client_id"] == "agy-client-id.apps.googleusercontent.com"
+    assert parsed_nested["client_secret"] == "agy-secret"
+    assert parsed_nested["refresh_token"] == "1//nested-refresh"
+    assert parsed_nested["token"] == "ya29.nested-access"
+    assert parsed_nested["scopes"] == ["https://www.googleapis.com/auth/drive"]
+
+    # 3. Missing refresh_token returns None
+    assert parse_oauth_token_payload(json.dumps({"client_id": "x", "client_secret": "y"})) is None
+
+
+def test_gdrive_sdk_v3_crud_and_distributed_write_lock() -> None:
+    import time
+    from backend.storage_backend import GDriveStorageBackend, StorageWriteLockError
+
+    server = _FakeDriveServer(root_id="root_orange")
+    client_a = GDriveStorageBackend(
+        root_folder_id="root_orange",
+        transport="sdk",
+        drive_service_factory=server.make_service,
+        cache_ttl_seconds=300.0,
+    )
+    client_b = GDriveStorageBackend(
+        root_folder_id="root_orange",
+        transport="sdk",
+        drive_service_factory=server.make_service,
+        cache_ttl_seconds=300.0,
+    )
+    assert client_a.active_transport == "sdk_v3"
+
+    # 1. Basic CRUD + multi-page pagination (FakeDriveServer paginates at 2 items/page)
+    client_a.write_json("feed/state.json", {"version": 1})
+    client_a.write_text("feed/a.txt", "alpha")
+    client_a.write_text("feed/b.txt", "beta")
+    client_a.write_text("feed/c.txt", "gamma")
+    listed_names = {e["name"] for e in client_b.list_dir("feed")}
+    assert {"state.json", "a.txt", "b.txt", "c.txt"}.issubset(listed_names)
+    assert client_a.delete("feed/c.txt") is True
+    assert client_b.read_text("feed/c.txt") is None or client_b.invalidate_cache(clear_ids=True) is None
+    assert client_b.read_text("feed/c.txt") is None
+
+    # 2. Pre-write cache invalidation: Client A caches v1, Client B updates Drive to v2,
+    #    Client A enters write_lock() -> cache purged -> reads fresh v2!
+    assert client_a.read_json("feed/state.json") == {"version": 1}
+    client_b.write_json("feed/state.json", {"version": 2})
+    # Without lock, Client A still serves stale RAM cache
+    assert client_a.read_json("feed/state.json") == {"version": 1}
+
+    with client_a.write_lock(owner="client_a_writer", ttl_seconds=60, wait_timeout_seconds=2.0) as lk:
+        assert lk["distributed"] is True
+        # Inside write_lock, Client A MUST see v2 from Drive (stale RAM cache was invalidated!)
+        assert client_a.read_json("feed/state.json") == {"version": 2}
+
+        # 3. Same-thread re-entrancy works without deadlock
+        with client_a.write_lock(owner="nested_call", ttl_seconds=60, wait_timeout_seconds=1.0):
+            client_a.write_json("feed/state.json", {"version": 3})
+
+        # 4. Concurrent Client B is blocked and raises StorageWriteLockError after timeout
+        with pytest.raises(StorageWriteLockError) as exc_info:
+            with client_b.write_lock(owner="client_b_blocked", ttl_seconds=60, wait_timeout_seconds=0.25):
+                pass
+        assert exc_info.value.holder is not None
+        assert "client_a_writer" in str(exc_info.value.holder.get("owner", ""))
+
+    # After Client A releases, lock file MUST be trashed and Client B acquires immediately
+    active_locks = [
+        it
+        for it in server.items.values()
+        if it["name"] in (".orange_write_lock.json", ".lock_feed_archive.json") and not it["trashed"]
+    ]
+    assert active_locks == []
+    with client_b.write_lock(owner="client_b_after_release", ttl_seconds=60, wait_timeout_seconds=1.0):
+        assert client_b.read_json("feed/state.json") == {"version": 3}
+
+    # 5. Stale/crashed lock reaping: plant an already-expired lock file on Drive and verify auto-reap
+    feed_folder_id = client_a._resolve_folder_id("feed", create=False)
+    assert feed_folder_id is not None
+    expired_payload = {
+        "lock_id": "dead_lock_999",
+        "owner": "crashed_job:123:daily",
+        "acquired_epoch": time.time() - 3600,
+        "expires_epoch": time.time() - 60,
+        "ttl_seconds": 60,
+    }
+    client_a._create_lock_file_raw(feed_folder_id, expired_payload)
+    with client_b.write_lock(owner="client_b_reaper", ttl_seconds=60, wait_timeout_seconds=2.0):
+        assert client_b.read_json("feed/state.json") == {"version": 3}
+
+
+def test_gdrive_write_lock_surgical_invalidation_and_404_self_heal() -> None:
+    """Verify write_lock preserves Drive ID caches & unrelated hot files, and self-heals on stale 404 IDs."""
+    from backend.storage_backend import GDriveStorageBackend
+
+    class _Counting404DriveServer(_FakeDriveServer):
+        def __init__(self, root_id: str = "root_opt") -> None:
+            super().__init__(root_id=root_id)
+            self.list_calls = 0
+            self.download_calls = 0
+
+        def make_service(self) -> Any:
+            base_svc = super().make_service()
+            server = self
+
+            class _Http404(RuntimeError):
+                def __init__(self, fid: str) -> None:
+                    super().__init__(f"HttpError 404: File not found: {fid}")
+                    self.resp = type("_R", (), {"status": 404})()
+
+            class _WrappedFiles:
+                def list(self, *args: Any, **kwargs: Any) -> Any:
+                    server.list_calls += 1
+                    return base_svc.files().list(*args, **kwargs)
+
+                def create(self, *args: Any, **kwargs: Any) -> Any:
+                    return base_svc.files().create(*args, **kwargs)
+
+                def update(self, fileId: str, *args: Any, **kwargs: Any) -> Any:
+                    it = server.items.get(fileId)
+                    if it is None or (it["trashed"] and not (kwargs.get("body") or {}).get("trashed")):
+                        raise _Http404(fileId)
+                    return base_svc.files().update(*args, fileId=fileId, **kwargs)
+
+                def get_media(self, fileId: str, *args: Any, **kwargs: Any) -> Any:
+                    server.download_calls += 1
+                    it = server.items.get(fileId)
+                    if it is None or it["trashed"]:
+                        raise _Http404(fileId)
+                    return base_svc.files().get_media(*args, fileId=fileId, **kwargs)
+
+            class _WrappedService:
+                def files(self) -> _WrappedFiles:
+                    return _WrappedFiles()
+
+            return _WrappedService()
+
+    server = _Counting404DriveServer()
+    client_a = GDriveStorageBackend(
+        root_folder_id="root_opt",
+        transport="sdk",
+        drive_service_factory=server.make_service,
+        cache_ttl_seconds=300.0,
+    )
+    client_b = GDriveStorageBackend(
+        root_folder_id="root_opt",
+        transport="sdk",
+        drive_service_factory=server.make_service,
+        cache_ttl_seconds=300.0,
+    )
+
+    client_a.write_json("config/watchlist.json", [{"id": "wl_1", "v": 1}])
+    client_a.write_json("config/dimensions.json", [{"id": "dim_1"}])
+    client_a.write_json("feed/state.json", {"ok": True})
+    # Warm caches on client_a
+    assert client_a.read_json("config/watchlist.json") == [{"id": "wl_1", "v": 1}]
+    assert client_a.read_json("config/dimensions.json") == [{"id": "dim_1"}]
+
+    # Client B updates watchlist.json in-place
+    client_b.write_json("config/watchlist.json", [{"id": "wl_1", "v": 2}])
+
+    # Client A acquires write_lock with surgical invalidate_paths=["config/watchlist.json"]:
+    #  - MUST see v2 for watchlist.json
+    #  - MUST NOT re-download unrelated config/dimensions.json
+    #  - MUST keep folder/file IDs warm (zero non-lock folder re-walk lists!)
+    lists_before = server.list_calls
+    dls_before = server.download_calls
+    with client_a.write_lock(
+        owner="api.extend_watchlist",
+        ttl_seconds=60,
+        wait_timeout_seconds=2.0,
+        invalidate_paths=["config/watchlist.json"],
+    ):
+        assert client_a.read_json("config/watchlist.json") == [{"id": "wl_1", "v": 2}]
+        assert client_a.read_json("config/dimensions.json") == [{"id": "dim_1"}]
+        client_a.write_json("config/watchlist.json", [{"id": "wl_1", "v": 3}])
+
+    # Only 2 uncached lock-file lists + 1 download (watchlist.json); dimensions.json stayed warm!
+    assert server.list_calls - lists_before == 2
+    assert server.download_calls - dls_before == 1
+
+    # 404 stale-ID self-heal: Client B deletes and recreates config/watchlist.json with a brand-new file_id
+    old_fid = client_a._file_ids["config/watchlist.json"]
+    assert client_b.delete("config/watchlist.json") is True
+    client_b.write_json("config/watchlist.json", [{"id": "wl_1", "v": 99}])
+    new_fid = client_b._file_ids["config/watchlist.json"]
+    assert new_fid != old_fid
+
+    # Client A still holds old_fid in _file_ids; force content miss -> read_bytes hits 404, self-heals, reads v99!
+    client_a.invalidate_cache(clear_ids=False, paths=["config/watchlist.json"])
+    assert client_a.read_json("config/watchlist.json") == [{"id": "wl_1", "v": 99}]
+    assert client_a._file_ids["config/watchlist.json"] == new_fid
+
+    # Same 404 self-heal on write_bytes when cached ID was trashed by another client
+    assert client_b.delete("config/watchlist.json") is True
+    client_b.write_json("config/watchlist.json", [{"id": "wl_1", "v": 100}])
+    client_a.write_json("config/watchlist.json", [{"id": "wl_1", "v": 101}])
+    client_b.invalidate_cache(clear_ids=False, paths=["config/watchlist.json"])
+    assert client_b.read_json("config/watchlist.json") == [{"id": "wl_1", "v": 101}]
+

@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import Request
 
+from backend.archive.dimension_retagger import DimensionRetagger
 from backend.archive_engine import ArchiveEngine
 from backend.budget_manager import BudgetManager
 from backend.collector import IntelCollector
@@ -31,6 +32,7 @@ class AppContainer:
     budget_manager: BudgetManager
     context_loader: EventContextLoader
     task_runner: TaskRunner
+    dimension_retagger: DimensionRetagger
 
     def get_taxonomy_registry(self, *, refresh: bool = False) -> TaxonomyRegistry:
         if refresh:
