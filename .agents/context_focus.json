@@ -1,10 +1,10 @@
 {
-  "active_milestone": "PR #46 已合入 main 触发生产构建（3393ecb；PR #45 已以 [skip ci] 同步至 staging dd769e0，dev 4ccb9e5）：完成定时任务时效硬拦截与 Gemini Grounding 可配置开关（48/48 后端单测 + JS 语法全绿）：(1) 新增 daily_allow_gemini_grounding（默认 false，定时任务严禁回退）与 interactive_allow_gemini_grounding（默认 true，仅前端主动触发可用）及预算中心策略面板开关；(2) 主搜索引擎合法返回 0 条时不再重复重跑或回退 Grounding；(3) HTML/PDF/URL/页头真实发布日期与标题提取、嵌套列表页拦截，以及 Pre-LLM（抓正文后）与 Post-LLM（覆盖 insert+merge 与无日期 grounding）新鲜度硬拦截；生产 Drive 2026-12-24 受影响卡片亦已完成日期修正、历史归档迁移与重复卡/热点合并",
+  "active_milestone": "v2 架构收敛重构 Phase 1 已在 dev 分支验收提交（276e901，基线 bdc42da）：完成 Drop 资产清理、单实例部署锁定（--max-instances=1）、setup_dev_env.sh 去 ~/.bashrc 改造、pyproject.toml 静态门禁（ruff 0错 + pyright 0错）、backend/core/security.py（SSRF/重定向/15MB流式抓取/10MB上传/CORS白名单/Basic Auth CSRF守卫）、backend/storage/ 模块化拆分（3域分段锁 + ArchiveBatchWriter 单次批写 + 细粒度缓存锁 + 默认禁用本机插件 token.json + 显式 StorageReadError 防吞异常毁库），全量 82/82 后端单测（含 Local+FakeDrive 对称契约与 SSRF 套件）+ 前端 JS 语法全绿",
   "staging_ahead_of_main_summary": [],
   "pending_next_steps": [
-    "确认生产 Cloud Build 自动构建（main 3393ecb）与 Cloud Run Service/Job 更新成功，并在预算中心策略面板核验两项 Gemini Grounding 开关默认状态（定时关 / 前端开）",
-    "观察下一轮每日定时批处理日志中的 optimization_stats（allow_gemini_grounding=false、stale_pre_filtered_count、stale_post_filtered_count、grounding 调用次数归零及实际费用降幅）",
-    "后续独立规划并实现全站样式与配色主题功能模块"
+    "新开干净会话在 dev 分支执行 Phase 2（三轴分类 SSOT TaxonomyRegistry、EventContextLoader、TaskRunner、无锁采集拆解、月份分区剪枝与 app.py 路由拆分）",
+    "Phase 2 验收提交后运行 arch-check 架构健康度与底座复用体检，随后进入 Phase 3（零重抓存量向量回填与平滑增量重聚类）",
+    "全阶段验收后经 dev -> staging 预发验证，获用户明确确认再合入 main"
   ],
   "production_state": {
     "cloud_run_revision": "PR #46 merged to main (3393ecb, 2026-12-24; daily freshness hard gates, metadata date extraction & configurable Gemini Grounding policy on top of PR #44)",

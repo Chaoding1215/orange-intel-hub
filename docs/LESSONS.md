@@ -6,6 +6,7 @@
 - **单实例与请求后 CPU 节流**：Cloud Run Service 保持 `min-instances=0` + `max-instances=1`；HTTP 响应返回后容器 CPU 会被节流甚至回收，严禁在 `BackgroundTasks` 或脱离请求生命周期的线程中长持 Google Drive 分布式写锁。
 - **健康探针与无 Node 容器**：Google Frontend 保留 `/healthz` 路径，外部探针统一用 `/health`；生产 Python 镜像不含 `node`，`pytest` 内联前端语法探针须对 `shutil.which("node")` 做优雅跳过并在独立 CI 步骤校验。
 - **纯文档提交防误触构建**：仅修改文档/快照合并至 `staging` 或 `main` 时，提交信息与 PR 合并标题/正文必须带 `[skip ci]`，避免浪费 Cloud Build 额度与滚动重启服务。
+- **NumPy 2.4+ 破坏 Numba/UMAP**：`numpy>=2.6` 移除了 `np.row_stack`/`np.trapz`/`np.in1d` 会导致 `numba 0.63` + `umap-learn` 导入崩溃 -> `requirements.txt` 须保留 `numpy>=2.0.0,<2.4.0` 上界直至 `numba` 正式兼容。
 
 ## Google Drive Zero-DB & Storage Consistency
 - **锁外重推理、锁内短批写**：RSS 抓取、多引擎搜索、网页/PDF 下载、LLM 生成与 UMAP 计算必须在 `write_lock` 之外完成；仅在最终提交阶段获取对应域分段锁并通过 `ArchiveBatchWriter` 单次批量写回，严防 10-30 分钟锁死看板或 N+1 写放大触发 `403 userRateLimitExceeded`。

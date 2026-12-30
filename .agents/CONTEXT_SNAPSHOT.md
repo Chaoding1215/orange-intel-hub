@@ -1,23 +1,28 @@
 # Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)
 
-> **Last Overwritten**: `2026-12-24 15:14 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
+> **Last Overwritten**: `2026-12-30 17:17 UTC` | **Remote Sync**: `local-only` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
 
 ## 1. 当前焦点与待办 (Active Focus)
-- **当前阶段**: PR #46 已合入 main 触发生产构建（3393ecb；PR #45 已以 [skip ci] 同步至 staging dd769e0，dev 4ccb9e5）：完成定时任务时效硬拦截与 Gemini Grounding 可配置开关（48/48 后端单测 + JS 语法全绿）：(1) 新增 daily_allow_gemini_grounding（默认 false，定时任务严禁回退）与 interactive_allow_gemini_grounding（默认 true，仅前端主动触发可用）及预算中心策略面板开关；(2) 主搜索引擎合法返回 0 条时不再重复重跑或回退 Grounding；(3) HTML/PDF/URL/页头真实发布日期与标题提取、嵌套列表页拦截，以及 Pre-LLM（抓正文后）与 Post-LLM（覆盖 insert+merge 与无日期 grounding）新鲜度硬拦截；生产 Drive 2026-12-24 受影响卡片亦已完成日期修正、历史归档迁移与重复卡/热点合并
-- **下一步**: 确认生产 Cloud Build 自动构建（main 3393ecb）与 Cloud Run Service/Job 更新成功，并在预算中心策略面板核验两项 Gemini Grounding 开关默认状态（定时关 / 前端开）
-- **下一步**: 观察下一轮每日定时批处理日志中的 optimization_stats（allow_gemini_grounding=false、stale_pre_filtered_count、stale_post_filtered_count、grounding 调用次数归零及实际费用降幅）
-- **下一步**: 后续独立规划并实现全站样式与配色主题功能模块
+- **当前阶段**: v2 架构收敛重构 Phase 1 已在 dev 分支验收提交（276e901，基线 bdc42da）：完成 Drop 资产清理、单实例部署锁定（--max-instances=1）、setup_dev_env.sh 去 ~/.bashrc 改造、pyproject.toml 静态门禁（ruff 0错 + pyright 0错）、backend/core/security.py（SSRF/重定向/15MB流式抓取/10MB上传/CORS白名单/Basic Auth CSRF守卫）、backend/storage/ 模块化拆分（3域分段锁 + ArchiveBatchWriter 单次批写 + 细粒度缓存锁 + 默认禁用本机插件 token.json + 显式 StorageReadError 防吞异常毁库），全量 82/82 后端单测（含 Local+FakeDrive 对称契约与 SSRF 套件）+ 前端 JS 语法全绿
+- **下一步**: 新开干净会话在 dev 分支执行 Phase 2（三轴分类 SSOT TaxonomyRegistry、EventContextLoader、TaskRunner、无锁采集拆解、月份分区剪枝与 app.py 路由拆分）
+- **下一步**: Phase 2 验收提交后运行 arch-check 架构健康度与底座复用体检，随后进入 Phase 3（零重抓存量向量回填与平滑增量重聚类）
+- **下一步**: 全阶段验收后经 dev -> staging 预发验证，获用户明确确认再合入 main
 
 ## 2. 分支与发布拓扑 (Live Git & Runtime State)
 - **本地当前分支**: `dev`（工作区: `2 uncommitted file(s)`）
-- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）
-- **`dev`**: `4ccb9e5 fix(collector,search): 强化定时任务时效硬拦截并将 Gemini Grounding 改为可配置开关`
+- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）；`dev` 领先 `origin/staging` 3 个提交
+- **`dev`**: `276e901 refactor(phase1): harden storage segmented locks, batch writer, security guards and static gates`
 - **`origin/staging`**: `dd769e0 Merge pull request from Chaoding1215/dev [skip ci]`
 - **`origin/main`**: `3393ecb Merge pull request from Chaoding1215/staging`
-- **测试与语法**: Backend `48 collected (tests/test_backend_core.py)` | Frontend JS `OK (node --check, 2 script block)`
+- **测试与语法**: Backend `available (tests/test_backend_core.py)` | Frontend JS `OK (node --check, 2 script block)`
 - **Production Cloud Run**: `PR #46 merged to main (3393ecb, 2026-12-24; daily freshness hard gates, metadata date extraction & configurable Gemini Grounding policy on top of PR #44)` | Models: `fast=gemini-4-hydrogen / deep=gemini-4-neon`
 - **Search Stack**: `tavily+brave+serpapi (serpapi_enabled=true, monthly_budget=240; daily_grounding=false, interactive_grounding=true)`
 - **Production Drive Health**: 66 active cards (36 active_14d + 30 cooling_30d), 268 sources, 0 errors, remediated 2026-12-24 dates/merges/historical archives (analysis_bundle_30d ready=59/66)
+
+### `dev` 领先 `origin/staging` 的提交
+- `276e901 refactor(phase1): harden storage segmented locks, batch writer, security guards and static gates`
+- `bdc42da chore: bootstrap v2 refactor blueprint and plan b+ guardrails [skip ci]`
+- `131e0bd chore(context): update snapshot after releasing PR #45/#46 [skip ci]`
 
 ## 3. 最近 PR 记录 (Recent PRs)
 - #46 [`MERGED` → `main`] release: 定时任务时效硬拦截与 Gemini Grounding 可配置开关（PR #45）
