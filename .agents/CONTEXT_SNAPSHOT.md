@@ -1,6 +1,6 @@
 # Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)
 
-> **Last Overwritten**: `2026-12-30 18:24 UTC` | **Remote Sync**: `local-only` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
+> **Last Overwritten**: `2026-12-30 18:27 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
 
 ## 1. 当前焦点与待办 (Active Focus)
 - **当前阶段**: v2 架构收敛重构 Phase 2 已在 dev 分支验收提交（70ef427）：完成三轴分类 SSOT（TaxonomyRegistry + config 规则驱动渠道与维度元数据 + GET /api/taxonomy/meta + /api/dashboard 内嵌 taxonomy_meta，彻底清除后端硬编码 VALID_BUS/BU_LABELS/OFFICIAL_DOMAINS/STRATEGY_TECH）、共享底座（EventContextLoader 批量按月查找与证据绑定 EvidenceCitationRegistry + TaskRunner 写穿 feed/jobs 持久化/40条裁剪/kind+fingerprint 幂等/防降级毒化）、无锁采集拆解（backend/collector/ + ArchiveBatchWriter 单次批写 + Max-Pooling 多锚点余弦放行 + 维度每日补充查询）、归档月份分区剪枝（backend/archive/hybrid_recall.py + sql_filters.py）、分析/钻取服务迁移（backend/services/event_analysis/ & source_drilldown/）与轻量工厂+模块化路由拆分（backend/app.py 209L PEP 562 懒加载 + 7个 <=421L 路由模块）；56个新建/拆分文件全部 <=536L，ruff/pyright/node --check/pytest 全量 89/89 全绿
@@ -9,9 +9,9 @@
 - **下一步**: 随后进入 Phase 4 前端工程收敛（WorkbenchShell / tokens.css / GlobalJobDock / 瘦身页面），全阶段验收后经 dev -> staging 预发验证，获用户明确确认再合入 main
 
 ## 2. 分支与发布拓扑 (Live Git & Runtime State)
-- **本地当前分支**: `dev`（工作区: `2 uncommitted file(s)`）
-- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）；`dev` 领先 `origin/staging` 6 个提交
-- **`dev`**: `70ef427 refactor(phase2): extract cross-cutting backend kernels, 3-axis taxonomy ssot and modular routers`
+- **本地当前分支**: `dev`（工作区: `clean`）
+- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）；`dev` 领先 `origin/staging` 7 个提交
+- **`dev`**: `4e5263d docs(handoff): record phase2 lessons and refresh context snapshot [skip ci]`
 - **`origin/staging`**: `dd769e0 Merge pull request from Chaoding1215/dev [skip ci]`
 - **`origin/main`**: `3393ecb Merge pull request from Chaoding1215/staging`
 - **测试与语法**: Backend `available (tests/test_backend_core.py)` | Frontend JS `OK (node --check, 2 script block)`
@@ -20,6 +20,7 @@
 - **Production Drive Health**: 66 active cards (36 active_14d + 30 cooling_30d), 268 sources, 0 errors, remediated 2026-12-24 dates/merges/historical archives (analysis_bundle_30d ready=59/66)
 
 ### `dev` 领先 `origin/staging` 的提交
+- `4e5263d docs(handoff): record phase2 lessons and refresh context snapshot [skip ci]`
 - `70ef427 refactor(phase2): extract cross-cutting backend kernels, 3-axis taxonomy ssot and modular routers`
 - `c17c99e chore(context): refresh context snapshot after phase 1 [skip ci]`
 - `2727fc8 chore(phase1): update lessons and context snapshot [skip ci]`
