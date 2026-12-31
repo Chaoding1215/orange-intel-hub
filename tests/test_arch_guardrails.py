@@ -13,17 +13,9 @@ BACKEND_ROOT = REPO_ROOT / "backend"
 FRONTEND_ROOT = REPO_ROOT / "frontend"
 TESTS_ROOT = REPO_ROOT / "tests"
 
-# Refactored / newly created backend & frontend modules must stay <= 550 soft ceiling (<= 650 hard ceiling)
+# All backend & frontend modules must stay <= 550 soft ceiling (<= 650 hard ceiling) with zero legacy exemptions
 SOFT_LINE_LIMIT = 550
 HARD_LINE_LIMIT = 650
-
-# Legacy unsplit files frozen against unchecked growth until future dedicated refactors
-LEGACY_LINE_CEILINGS: dict[str, int] = {
-    "backend/archive_engine.py": 2250,
-    "backend/budget_manager.py": 2150,
-    "backend/llm_search_client.py": 1350,
-    "backend/config_utils.py": 650,
-}
 
 FORBIDDEN_DB_MODULES = {
     "sqlite3",
@@ -86,7 +78,7 @@ def _strip_docstrings_and_comments(source: str) -> str:
 
 
 def test_refactored_backend_modules_respect_line_limits() -> None:
-    """Every refactored/new backend module stays <= 550L soft ceiling (<= 650L hard ceiling); legacy monoliths stay frozen."""
+    """Every backend module across the entire repository stays <= 550L soft ceiling (<= 650L hard ceiling)."""
     soft_violations: list[str] = []
     hard_violations: list[str] = []
 
@@ -95,11 +87,6 @@ def test_refactored_backend_modules_respect_line_limits() -> None:
             continue
         rel = py_file.relative_to(REPO_ROOT).as_posix()
         line_count = sum(1 for _ in py_file.open("rb"))
-        if rel in LEGACY_LINE_CEILINGS:
-            ceiling = LEGACY_LINE_CEILINGS[rel]
-            if line_count > ceiling:
-                hard_violations.append(f"{rel}: {line_count}L > legacy frozen ceiling {ceiling}L")
-            continue
         if line_count > HARD_LINE_LIMIT:
             hard_violations.append(f"{rel}: {line_count}L > hard limit {HARD_LINE_LIMIT}L")
         elif line_count > SOFT_LINE_LIMIT:
