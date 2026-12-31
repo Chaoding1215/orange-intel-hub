@@ -1,12 +1,12 @@
 {
-  "active_milestone": "v2 架构收敛重构 Phase 1–4 及后续高杠杆收敛 Top 3（11be4df + e90d5b0）已在 dev 分支全量完工，正推送 dev 并通过 PR 合入 staging 触发 Cloud Build 全量门禁与 Staging Cloud Run 预发部署（前后端 100% 源码文件 <= 549L，零 LEGACY_LINE_CEILINGS 豁免，Pyright 0 errors/0 warnings，路由零 BackgroundTasks 写锁，104 项 pytest 全绿）",
+  "active_milestone": "v2 架构收敛重构 Phase 1–4 + Top 3 高杠杆收敛已通过 PR #47/#48/#49 合入 staging，且 Staging Cloud Build（8e8d2696，2026-12-31T15:26Z）全绿通过（node --check + ruff + pyright 0 errors/0 warnings + 104/104 pytest + Staging Cloud Run 部署与 /health 200 校验）；全库前后端 100% 源码文件 <= 549L，零 LEGACY_LINE_CEILINGS 豁免，路由零 BackgroundTasks 写锁",
   "staging_ahead_of_main_summary": [
-    "Phase 1–4 v2 架构收敛（分段写锁/批量写入、三轴分类 SSOT、存量维度无损回填与平滑重聚类、零构建 ES Modules + Design Tokens + 跨页 GlobalJobDock）",
-    "Top 3 高杠杆收敛（Pyright 严格 0 警告门禁、清除 4 处路由 BackgroundTasks 请求后写锁、拆解 4 个历史后端巨石并移除全部行数豁免）"
+    "PR #47/#48/#49（Staging 09ecc34c，Cloud Build success）：Phase 1–4 v2 架构收敛（分段写锁/批量写入、三轴分类 SSOT、存量维度无损回填与平滑重聚类、零构建 ES Modules + Design Tokens + 跨页 GlobalJobDock）",
+    "Top 3 高杠杆收敛（Pyright 严格 0 警告门禁、清除 4 处路由 BackgroundTasks 请求后写锁、拆解 4 个历史后端巨石并移除全部行数豁免）与非 root Cloud Build 缓存/测试确定性加固"
   ],
   "pending_next_steps": [
-    "确认 Staging Cloud Build（ruff / pyright / node --check / pytest / 镜像构建与部署）全绿并通过 Staging Cloud Run + Staging Drive 预发联调",
-    "Staging 预发验收通过并获用户明确确认后，再发起 staging -> main 生产发布 PR"
+    "在 Staging Cloud Run（orange-intel-hub-staging + Staging Drive）进行人工页面与核心业务流联调验收（看板/展开研判/钻取/二次聚类/维度回填/深色主题/三档响应式）",
+    "Staging 联调验收通过并获用户明确确认后，发起 staging -> main PR 推进生产发布（严禁未经确认直接合入 main 或触碰生产云盘）"
   ],
   "production_state": {
     "cloud_run_revision": "PR #46 merged to main (3393ecb, 2026-12-24; daily freshness hard gates, metadata date extraction & configurable Gemini Grounding policy on top of PR #44)",
