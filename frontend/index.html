@@ -439,6 +439,7 @@
         </div>
         <div class="filter-group"><div class="filter-label">维度边界说明</div><textarea id="dim-input-desc" class="textarea" rows="2" placeholder="说明该维度关注的议题范围及排除边界..."></textarea></div>
         <div class="filter-group"><div class="filter-label">核心中英文关键词（逗号分隔）</div><input type="text" id="dim-input-keywords" class="input" placeholder="solar, PPA, net zero, 碳中和" /></div>
+        <div class="filter-group"><label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer"><input type="checkbox" id="dim-input-daily-search" style="accent-color:var(--accent-brand)" /> 启用每日定时补充检索（将自动按该维度关键词执行轻量增量查询）</label></div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           <button class="btn btn-primary" id="btn-analyze-dim" onclick="analyzeDimension()">📊 提交前分析主题交叉重叠率</button>
           <button class="btn btn-emerald" id="btn-save-dim" onclick="saveNewDimension()">✅ 确认保存维度</button>

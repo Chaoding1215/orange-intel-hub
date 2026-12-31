@@ -221,6 +221,8 @@ export function openDimensionModal() {
   APP.lastDimAnalysis = null;
   const out = document.getElementById("dim-analysis-output");
   if (out) out.style.display = "none";
+  const dailyCb = document.getElementById("dim-input-daily-search");
+  if (dailyCb) dailyCb.checked = false;
   renderDimensionReclassifyPanel(APP.lastCreatedDimCode || "");
   openModal("modal-dimension");
 }
@@ -325,6 +327,7 @@ export async function saveNewDimension() {
   const code = (document.getElementById("dim-input-code")?.value || "").trim() || label;
   const description = (document.getElementById("dim-input-desc")?.value || "").trim();
   const keywords = (document.getElementById("dim-input-keywords")?.value || "").split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
+  const daily_search_enabled = Boolean(document.getElementById("dim-input-daily-search")?.checked);
   if (!label) return showToast("请填写维度名称", "error");
 
   const btn = document.getElementById("btn-save-dim");
@@ -333,7 +336,7 @@ export async function saveNewDimension() {
     const res = await apiFetch("/api/dimensions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, label, description, keywords }),
+      body: JSON.stringify({ code, label, description, keywords, daily_search_enabled }),
     });
     APP.lastCreatedDimCode = (res.dimension && res.dimension.code) || "";
     if (APP.dashboard && Array.isArray(res.dimensions)) {
@@ -380,7 +383,7 @@ export async function triggerDimensionReclassify() {
       onComplete: async (done) => {
         const r = done.result || {};
         showToast(
-          `存量维度回填完成：扫描 ${r.scanned_events || 0} 条，候选 ${r.stage1_candidates || 0} 条，${r.dry_run ? "预检命中" : "无损更新"} ${r.updated_events || 0} 条`,
+          `存量维度回填完成：扫描 ${r.total_events_scanned ?? 0} 条，候选 ${r.stage1_candidate_count ?? 0} 条，${r.dry_run ? "预检命中" : "无损更新"} ${r.updated_count ?? 0} 条`,
           "success"
         );
         if (!r.dry_run) await APP.hooks.loadDashboard?.({ silent: true, preserveViewState: true });

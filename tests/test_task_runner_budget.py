@@ -1168,3 +1168,153 @@ def test_budget_estimator_uses_event_context_loader_for_cluster_resynthesize_and
     )
     assert confirmed_resp.status_code == 200
     assert confirmed_resp.json()["status"] == "ok"
+
+
+def test_cloud_job_daily_and_monthly_cluster_no_outer_lock_and_records_sync_envelope(
+    isolated_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify cloud_job daily/monthly-cluster do not hold outer long locks during execution and persist TaskRunner envelopes."""
+    from contextlib import contextmanager
+    from backend.cloud_job import run_job_task
+    from backend.collector import IntelCollector
+    from backend.retrieval_cluster import RetrievalClusterEngine
+    from backend.storage.local import LocalStorageBackend
+
+    active_locks: list[tuple[str, str, int]] = []
+    recorded_locks: list[tuple[str, str, int]] = []
+    locks_held_during_pipeline: list[tuple[str, list[tuple[str, str, int]]]] = []
+    orig_write_lock = LocalStorageBackend.write_lock
+
+    @contextmanager
+    def _spy_write_lock(self: Any, owner: str = "default", **kwargs: Any):
+        domain = str(kwargs.get("domain", "feed_archive"))
+        ttl = int(kwargs.get("ttl_seconds", 60))
+        entry = (owner, domain, ttl)
+        recorded_locks.append(entry)
+        active_locks.append(entry)
+        try:
+            with orig_write_lock(self, owner=owner, **kwargs) as tok:
+                yield tok
+        finally:
+            active_locks.remove(entry)
+
+    monkeypatch.setattr(LocalStorageBackend, "write_lock", _spy_write_lock)
+
+    orig_run_daily = IntelCollector.run_daily
+
+    def _spy_run_daily(self: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        locks_held_during_pipeline.append(("daily", list(active_locks)))
+        return orig_run_daily(self, *args, **kwargs)
+
+    orig_run_clustering = RetrievalClusterEngine.run_clustering
+
+    def _spy_run_clustering(self: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        locks_held_during_pipeline.append(("monthly-cluster", list(active_locks)))
+        return orig_run_clustering(self, *args, **kwargs)
+
+    monkeypatch.setattr(IntelCollector, "run_daily", _spy_run_daily)
+    monkeypatch.setattr(RetrievalClusterEngine, "run_clustering", _spy_run_clustering)
+
+    daily_res = run_job_task(
+        "daily",
+        bu="FRANCE",
+        skip_rss=True,
+        skip_search=True,
+        settings=isolated_settings,
+        llm_client=DeterministicStubLLM(),
+    )
+    assert daily_res["status"] == "ok"
+    assert daily_res.get("job_id")
+
+    cluster_res = run_job_task(
+        "monthly-cluster",
+        months=3,
+        settings=isolated_settings,
+        llm_client=DeterministicStubLLM(),
+    )
+    assert cluster_res["status"] == "ok"
+    assert cluster_res.get("job_id")
+
+    # Neither daily nor monthly-cluster may hold any outer write_lock when entering the pipeline
+    assert locks_held_during_pipeline == [("daily", []), ("monthly-cluster", [])]
+    assert all(ttl < 900 for _, _, ttl in recorded_locks), f"Unexpected long lock: {recorded_locks}"
+    assert all(not owner.startswith(("cloud_job.daily", "cloud_job.monthly_cluster")) for owner, _, _ in recorded_locks)
+
+    # Both completed jobs persisted envelopes via TaskRunner
+    archive = ArchiveEngine(isolated_settings)
+    runner = TaskRunner(archive.storage)
+    daily_env = runner.get_job(str(daily_res["job_id"]))
+    cluster_env = runner.get_job(str(cluster_res["job_id"]))
+    assert daily_env is not None and daily_env["status"] == "completed" and daily_env["kind"] == "daily"
+    assert cluster_env is not None and cluster_env["status"] == "completed" and cluster_env["kind"] == "monthly_cluster"
+
+    # Exception path also persists a failed sync envelope without swallowing the exception
+    def _boom(self: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("simulated daily failure")
+
+    monkeypatch.setattr(IntelCollector, "run_daily", _boom)
+    with pytest.raises(RuntimeError, match="simulated daily failure"):
+        run_job_task(
+            "daily",
+            bu="FRANCE",
+            skip_rss=True,
+            skip_search=True,
+            settings=isolated_settings,
+            llm_client=DeterministicStubLLM(),
+        )
+    recent_jobs = runner.list_jobs(limit=10)["items"]
+    assert any(j["kind"] == "daily" and j["status"] == "failed" and "simulated daily failure" in str(j.get("error") or "") for j in recent_jobs)
+
+
+def test_local_config_single_path_and_hybrid_recall_default_recent_months(isolated_settings: Settings) -> None:
+    """Verify local mode never duplicates config under data/config/ and HybridArchiveRecall defaults to recent 12 months."""
+    from backend.archive.hybrid_recall import HybridArchiveRecall
+    from backend.config_utils import load_dimensions, load_watchlist, save_dimensions, save_watchlist
+
+    archive = ArchiveEngine(isolated_settings)
+    assert not (isolated_settings.data_dir / "config" / "dimensions.json").exists()
+    assert not (isolated_settings.data_dir / "config" / "watchlist.json").exists()
+
+    dims = load_dimensions(isolated_settings, storage=archive.storage)
+    dims.append({"code": "LOCAL_ONLY_CHECK", "label": "本地单轨校验", "keywords": ["local"], "is_custom": True})
+    save_dimensions(isolated_settings, dims, storage=archive.storage)
+    save_watchlist(isolated_settings, [{"id": "wl_local_check", "title": "本地热点"}], storage=archive.storage)
+
+    assert not (isolated_settings.data_dir / "config" / "dimensions.json").exists()
+    assert not (isolated_settings.data_dir / "config" / "watchlist.json").exists()
+    assert any(d["code"] == "LOCAL_ONLY_CHECK" for d in load_dimensions(isolated_settings))
+    assert any(w["id"] == "wl_local_check" for w in load_watchlist(isolated_settings))
+
+    # HybridArchiveRecall: 15 archive months -> unbounded query prunes to newest 12; explicit earlier date_from includes older months
+    months_15 = [f"2025-{m:02d}" for m in range(1, 13)] + ["2026-01", "2026-02", "2026-03"]
+    for idx, ym in enumerate(months_15):
+        archive.storage.write_jsonl(
+            f"archive/{ym[:4]}/{ym}/events.jsonl",
+            [
+                {
+                    "event_id": f"evt_{ym}",
+                    "title": f"Orange Update {ym}",
+                    "published_at": f"{ym}-15T08:00:00Z",
+                    "published_date": f"{ym}-15",
+                    "archive_month": ym,
+                    "primary_bu": "GROUP",
+                    "dimensions": ["TECH_NETWORK"],
+                    "importance": 3,
+                    "source_channel": "OFFICIAL",
+                    "source_name": "newsroom.orange.com",
+                    "original_url": f"https://newsroom.orange.com/m-{idx}",
+                }
+            ],
+        )
+
+    recall = HybridArchiveRecall(archive, DeterministicStubLLM())
+    unbounded = recall.query(limit=50)
+    assert len(unbounded["pruned_months"]) == 12
+    assert "2025-01" not in unbounded["pruned_months"]
+    assert "2026-03" in unbounded["pruned_months"]
+
+    explicit_old = recall.query(date_from="2025-01-01", date_to="2025-02-28", limit=50)
+    assert explicit_old["pruned_months"] == ["2025-02", "2025-01"]
+    assert explicit_old["total"] == 2
+
