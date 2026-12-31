@@ -1,8 +1,8 @@
 {
-  "active_milestone": "v2 架构收敛重构 Phase 1–4 已在 dev 分支全量收官（Phase 4 提交 24eed8d）：完成 /assets/css/tokens.css 语义 Design Token（light/dark 双主题 + .viz-canvas-scope，业务视图零裸 Hex）、6 个页面零构建原生 ES Modules 拆解（frontend/ 下全部 37 个 .html/.css/.js 文件均 <= 549L）、/assets/js/core/ 横切底座（api.js CSRF+409、taxonomy-store.js 零硬编码三轴分类、GlobalJobDock 跨页任务托盘移除 drilldown 重复轮询器、workbench-shell.js 契约 5）、Phase 3 存量维度回填与维度透镜平滑重聚类 UI 接线、/assets/{asset_path:path} 防穿越静态路由与 /favicon.ico、全栈 test_arch_guardrails.py 与 Cloud Build 前后端静态门禁；ruff/pyright/node --check/103 项 pytest 全绿且通过本地 6 页面 + 深色主题 + 三档响应式浏览器冒烟",
+  "active_milestone": "v2 架构收敛重构 Phase 1–4 及后续高杠杆收敛 Top 3 已在 dev 分支全量完工（11be4df + e90d5b0）：(1) 彻底清零 Pyright 警告并将 reportOptionalSubscript / reportOptionalMemberAccess 升格为 error（0 errors / 0 warnings）；(2) 清除全部 4 处路由 FastAPI BackgroundTasks 请求后写锁并由 test_arch_guardrails.py 永久封禁；(3) 拆解最后 4 个历史巨型后端模块（archive_engine/budget_manager/llm_search_client/config_utils）为 <=550L 模块化子包与薄 Facade 并删除 LEGACY_LINE_CEILINGS 豁免，全库前后端 100% 源码文件均 <= 549L；ruff / pyright / node --check / 104 项 pytest 全绿",
   "staging_ahead_of_main_summary": [],
   "pending_next_steps": [
-    "等待用户审阅 Phase 1–4 完整改动并确认推送 dev / 发起 dev -> staging PR 进行 Staging Cloud Run 与 Staging Drive 预发联调",
+    "等待用户审阅 Top 3 收敛提交（11be4df + e90d5b0）并确认推送 dev / 发起 dev -> staging PR 进行 Staging Cloud Run 与 Staging Drive 预发联调",
     "Staging 预发验收通过并获用户明确确认后，再推进 staging -> main 生产发布"
   ],
   "production_state": {
