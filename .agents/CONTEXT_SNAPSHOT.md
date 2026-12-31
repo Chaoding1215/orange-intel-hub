@@ -1,53 +1,33 @@
 # Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)
 
-> **Last Overwritten**: `2026-12-31 16:22 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
+> **Last Overwritten**: `2026-12-31 16:24 UTC` | **Remote Sync**: `local-only` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
 
 ## 1. 当前焦点与待办 (Active Focus)
-- **当前阶段**: v2 架构收敛重构 Phase 1–4 + Top 3 高杠杆收敛 + 架构验收后收尾加固（c9462de）全部门禁全绿（ruff 0 / pyright 0 errors 0 warnings / 107/107 pytest，全库源码 <= 549L），按 dev -> staging ([skip ci]) -> main 发布至生产并仅在 main 触发 Cloud Build
-- **下一步**: 确认 main 分支生产 Cloud Build（orange-intel-hub + daily/monthly-cluster Cloud Run Jobs + /health 200）构建部署全绿
-- **下一步**: 线上抽检生产看板核心页面（实时看板/展开研判/钻取/二次聚类/维度回填/深色主题）与定时任务信封落盘
-
-### Staging 领先 Main 的核心待发布变更
-- PR #47/#48/#49（Staging 09ecc34c，Cloud Build success）：Phase 1–4 v2 架构收敛（分段写锁/批量写入、三轴分类 SSOT、存量维度无损回填与平滑重聚类、零构建 ES Modules + Design Tokens + 跨页 GlobalJobDock）
-- Top 3 高杠杆收敛（Pyright 严格 0 警告门禁、清除 4 处路由 BackgroundTasks 请求后写锁、拆解 4 个历史后端巨石并移除全部行数豁免）与非 root Cloud Build 缓存/测试确定性加固
-- 收尾加固（c9462de）：cloud_job 卸除 900s–1800s 外层长锁 + TaskRunner 同步信封、维度回填提示字段对齐 + daily_search_enabled 勾选、config_io 本地单轨归一化、Node 18/20/22 模块校验与归档默认近 12 月裁剪
+- **当前阶段**: v2 架构收敛重构（Phase 1–4 + Top 3 高杠杆收敛 + 架构验收后收尾加固 c9462de）已通过 PR #50（dev->staging [skip ci]）与 PR #51（staging->main b503cce）合入主线，仅在 main 触发生产 Cloud Build（46f471b3）
+- **下一步**: 跟踪 main 生产 Cloud Build（46f471b3 / GitHub Check Run 164099798210）全绿部署并确认 /health 200
+- **下一步**: 线上抽检生产看板核心页面（实时看板/展开研判/钻取/二次聚类/维度回填/深色主题）与 Cloud Run Jobs 任务信封落盘
 
 ## 2. 分支与发布拓扑 (Live Git & Runtime State)
 - **本地当前分支**: `dev`（工作区: `1 uncommitted file(s)`）
-- **发布同步状态**: `origin/staging` 领先 `origin/main` 23 个提交（待验收发布）；`dev` 领先 `origin/staging` 3 个提交
-- **`dev`**: `7f578f4 docs(handoff): refresh lessons and context snapshot after hardening [skip ci]`
-- **`origin/staging`**: `09ecc34 Merge pull request from Chaoding1215/dev`
-- **`origin/main`**: `3393ecb Merge pull request from Chaoding1215/staging`
+- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）
+- **`dev`**: `0e313ed chore(context): update snapshot prior to staging and main release [skip ci]`
+- **`origin/staging`**: `43a8078 Merge pull request #50 from Chaoding1215/dev [skip ci]`
+- **`origin/main`**: `b503cce Merge pull request #51 from Chaoding1215/staging`
 - **代码模块拓扑**: backend `98` `.py` | frontend `6` `.html` + `6` `.css` + `25` `.js` | tests `7` `test_*.py`
 - **测试与语法**: Backend `available across 7 modules (tests/test_*.py)` | Frontend JS `OK (node --check, 25 ES modules)`
-- **Production Cloud Run**: `PR #46 merged to main (3393ecb, 2026-12-24; daily freshness hard gates, metadata date extraction & configurable Gemini Grounding policy on top of PR #44)` | Models: `fast=gemini-4-hydrogen / deep=gemini-4-neon`
+- **Production Cloud Run**: `PR #51 merged to main (b503cce, 2026-12-31; v2 architecture convergence Phase 1-4 + Top 3 hardening + post-acceptance hardening; Cloud Build 46f471b3 triggered)` | Models: `fast=gemini-4-hydrogen / deep=gemini-4-neon`
 - **Search Stack**: `tavily+brave+serpapi (serpapi_enabled=true, monthly_budget=240; daily_grounding=false, interactive_grounding=true)`
 - **Production Drive Health**: 66 active cards (36 active_14d + 30 cooling_30d), 268 sources, 0 errors, remediated 2026-12-24 dates/merges/historical archives (analysis_bundle_30d ready=59/66)
 
-### `origin/staging` 领先 `origin/main` 的提交
-- `09ecc34 Merge pull request from Chaoding1215/dev`
-- `0cc4733 fix(test): patch prepare_candidate_for_ingest in both daily lanes for deterministic budget guardrail test`
-- `82c4957 Merge pull request from Chaoding1215/dev`
-- `92b3560 fix(ci): disable ruff workspace cache and use pyright[nodejs] for non-root Cloud Build container`
-- `20f4d9d Merge pull request #47 from Chaoding1215/dev`
-- `9134f4c chore(context): update snapshot prior to dev->staging merge [skip ci]`
-- `b93f09a docs(handoff): refresh context snapshot after top3 arch convergence [skip ci]`
-- `e90d5b0 refactor(convergence): split legacy backend monoliths into <=550L modules and remove guardrail exemptions`
-
-### `dev` 领先 `origin/staging` 的提交
-- `7f578f4 docs(handoff): refresh lessons and context snapshot after hardening [skip ci]`
-- `c9462de fix(hardening): remove outer cloud_job locks, align reclassify toast keys and unify local config path`
-- `41c90bd chore(context): record verified staging build success after PR #49 [skip ci]`
-
 ## 3. 最近 PR 记录 (Recent PRs)
+- #51 [`MERGED` → `main`] release(v2): 四阶段架构收敛、Top 3 高杠杆收敛与收尾加固（PR #47–#50）
+- #50 [`MERGED` → `staging`] fix(hardening): remove outer cloud_job locks, align reclassify toast keys and unify local config path [skip ci]
 - #49 [`MERGED` → `staging`] fix(test): make runtime budget guardrail test deterministic across CI CPUs
 - #48 [`MERGED` → `staging`] fix(ci): use /tmp caches and pyright[nodejs] for non-root Cloud Build test step
 - #47 [`MERGED` → `staging`] feat(v2): Phase 1-4 architecture convergence and Top 3 hardening
 - #46 [`MERGED` → `main`] release: 定时任务时效硬拦截与 Gemini Grounding 可配置开关（PR #45）
 - #45 [`MERGED` → `staging`] fix(collector,search): 强化定时任务时效硬拦截并将 Gemini Grounding 改为可配置开关 [skip ci]
 - #44 [`MERGED` → `main`] release: 优化展开研判对照tab多信源归一共识排版与折叠显示（PR #43）
-- #43 [`MERGED` → `staging`] fix(ui): 优化展开研判对照tab多信源归一共识排版与折叠显示 [skip ci]
-- #42 [`MERGED` → `main`] release: 历史归档混合回调严格过滤修复与排序翻页功能（PR #41）
 
 ## 4. 环境隔离与不可违背红线 (Hard Guardrails)
 - **分支工作流（强制）**：开发保持在 `dev`；改动通过 PR 合入 `staging` 验证（三层稳定拓扑：`dev` → `staging` → `main`）；**未经用户明确确认严禁合入/直推 `main`**；不得删除 `dev` 或 `staging`。无应用代码变更合并到 `staging`/`main` 时，在提交与 PR 合并提交标题/正文加入 `[skip ci]` 以跳过 GCP Cloud Build。

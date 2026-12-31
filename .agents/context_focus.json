@@ -1,16 +1,12 @@
 {
-  "active_milestone": "v2 架构收敛重构 Phase 1–4 + Top 3 高杠杆收敛 + 架构验收后收尾加固（c9462de）全部门禁全绿（ruff 0 / pyright 0 errors 0 warnings / 107/107 pytest，全库源码 <= 549L），按 dev -> staging ([skip ci]) -> main 发布至生产并仅在 main 触发 Cloud Build",
-  "staging_ahead_of_main_summary": [
-    "PR #47/#48/#49（Staging 09ecc34c，Cloud Build success）：Phase 1–4 v2 架构收敛（分段写锁/批量写入、三轴分类 SSOT、存量维度无损回填与平滑重聚类、零构建 ES Modules + Design Tokens + 跨页 GlobalJobDock）",
-    "Top 3 高杠杆收敛（Pyright 严格 0 警告门禁、清除 4 处路由 BackgroundTasks 请求后写锁、拆解 4 个历史后端巨石并移除全部行数豁免）与非 root Cloud Build 缓存/测试确定性加固",
-    "收尾加固（c9462de）：cloud_job 卸除 900s–1800s 外层长锁 + TaskRunner 同步信封、维度回填提示字段对齐 + daily_search_enabled 勾选、config_io 本地单轨归一化、Node 18/20/22 模块校验与归档默认近 12 月裁剪"
-  ],
+  "active_milestone": "v2 架构收敛重构（Phase 1–4 + Top 3 高杠杆收敛 + 架构验收后收尾加固 c9462de）已通过 PR #50（dev->staging [skip ci]）与 PR #51（staging->main b503cce）合入主线，仅在 main 触发生产 Cloud Build（46f471b3）",
+  "staging_ahead_of_main_summary": [],
   "pending_next_steps": [
-    "确认 main 分支生产 Cloud Build（orange-intel-hub + daily/monthly-cluster Cloud Run Jobs + /health 200）构建部署全绿",
-    "线上抽检生产看板核心页面（实时看板/展开研判/钻取/二次聚类/维度回填/深色主题）与定时任务信封落盘"
+    "跟踪 main 生产 Cloud Build（46f471b3 / GitHub Check Run 164099798210）全绿部署并确认 /health 200",
+    "线上抽检生产看板核心页面（实时看板/展开研判/钻取/二次聚类/维度回填/深色主题）与 Cloud Run Jobs 任务信封落盘"
   ],
   "production_state": {
-    "cloud_run_revision": "PR #46 merged to main (3393ecb, 2026-12-24; daily freshness hard gates, metadata date extraction & configurable Gemini Grounding policy on top of PR #44)",
+    "cloud_run_revision": "PR #51 merged to main (b503cce, 2026-12-31; v2 architecture convergence Phase 1-4 + Top 3 hardening + post-acceptance hardening; Cloud Build 46f471b3 triggered)",
     "models": "fast=gemini-4-hydrogen / deep=gemini-4-neon",
     "search_provider": "tavily+brave+serpapi (serpapi_enabled=true, monthly_budget=240; daily_grounding=false, interactive_grounding=true)",
     "drive_state": "66 active cards (36 active_14d + 30 cooling_30d), 268 sources, 0 errors, remediated 2026-12-24 dates/merges/historical archives (analysis_bundle_30d ready=59/66)"
