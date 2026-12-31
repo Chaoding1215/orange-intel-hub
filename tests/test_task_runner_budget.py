@@ -669,7 +669,7 @@ def test_budget_pricing_thoughts_cache_and_threadpool_session(isolated_settings:
         def _worker(idx: int) -> None:
             with bind_cost_session(parent):
                 s = get_active_cost_session()
-                assert s is session
+                assert s is not None and s is session
                 s.record_call(
                     model="gemini-4-hydrogen" if idx == 0 else "gemini-4-neon",
                     operation="generate_json",

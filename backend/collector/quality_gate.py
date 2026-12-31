@@ -364,9 +364,9 @@ def build_bu_semantic_anchor(bu_code: str, bu_cfg: dict[str, Any]) -> str:
     kws = [str(k).strip() for k in (bu_cfg.get("keywords") or []) if str(k).strip()][:14]
     execs = [str(e).strip() for e in (bu_cfg.get("executives") or []) if str(e).strip()][:6]
     queries = [
-        (q.get("q") if isinstance(q, dict) else str(q)).strip()
+        cleaned
         for q in (bu_cfg.get("search_queries") or [])
-        if (q.get("q") if isinstance(q, dict) else str(q)).strip()
+        if (cleaned := (str(q.get("q") or "") if isinstance(q, dict) else str(q)).strip())
     ][:4]
     parts = [f"Orange Group {bu_code} ({label}) telecom strategic intelligence"]
     if kws:

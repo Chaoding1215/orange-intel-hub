@@ -126,7 +126,8 @@ def extract_entities_with_llm(
 ) -> dict[str, Any]:
     event = ctx["event"]
     primary_src = ctx["primary_source"]
-    topic_hint = f"\n用户指定的聚焦话题：{topic_override.strip()}" if (topic_override or "").strip() else ""
+    cleaned_topic = (topic_override or "").strip()
+    topic_hint = f"\n用户指定的聚焦话题：{cleaned_topic}" if cleaned_topic else ""
 
     system_instruction = (
         "你是 Orange 集团战略情报分析首席专家。"

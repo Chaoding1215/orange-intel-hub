@@ -53,8 +53,8 @@ reportMissingImports = "error"
 reportMissingTypeStubs = "none"
 reportUnusedImport = "none"
 reportUnusedVariable = "none"
-reportOptionalSubscript = "warning"
-reportOptionalMemberAccess = "warning"
+reportOptionalSubscript = "error"
+reportOptionalMemberAccess = "error"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

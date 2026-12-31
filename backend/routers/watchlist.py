@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from datetime import timedelta
-import logging
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from backend.collector import (
     archive_watchlist_item,
@@ -32,8 +31,6 @@ from backend.schemas.requests import (
     WatchlistClusterPreviewRequest,
 )
 from backend.services.watchlist_cluster import discover_watchlist_cluster as _discover_watchlist_cluster
-
-logger = logging.getLogger(__name__)
 
 
 def build_watchlist_router(container: AppContainer) -> APIRouter:
@@ -75,40 +72,8 @@ def build_watchlist_router(container: AppContainer) -> APIRouter:
         res["llm_cost"] = cost_session.summarize(include_calls=True)
         return res
 
-    def _bg_link_watchlist_monthly(
-        wl_id: str,
-        event_ids: list[str],
-        months: list[str],
-        missing_ids: list[str],
-    ) -> None:
-        if not wl_id or (not months and not missing_ids):
-            return
-        target_months = list(months)
-        try:
-            if missing_ids:
-                for ym in archive.list_archive_months()[:3]:
-                    if ym not in target_months:
-                        target_months.append(ym)
-            if not target_months:
-                return
-            month_paths = [archive.events_jsonl_rel(ym) for ym in target_months if ym and len(ym) == 7]
-            with archive.storage.write_lock(
-                owner="api.create_watchlist_bg_monthly",
-                ttl_seconds=120,
-                wait_timeout_seconds=25.0,
-                invalidate_paths=month_paths,
-            ):
-                archive.link_events_to_watchlist_monthly_archives(wl_id, event_ids, target_months)
-        except Exception as exc:
-            logger.warning(
-                "Background monthly archive link failed for watchlist=%s months=%s: %s",
-                wl_id,
-                target_months,
-                exc,
-            )
-
     @router.post("/api/watchlist")
-    def create_watchlist(req: CreateWatchlistRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
+    def create_watchlist(req: CreateWatchlistRequest) -> dict[str, Any]:
         title = req.title.strip()
         if not title:
             raise HTTPException(status_code=400, detail="Watchlist title is required")
@@ -181,11 +146,19 @@ def build_watchlist_router(container: AppContainer) -> APIRouter:
             }
             watchlist.insert(0, new_item)
             save_watchlist(cfg, watchlist)
+            if explicit_ids and (affected_months or missing_ids):
+                target_months = list(affected_months)
+                if missing_ids:
+                    for ym in archive.list_archive_months()[:3]:
+                        if ym not in target_months:
+                            target_months.append(ym)
+                month_paths = [archive.events_jsonl_rel(ym) for ym in target_months if ym and len(ym) == 7]
+                if month_paths:
+                    archive.storage.invalidate_cache(paths=month_paths)
+                if target_months:
+                    archive.link_events_to_watchlist_monthly_archives(wid, explicit_ids, target_months)
             enriched_new = enrich_watchlist_item(new_item, expire_days=cfg.watchlist_expire_days)
             enriched_all = [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist]
-
-        if explicit_ids and (affected_months or missing_ids):
-            background_tasks.add_task(_bg_link_watchlist_monthly, wid, explicit_ids, affected_months, missing_ids)
 
         return {
             "item": enriched_new,
@@ -194,26 +167,6 @@ def build_watchlist_router(container: AppContainer) -> APIRouter:
             "watchlist": enriched_all,
             "deferred_archive_months": affected_months,
         }
-
-    def _bg_unlink_watchlist_monthly(wl_ids: list[str], months: list[str]) -> None:
-        if not wl_ids or not months:
-            return
-        month_paths = [archive.events_jsonl_rel(ym) for ym in months if ym and len(ym) == 7]
-        try:
-            with archive.storage.write_lock(
-                owner="api.unfollow_watchlist_bg_monthly",
-                ttl_seconds=120,
-                wait_timeout_seconds=25.0,
-                invalidate_paths=month_paths,
-            ):
-                archive.unlink_watchlist_from_monthly_archives(wl_ids, months)
-        except Exception as exc:
-            logger.warning(
-                "Background monthly archive unlink failed for watchlists=%s months=%s: %s",
-                wl_ids,
-                months,
-                exc,
-            )
 
     @router.patch("/api/watchlist/{item_id}/extend")
     def extend_watchlist(item_id: str, payload: ExtendWatchlistRequest | None = None) -> dict[str, Any]:
@@ -236,7 +189,7 @@ def build_watchlist_router(container: AppContainer) -> APIRouter:
             }
 
     @router.post("/api/watchlist/{item_id}/unfollow")
-    def unfollow_watchlist(item_id: str, background_tasks: BackgroundTasks) -> dict[str, Any]:
+    def unfollow_watchlist(item_id: str) -> dict[str, Any]:
         affected_months: list[str] = []
         touched_active = 0
         with archive.storage.write_lock(
@@ -251,11 +204,13 @@ def build_watchlist_router(container: AppContainer) -> APIRouter:
                 raise HTTPException(status_code=404, detail=f"Watchlist item '{item_id}' not found")
             save_watchlist(cfg, watchlist)
             touched_active, affected_months = archive.unlink_watchlist_from_active_feed([item_id])
+            if affected_months:
+                month_paths = [archive.events_jsonl_rel(ym) for ym in affected_months if ym and len(ym) == 7]
+                if month_paths:
+                    archive.storage.invalidate_cache(paths=month_paths)
+                archive.unlink_watchlist_from_monthly_archives([item_id], affected_months)
             enriched_removed = enrich_watchlist_item(removed_item, expire_days=cfg.watchlist_expire_days)
             enriched_all = [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist]
-
-        if affected_months:
-            background_tasks.add_task(_bg_unlink_watchlist_monthly, [item_id], affected_months)
 
         return {
             "item": enriched_removed,

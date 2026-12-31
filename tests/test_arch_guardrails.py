@@ -295,3 +295,17 @@ def test_frontend_js_syntax_check() -> None:
             failures.append(f"{rel}: {(proc.stderr or proc.stdout).strip()}")
 
     assert not failures, "Frontend JS syntax errors (`node --check`):\n" + "\n".join(failures)
+
+
+def test_routers_forbid_background_tasks_post_response_locks() -> None:
+    """Routers must not use FastAPI BackgroundTasks (Cloud Run throttles CPU after HTTP response); use sync short-locks or TaskRunner."""
+    violations: list[str] = []
+    for py_file in sorted((BACKEND_ROOT / "routers").glob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "fastapi":
+                for alias in node.names:
+                    if alias.name == "BackgroundTasks":
+                        violations.append(f"{rel}:{node.lineno} imports BackgroundTasks (use sync short-lock or TaskRunner)")
+    assert not violations, "Cloud Run post-response BackgroundTasks violation:\n" + "\n".join(violations)

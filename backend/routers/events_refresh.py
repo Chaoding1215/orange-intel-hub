@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from backend.collector import archive_watchlist_item, enrich_watchlist_item
 from backend.config_utils import load_dimensions, load_watchlist, save_watchlist
@@ -215,39 +215,9 @@ def build_events_refresh_router(container: AppContainer) -> APIRouter:
         doc["storage_backend"] = archive.storage.backend_name
         return doc
 
-    def _bg_finalize_archived_events(
-        event_ids: list[str],
-        months: list[str],
-        missing_ids: list[str],
-        removed_wl_ids: list[str],
-    ) -> None:
-        if not event_ids and not removed_wl_ids:
-            return
-        try:
-            with archive.storage.write_lock(
-                owner="api.archive_events_bg_finalize",
-                ttl_seconds=180,
-                wait_timeout_seconds=30.0,
-            ):
-                archive.archive_events_monthly_and_finalize(
-                    event_ids,
-                    months,
-                    missing_ids,
-                    removed_watchlist_ids=removed_wl_ids,
-                    reason="MANUAL",
-                )
-        except Exception as exc:
-            logger.warning(
-                "Background archive finalize failed for events=%s months=%s: %s",
-                event_ids,
-                months,
-                exc,
-            )
-
     @router.post("/api/events/{event_id}/archive")
     def manual_archive_event(
         event_id: str,
-        background_tasks: BackgroundTasks,
         payload: ManualArchiveEventRequest | None = None,
     ) -> dict[str, Any]:
         req = payload or ManualArchiveEventRequest(confirmed=True, remove_linked_watchlists=True)
@@ -311,13 +281,16 @@ def build_events_refresh_router(container: AppContainer) -> APIRouter:
                 arc_res["archived_count"] = 1
                 arc_res["archived_event_ids"] = [event_id]
 
-        background_tasks.add_task(
-            _bg_finalize_archived_events,
-            [event_id],
-            affected_months,
-            missing_ids,
-            removed_wl_ids,
-        )
+            month_paths = [archive.events_jsonl_rel(ym) for ym in affected_months if ym and len(ym) == 7]
+            if month_paths:
+                archive.storage.invalidate_cache(paths=month_paths)
+            archive.archive_events_monthly_and_finalize(
+                [event_id],
+                affected_months,
+                missing_ids,
+                removed_watchlist_ids=removed_wl_ids,
+                reason="MANUAL",
+            )
 
         return {
             "status": "ok",
@@ -333,7 +306,6 @@ def build_events_refresh_router(container: AppContainer) -> APIRouter:
     @router.post("/api/events/batch-archive")
     def batch_manual_archive_events(
         payload: BatchArchiveEventsRequest,
-        background_tasks: BackgroundTasks,
     ) -> dict[str, Any]:
         target_ids = list(dict.fromkeys(str(eid).strip() for eid in (payload.event_ids or []) if str(eid).strip()))
         if not target_ids:
@@ -387,14 +359,17 @@ def build_events_refresh_router(container: AppContainer) -> APIRouter:
             missing_ids = list(arc_res.get("missing_ids") or [])
             enriched_watchlist = [enrich_watchlist_item(w, expire_days=cfg.watchlist_expire_days) for w in watchlist]
 
-        if arc_res["archived_count"] > 0 or missing_ids or removed_wl_ids:
-            background_tasks.add_task(
-                _bg_finalize_archived_events,
-                target_ids,
-                affected_months,
-                missing_ids,
-                removed_wl_ids,
-            )
+            if arc_res["archived_count"] > 0 or missing_ids or removed_wl_ids:
+                month_paths = [archive.events_jsonl_rel(ym) for ym in affected_months if ym and len(ym) == 7]
+                if month_paths:
+                    archive.storage.invalidate_cache(paths=month_paths)
+                archive.archive_events_monthly_and_finalize(
+                    target_ids,
+                    affected_months,
+                    missing_ids,
+                    removed_watchlist_ids=removed_wl_ids,
+                    reason="MANUAL",
+                )
 
         return {
             "status": "ok",

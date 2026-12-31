@@ -55,12 +55,9 @@ def rebuild_analysis_bundle_30d(
         except Exception:
             existing_bundle = None
 
-    existing_items = (
-        existing_bundle.get("items")
-        if isinstance(existing_bundle, dict) and isinstance(existing_bundle.get("items"), dict)
-        else {}
-    )
-    fresh_items = generated_items or {}
+    raw_existing_items = existing_bundle.get("items") if isinstance(existing_bundle, dict) else None
+    existing_items: dict[str, Any] = raw_existing_items if isinstance(raw_existing_items, dict) else {}
+    fresh_items: dict[str, Any] = generated_items or {}
 
     items: dict[str, dict[str, Any]] = {}
     missing_for_disk: list[tuple[dict[str, Any], str]] = []
