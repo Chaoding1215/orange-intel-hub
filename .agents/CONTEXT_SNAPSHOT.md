@@ -1,20 +1,22 @@
 # Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)
 
-> **Last Overwritten**: `2026-12-31 15:54 UTC` | **Remote Sync**: `local-only` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
+> **Last Overwritten**: `2026-12-31 16:05 UTC` | **Remote Sync**: `local-only` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
 
 ## 1. 当前焦点与待办 (Active Focus)
-- **当前阶段**: v2 架构收敛重构 Phase 1–4 + Top 3 高杠杆收敛已通过 PR #47/#48/#49 合入 staging，且 Staging Cloud Build（8e8d2696，2026-12-31T15:26Z）全绿通过（node --check + ruff + pyright 0 errors/0 warnings + 104/104 pytest + Staging Cloud Run 部署与 /health 200 校验）；全库前后端 100% 源码文件 <= 549L，零 LEGACY_LINE_CEILINGS 豁免，路由零 BackgroundTasks 写锁
-- **下一步**: 在 Staging Cloud Run（orange-intel-hub-staging + Staging Drive）进行人工页面与核心业务流联调验收（看板/展开研判/钻取/二次聚类/维度回填/深色主题/三档响应式）
-- **下一步**: Staging 联调验收通过并获用户明确确认后，发起 staging -> main PR 推进生产发布（严禁未经确认直接合入 main 或触碰生产云盘）
+- **当前阶段**: v2 架构收敛重构 Phase 1–4 已通过架构验收（94/100）并完成 dev 分支收尾加固（c9462de：卸除 cloud_job 残余外层长锁并接入 TaskRunner 任务信封、对齐存量维度回填提示字段并补齐 daily_search_enabled 勾选、归一化 config_io 本地配置单轨、升级 node --input-type=module --check 与 HybridArchiveRecall 默认 12 个月裁剪）；全量门禁全绿（ruff 0 / pyright 0 errors 0 warnings / 107/107 pytest）且全库源码 <= 549L
+- **下一步**: 将 dev 收尾加固提交（c9462de）通过 PR 合入 staging 并验证 Staging Cloud Build 全绿部署
+- **下一步**: 在 Staging Cloud Run（orange-intel-hub-staging + Staging Drive）开展最终人工页面与核心业务流预发验收（看板/展开研判/钻取/二次聚类/维度回填/深色主题/三档响应式）
+- **下一步**: Staging 预发验收通过并获用户明确确认后，发起 staging -> main PR 推进生产发布（严禁未经确认直接合入 main 或触碰生产云盘）
 
 ### Staging 领先 Main 的核心待发布变更
 - PR #47/#48/#49（Staging 09ecc34c，Cloud Build success）：Phase 1–4 v2 架构收敛（分段写锁/批量写入、三轴分类 SSOT、存量维度无损回填与平滑重聚类、零构建 ES Modules + Design Tokens + 跨页 GlobalJobDock）
 - Top 3 高杠杆收敛（Pyright 严格 0 警告门禁、清除 4 处路由 BackgroundTasks 请求后写锁、拆解 4 个历史后端巨石并移除全部行数豁免）与非 root Cloud Build 缓存/测试确定性加固
+- dev 待合入 staging 收尾加固（c9462de）：cloud_job 卸除 900s–1800s 外层长锁 + TaskRunner 同步信封、维度回填提示字段对齐 + daily_search_enabled 勾选、config_io 本地单轨归一化、Node 18/20/22 模块校验与归档默认近 12 月裁剪
 
 ## 2. 分支与发布拓扑 (Live Git & Runtime State)
-- **本地当前分支**: `dev`（工作区: `1 uncommitted file(s)`）
-- **发布同步状态**: `origin/staging` 领先 `origin/main` 23 个提交（待验收发布）
-- **`dev`**: `0cc4733 fix(test): patch prepare_candidate_for_ingest in both daily lanes for deterministic budget guardrail test`
+- **本地当前分支**: `dev`（工作区: `2 uncommitted file(s)`）
+- **发布同步状态**: `origin/staging` 领先 `origin/main` 23 个提交（待验收发布）；`dev` 领先 `origin/staging` 2 个提交
+- **`dev`**: `c9462de fix(hardening): remove outer cloud_job locks, align reclassify toast keys and unify local config path`
 - **`origin/staging`**: `09ecc34 Merge pull request from Chaoding1215/dev`
 - **`origin/main`**: `3393ecb Merge pull request from Chaoding1215/staging`
 - **代码模块拓扑**: backend `98` `.py` | frontend `6` `.html` + `6` `.css` + `25` `.js` | tests `7` `test_*.py`
@@ -32,6 +34,10 @@
 - `9134f4c chore(context): update snapshot prior to dev->staging merge [skip ci]`
 - `b93f09a docs(handoff): refresh context snapshot after top3 arch convergence [skip ci]`
 - `e90d5b0 refactor(convergence): split legacy backend monoliths into <=550L modules and remove guardrail exemptions`
+
+### `dev` 领先 `origin/staging` 的提交
+- `c9462de fix(hardening): remove outer cloud_job locks, align reclassify toast keys and unify local config path`
+- `41c90bd chore(context): record verified staging build success after PR #49 [skip ci]`
 
 ## 3. 最近 PR 记录 (Recent PRs)
 - #49 [`MERGED` → `staging`] fix(test): make runtime budget guardrail test deterministic across CI CPUs
