@@ -1749,28 +1749,32 @@ def test_phase15_runtime_budget_guardrail_graceful_finalization(
         },
     )
 
-    orig_process = collector._process_candidate
+    import backend.collector.daily_bu_lane as daily_bu_lane
+    import backend.collector.daily_lanes as daily_lanes
+
+    orig_prepare = daily_bu_lane.prepare_candidate_for_ingest
     call_count = {"n": 0}
 
-    def _slow_process(**kwargs: Any) -> dict[str, Any] | None:
+    def _slow_prepare(**kwargs: Any) -> tuple[str, Any]:
         call_count["n"] += 1
-        _time.sleep(0.08)
-        return orig_process(**kwargs)
+        _time.sleep(0.35)
+        return orig_prepare(**kwargs)
 
-    monkeypatch.setattr(collector, "_process_candidate", _slow_process)
+    monkeypatch.setattr(daily_bu_lane, "prepare_candidate_for_ingest", _slow_prepare)
+    monkeypatch.setattr(daily_lanes, "prepare_candidate_for_ingest", _slow_prepare)
 
-    # Tight budget (0.09s) -> processes at most 1 candidate, skips tail heavy resynthesis, persists feed & releases lock
+    # Tight budget (0.40s, candidate_reserve=0.10s) -> 1st candidate sleeps 0.35s, remaining <= 0.05s -> breaks before 2nd candidate
     res = collector.run_daily(
         bu_filter="FRANCE",
         skip_rss=True,
         enable_followup=True,
         max_candidates_per_bu=4,
-        max_runtime_seconds=0.09,
+        max_runtime_seconds=0.40,
         noise_cosine_threshold=0.0,
     )
     assert res["status"] == "ok"
     assert res["budget_exhausted"] is True
-    assert call_count["n"] < 4
+    assert 1 <= call_count["n"] < 4
     assert res["new_events_count"] >= 1
     assert res["total_active_30d"] >= 1
 
