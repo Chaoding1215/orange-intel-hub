@@ -1,0 +1,76 @@
+/* ============================================================================
+ * Orange Intel Hub — Subpages Styles (Drilldown, Audit, Brief, Private)
+ * Zero raw Hex literals; 100% semantic Design Tokens from tokens.css.
+ * ========================================================================== */
+
+/* ======================== DRILLDOWN WORKBENCH ======================== */
+.dd-target-banner {
+  background: var(--bg-header-grad);
+  color: var(--text-on-dark);
+  border-radius: var(--radius-md);
+  padding: 15px 18px;
+  margin-bottom: 14px;
+  border-left: 4px solid var(--accent-brand);
+}
+.dd-controls-grid { display: grid; grid-template-columns: 1.5fr 0.9fr 1.3fr; gap: 12px; margin-bottom: 12px; }
+.dd-entity-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; margin-top: 8px; }
+.dd-entity-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 12px 13px; transition: border-color 0.15s, box-shadow 0.15s; }
+.dd-entity-card.selected { border-color: var(--accent-brand); box-shadow: 0 0 0 2px var(--accent-brand-glow); background: var(--bg-hover); }
+.dd-entity-tabs { display: flex; gap: 7px; flex-wrap: wrap; margin: 12px 0 10px; }
+.dd-entity-tab { padding: 7px 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--text-secondary); font-size: 12px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.dd-entity-tab.active { background: var(--bg-header); color: var(--text-on-dark); border-color: var(--accent-brand); }
+.dd-verdict-banner { border-radius: var(--radius-md); padding: 13px 15px; margin-bottom: 12px; border: 1px solid var(--border-subtle); }
+.dd-verdict-banner.verdict-CONSISTENT_EVOLUTION { background: var(--status-success-soft); border-color: var(--status-success-border); border-left: 4px solid var(--status-success); }
+.dd-verdict-banner.verdict-CONFLICT_OR_SHIFT { background: var(--status-danger-soft); border-color: var(--status-danger-border); border-left: 4px solid var(--status-danger); }
+.dd-verdict-banner.verdict-MIXED_EVOLUTION { background: var(--status-warn-soft); border-color: var(--status-warn-border); border-left: 4px solid var(--status-warn); }
+.dd-verdict-banner.verdict-INSUFFICIENT_HISTORY { background: var(--bg-elevated); border-color: var(--border-strong); border-left: 4px solid var(--text-muted); }
+
+.dd-timeline { position: relative; padding-left: 22px; margin: 10px 0 14px; display: flex; flex-direction: column; gap: 10px; }
+.dd-timeline::before { content: ""; position: absolute; left: 7px; top: 6px; bottom: 6px; width: 2px; background: var(--border-strong); }
+.dd-tl-item { position: relative; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 11px 13px; }
+.dd-tl-item::before { content: ""; position: absolute; left: -19px; top: 14px; width: 10px; height: 10px; border-radius: 50%; background: var(--status-info); border: 2px solid var(--bg-surface); box-shadow: 0 0 0 1px var(--border-strong); }
+.dd-tl-item.is-anchor { border-color: var(--accent-brand); background: var(--bg-hover); }
+.dd-tl-item.is-anchor::before { background: var(--accent-brand); box-shadow: 0 0 0 2px var(--accent-brand-glow); }
+
+.dd-phrase-wall { display: flex; flex-wrap: wrap; gap: 7px; margin: 8px 0 12px; }
+.dd-phrase-chip { background: var(--status-success-soft); color: var(--status-success-text); border: 1px solid var(--status-success-border); border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 700; cursor: pointer; }
+.dd-phrase-chip:hover { background: var(--status-success-soft-alt); }
+.dd-milestone-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.dd-milestone-card { background: var(--bg-surface); border: 1px solid var(--status-success-border); border-top: 3px solid var(--status-success-bright); border-radius: var(--radius-md); padding: 11px 13px; }
+.dd-conflict-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0 12px; }
+.dd-conflict-box { padding: 11px 13px; border-radius: var(--radius-md); font-size: 12.5px; }
+.dd-conflict-box.prior { background: var(--bg-elevated); border: 1px solid var(--border-strong); }
+.dd-conflict-box.current { background: var(--status-danger-soft); border: 1px solid var(--status-danger-border); }
+.dd-driver-card { background: var(--bg-surface); border: 1px solid var(--accent-brand-border); border-left: 4px solid var(--accent-brand); border-radius: var(--radius-md); padding: 11px 13px; margin-bottom: 8px; }
+.dd-progress-bar { height: 6px; background: var(--bg-subtle); border-radius: 999px; overflow: hidden; margin-top: 10px; max-width: 460px; margin-left: auto; margin-right: auto; }
+.dd-progress-fill { height: 100%; background: linear-gradient(90deg, var(--accent-brand), var(--status-warn-bright)); transition: width 0.4s ease; }
+
+/* ======================== AUDIT PAGE ======================== */
+.audit-quote-box { padding: 12px 15px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-left: 4px solid var(--accent-brand); border-radius: 8px; font-size: 12.8px; margin-bottom: 14px; }
+.audit-tab-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.audit-tab-group { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* ======================== BRIEF PAGE ======================== */
+.brief-controls { display: grid; grid-template-columns: 1.8fr auto auto; gap: 10px; align-items: end; }
+.brief-meta-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+
+/* ======================== PRIVATE SOURCE WORKBENCH ======================== */
+.priv-upload-grid { display: grid; grid-template-columns: 1fr 1.5fr; gap: 16px; }
+.drop-zone { border: 2px dashed var(--border-strong); border-radius: var(--radius-md); padding: 20px 16px; text-align: center; background: var(--bg-elevated); cursor: pointer; transition: all 0.15s ease; }
+.drop-zone.dragover { border-color: var(--accent-brand); background: var(--accent-brand-soft); }
+.conflict-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+.conflict-col-local { background: var(--status-warn-soft); border: 1px solid var(--status-warn-border); border-radius: 6px; padding: 10px 12px; font-size: 12.2px; }
+.conflict-col-web { background: var(--status-info-soft); border: 1px solid var(--status-info-border); border-radius: 6px; padding: 10px 12px; font-size: 12.2px; }
+.inspect-item-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 14px 16px; margin-bottom: 12px; box-shadow: var(--shadow-xs); }
+.inspect-item-card.verdict-DUPLICATE { border-left: 4px solid var(--text-muted); }
+.inspect-item-card.verdict-CONFLICT { border-left: 4px solid var(--status-danger); }
+.inspect-item-card.verdict-VERIFIED_OR_EXCLUSIVE { border-left: 4px solid var(--status-success); }
+.commit-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 18px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); position: sticky; bottom: 14px; box-shadow: var(--shadow-md); }
+.commit-success-banner { background: var(--status-success-soft); border: 1px solid var(--status-success-border); border-left: 4px solid var(--status-success); border-radius: var(--radius-md); padding: 14px 16px; margin-bottom: 14px; display: none; }
+
+@media (max-width: 1119px) {
+  .dd-controls-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 767px) {
+  .dd-controls-grid, .dd-conflict-compare, .brief-controls, .priv-upload-grid, .conflict-compare { grid-template-columns: 1fr; }
+}

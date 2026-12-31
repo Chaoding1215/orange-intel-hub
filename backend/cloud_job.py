@@ -33,6 +33,7 @@ from backend.config_utils import (
     sync_configs_to_cloud,
     today_utc,
 )
+from backend.core.task_runner import TaskRunner, compute_task_fingerprint
 from backend.llm_search_client import LLMSearchClient
 from backend.retrieval_cluster import RetrievalClusterEngine
 
@@ -88,25 +89,57 @@ def run_job_task(
             "watchlist_count": len(wl),
             "dimensions_count": len(dims),
         }
-    elif task == "sync-config":
-        with archive.storage.write_lock(owner="cloud_job.sync_config", ttl_seconds=180, wait_timeout_seconds=60.0):
-            res = sync_configs_to_cloud(cfg, force_overwrite=force_sync_config, storage=archive.storage)
-        result = {"status": "ok", "task": "sync-config", "storage": storage_desc, **res}
-    elif task == "auto-archive":
-        with archive.storage.write_lock(owner="cloud_job.auto_archive", ttl_seconds=600, wait_timeout_seconds=90.0):
-            wl = load_watchlist(cfg, storage=archive.storage)
-            arc_res = archive.run_auto_archive(
-                wl,
-                reference_date=today_utc(),
-                auto_archive_days=auto_archive_days,
-            )
-            if arc_res.get("archived_watchlists_count", 0) > 0:
-                save_watchlist(cfg, wl, storage=archive.storage)
-        result = {"status": "ok", "task": "auto-archive", "storage": storage_desc, **arc_res}
-    elif task == "monthly-cluster":
-        from backend.budget_manager import BudgetManager
+        result["elapsed_seconds"] = round(time.monotonic() - started, 2)
+        logger.info("Cloud Run Job completed: %s", json.dumps(result, ensure_ascii=False))
+        return result
 
-        with archive.storage.write_lock(owner="cloud_job.monthly_cluster", ttl_seconds=1200, wait_timeout_seconds=90.0):
+    supported_mutating_tasks = {
+        "sync-config",
+        "auto-archive",
+        "monthly-cluster",
+        "daily",
+        "pregenerate-analysis",
+        "pregenerate-news",
+    }
+    if task not in supported_mutating_tasks:
+        raise ValueError(f"Unsupported Cloud Run Job task: {task}")
+
+    job_kind = task.replace("-", "_")
+    job_meta: dict[str, Any] = {
+        "task": task,
+        "bu": bu,
+        "months": int(months),
+        "cloud_run_job": os.getenv("CLOUD_RUN_JOB", "local"),
+        "cloud_run_execution": os.getenv("CLOUD_RUN_EXECUTION", "dev"),
+    }
+    job_label = f"Cloud Run Job · {task}" + (f" ({bu})" if task == "daily" else "")
+    job_fp = compute_task_fingerprint(job_kind, job_meta)
+    runner = TaskRunner(archive.storage)
+
+    try:
+        if task == "sync-config":
+            with archive.storage.write_lock(
+                owner="cloud_job.sync_config",
+                domain="config",
+                ttl_seconds=180,
+                wait_timeout_seconds=60.0,
+            ):
+                res = sync_configs_to_cloud(cfg, force_overwrite=force_sync_config, storage=archive.storage)
+            result = {"status": "ok", "task": "sync-config", "storage": storage_desc, **res}
+        elif task == "auto-archive":
+            with archive.storage.write_lock(owner="cloud_job.auto_archive", ttl_seconds=600, wait_timeout_seconds=90.0):
+                wl = load_watchlist(cfg, storage=archive.storage)
+                arc_res = archive.run_auto_archive(
+                    wl,
+                    reference_date=today_utc(),
+                    auto_archive_days=auto_archive_days,
+                )
+                if arc_res.get("archived_watchlists_count", 0) > 0:
+                    save_watchlist(cfg, wl, storage=archive.storage)
+            result = {"status": "ok", "task": "auto-archive", "storage": storage_desc, **arc_res}
+        elif task == "monthly-cluster":
+            from backend.budget_manager import BudgetManager
+
             llm = llm_client or LLMSearchClient(cfg)
             bm = BudgetManager(cfg, storage=archive.storage, archive=archive, llm_client=llm)
             eval_res = bm.evaluate_scheduled_batch("cluster", {"months": max(1, int(months)), "use_llm_insights": True})
@@ -153,11 +186,10 @@ def run_job_task(
                     },
                     "llm_cost": cost_session.summarize(include_calls=False),
                 }
-    elif task == "daily":
-        from backend.budget_manager import BudgetManager
+        elif task == "daily":
+            from backend.budget_manager import BudgetManager
 
-        with archive.storage.write_lock(owner="cloud_job.daily", ttl_seconds=1800, wait_timeout_seconds=90.0):
-            # Ensure dynamic configs exist on Drive before collection starts
+            # Ensure dynamic configs exist on Drive before collection starts (acquires short config lock internally)
             if cfg.storage_backend == "gdrive":
                 sync_configs_to_cloud(cfg, force_overwrite=False, storage=archive.storage)
             llm = llm_client or LLMSearchClient(cfg)
@@ -230,15 +262,11 @@ def run_job_task(
                     },
                     "llm_cost": cost_summary,
                 }
-    elif task in ("pregenerate-analysis", "pregenerate-news"):
-        from backend.budget_manager import BudgetManager
-        from .event_analysis import pregenerate_event_analyses
+        else:
+            # pregenerate-analysis / pregenerate-news
+            from backend.budget_manager import BudgetManager
+            from .event_analysis import pregenerate_event_analyses
 
-        with archive.storage.write_lock(
-            owner=f"cloud_job.{task.replace('-', '_')}",
-            ttl_seconds=900,
-            wait_timeout_seconds=60.0,
-        ):
             llm = llm_client or LLMSearchClient(cfg)
             bm = BudgetManager(cfg, storage=archive.storage, archive=archive, llm_client=llm)
             feed, _ = archive.load_active_feed(include_embeddings=False)
@@ -292,10 +320,28 @@ def run_job_task(
                     "analysis_pregen": pregen,
                     "llm_cost": cost_session.summarize(include_calls=False),
                 }
-    else:
-        raise ValueError(f"Unsupported Cloud Run Job task: {task}")
+    except Exception as exc:
+        runner.record_sync_envelope(
+            kind=job_kind,
+            label=job_label,
+            fingerprint=job_fp,
+            status="failed",
+            error=str(exc),
+            meta={**job_meta, "elapsed_seconds": round(time.monotonic() - started, 2)},
+        )
+        raise
 
     result["elapsed_seconds"] = round(time.monotonic() - started, 2)
+    envelope = runner.record_sync_envelope(
+        kind=job_kind,
+        label=job_label,
+        fingerprint=job_fp,
+        status="completed",
+        result=result,
+        meta=job_meta,
+        degraded_fallback=bool(result.get("degraded_fallback", False)),
+    )
+    result["job_id"] = envelope["job_id"]
     logger.info("Cloud Run Job completed: %s", json.dumps(result, ensure_ascii=False))
     return result
 

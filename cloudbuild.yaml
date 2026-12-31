@@ -41,26 +41,39 @@ steps:
         fi
         docker build --cache-from "$${BASE_URI}:latest" "$${TAG_ARGS[@]}" .
 
-  # 2. CI gate: execute full backend & API test suite against the freshly built /app image
-  #    (Uses STORAGE_BACKEND=local + PYTHONPATH=/app so appuser has writable /app/data & zero live Drive writes)
+  # 2a. CI gate: Native ES Module syntax verification across all frontend/js/**/*.js
+  - id: lint-frontend-js
+    name: node:22-slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        find frontend/js -name '*.js' -print0 | xargs -0 -n1 node --check
+        echo "==> Frontend ES Modules syntax OK"
+
+  # 2b. CI gate: ruff + pyright + full domain pytest suite against the freshly built /app image
+  #     (Uses STORAGE_BACKEND=local + PYTHONPATH=/app so appuser has writable /tmp & zero live Drive writes)
   - id: test
     name: "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_IMAGE}:${_TAG}"
-    entrypoint: python
+    entrypoint: bash
     env:
       - PYTHONPATH=/app
       - STORAGE_BACKEND=local
       - GDRIVE_ROOT_FOLDER_ID=
       - GDRIVE_TRANSPORT=auto
       - HOME=/tmp
+      - XDG_CACHE_HOME=/tmp/.cache
+      - RUFF_CACHE_DIR=/tmp/ruff_cache
       - PYTHONDONTWRITEBYTECODE=1
     args:
-      - -m
-      - pytest
-      - -q
-      - --tb=short
-      - -o
-      - cache_dir=/tmp/pytest_cache
-      - tests/test_backend_core.py
+      - -c
+      - |
+        set -euo pipefail
+        python -m pip install --quiet --no-cache-dir --target /tmp/ci-tools "ruff>=0.8.0" "pyright[nodejs]>=1.1.390"
+        PATH="/tmp/ci-tools/bin:$${PATH}" PYTHONPATH="/tmp/ci-tools:$${PYTHONPATH}" python -m ruff check --no-cache backend tests scripts
+        PATH="/tmp/ci-tools/bin:$${PATH}" PYTHONPATH="/tmp/ci-tools:$${PYTHONPATH}" python -m pyright --pythonpath "$$(which python)"
+        python -m pytest -q --tb=short -o cache_dir=/tmp/pytest_cache tests/
 
   # 3. Push verified image tag(s) to Artifact Registry
   - id: push

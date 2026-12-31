@@ -12,7 +12,13 @@
       "专访",
       "公开讲话"
     ],
-    "is_custom": false
+    "is_custom": false,
+    "is_default_fallback": false,
+    "daily_search_enabled": false,
+    "daily_query_templates": [
+      "\"Orange\" \"Christel Heydemann\" OR CEO interview keynote earnings guidance"
+    ],
+    "badge_token": "dim-leadership"
   },
   {
     "code": "SERVICE_POLICY",
@@ -28,7 +34,13 @@
       "退网",
       "服务政策"
     ],
-    "is_custom": false
+    "is_custom": false,
+    "is_default_fallback": false,
+    "daily_search_enabled": false,
+    "daily_query_templates": [
+      "\"Orange\" copper switch-off OR \"2G shutdown\" OR SLA OR \"Orange Money\" policy"
+    ],
+    "badge_token": "dim-service"
   },
   {
     "code": "STRATEGY_TECH",
@@ -44,7 +56,13 @@
       "LEO satellite",
       "技术选型"
     ],
-    "is_custom": false
+    "is_custom": false,
+    "is_default_fallback": true,
+    "daily_search_enabled": false,
+    "daily_query_templates": [
+      "\"Orange\" \"5G SA\" OR \"Open RAN\" OR \"sovereign cloud\" OR \"AI-Native\" strategy"
+    ],
+    "badge_token": "dim-strategy"
   },
   {
     "code": "ECOSYSTEM_VENDOR",
@@ -62,7 +80,13 @@
       "Mistral",
       "Telesat"
     ],
-    "is_custom": false
+    "is_custom": false,
+    "is_default_fallback": false,
+    "daily_search_enabled": false,
+    "daily_query_templates": [
+      "\"Orange\" partnership OR contract Ericsson OR Nokia OR Mistral OR AWS OR Telesat"
+    ],
+    "badge_token": "dim-ecosystem"
   },
   {
     "code": "INDUSTRY_POLICY",
@@ -80,6 +104,12 @@
       "MTN",
       "监管"
     ],
-    "is_custom": false
+    "is_custom": false,
+    "is_default_fallback": false,
+    "daily_search_enabled": false,
+    "daily_query_templates": [
+      "\"Orange\" ARCEP OR \"European Commission\" OR \"Open Gateway\" telecom regulation"
+    ],
+    "badge_token": "dim-industry"
   }
 ]
