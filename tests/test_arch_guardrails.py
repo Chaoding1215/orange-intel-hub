@@ -271,8 +271,10 @@ def test_frontend_js_syntax_check() -> None:
 
     failures: list[str] = []
     for js_file in js_files:
+        text = js_file.read_text(encoding="utf-8")
         proc = subprocess.run(
-            [node_bin, "--check", str(js_file)],
+            [node_bin, "--input-type=module", "--check"],
+            input=text,
             capture_output=True,
             text=True,
             check=False,
@@ -281,7 +283,7 @@ def test_frontend_js_syntax_check() -> None:
             rel = js_file.relative_to(REPO_ROOT).as_posix()
             failures.append(f"{rel}: {(proc.stderr or proc.stdout).strip()}")
 
-    assert not failures, "Frontend JS syntax errors (`node --check`):\n" + "\n".join(failures)
+    assert not failures, "Frontend JS syntax errors (`node --input-type=module --check`):\n" + "\n".join(failures)
 
 
 def test_routers_forbid_background_tasks_post_response_locks() -> None:
@@ -296,3 +298,24 @@ def test_routers_forbid_background_tasks_post_response_locks() -> None:
                     if alias.name == "BackgroundTasks":
                         violations.append(f"{rel}:{node.lineno} imports BackgroundTasks (use sync short-lock or TaskRunner)")
     assert not violations, "Cloud Run post-response BackgroundTasks violation:\n" + "\n".join(violations)
+
+
+def test_cloud_job_forbids_outer_long_write_locks() -> None:
+    """backend/cloud_job.py must never wrap daily, monthly-cluster, or pregenerate jobs in >=900s outer write_locks."""
+    cloud_job_file = BACKEND_ROOT / "cloud_job.py"
+    tree = ast.parse(cloud_job_file.read_text(encoding="utf-8"))
+    violations: list[str] = []
+    forbidden_owners = ("cloud_job.daily", "cloud_job.monthly_cluster", "cloud_job.pregenerate")
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "write_lock":
+            for kw in node.keywords:
+                if kw.arg == "ttl_seconds" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, (int, float)):
+                    if kw.value.value >= 900:
+                        violations.append(f"cloud_job.py:{node.lineno} write_lock ttl_seconds={kw.value.value} >= 900")
+                if kw.arg == "owner" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                    if any(kw.value.value.startswith(prefix) for prefix in forbidden_owners):
+                        violations.append(f"cloud_job.py:{node.lineno} forbidden outer write_lock owner={kw.value.value!r}")
+    assert not violations, "cloud_job.py outer long write_lock violation:\n" + "\n".join(violations)
+

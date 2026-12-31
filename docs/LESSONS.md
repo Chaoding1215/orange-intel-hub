@@ -13,7 +13,6 @@
 - **锁外重推理、锁内短批写**：RSS 抓取、多引擎搜索、网页/PDF 下载、LLM 生成与 UMAP 计算必须在 `write_lock` 之外完成；仅在最终提交阶段获取对应域分段锁并通过 `ArchiveBatchWriter` 单次批量写回，严防 10-30 分钟锁死看板或 N+1 写放大触发 `403 userRateLimitExceeded`。
 - **严禁吞读异常回退空值毁库**：Google Drive 瞬态网络超时或 `429` 时必须显式抛错中断 RMW，严禁 `except Exception: return []` 或静默把容器内置静态 `config/*.json` 种子覆写回云盘冲掉线上热点与账本。
 - **本机全局插件凭据隔离**：默认禁止静默挂载 `~/.gemini/antigravity/plugin_data/gdrive/token.json`，必须显式配置 `GDRIVE_ROOT_FOLDER_ID`（默认指向 Staging `1j535_FIqoE1I0unCu1wdT-aV7AVD1pu4`），严防本机调试误写私人主盘或生产盘。
-- **Local 模式下禁把 `LocalStorageBackend` 传入云端列表配置读取**：本地模式 `save_dimensions/watchlist` 写入 `config/*.json`，若将指向 `data/` 的 `LocalStorageBackend` 传给 `load_dimensions(..., storage=...)` 会把旧种子复制到 `data/config/` 造成配置双轨漂移 -> 仅在 `storage.backend_name != "local"` 时显式透传 `storage`。
 
 ## Search, Taxonomy & LLM Cost Guardrails
 - **0 结果禁回退无界 Grounding**：当任一主搜索引擎（Tavily/Brave/SerpApi）正常返回 0 条结果（如节假日 1 天窄窗口）时应直接返回 `[]`，严禁误判为引擎故障回退高价 Gemini Grounding（`$35/1k`）。

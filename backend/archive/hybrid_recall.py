@@ -145,7 +145,12 @@ class HybridArchiveRecall:
             return _empty([])
 
         all_months = self.archive.list_archive_months()
-        pruned_months = prune_archive_months(all_months, date_from=date_from_norm, date_to=date_to_norm)
+        pruned_months = prune_archive_months(
+            all_months,
+            date_from=date_from_norm,
+            date_to=date_to_norm,
+            default_recent_months=12,
+        )
         if not pruned_months:
             return _empty([])
 

@@ -257,6 +257,15 @@ def load_taxonomy(settings: Any) -> dict[str, Any]:
     return read_json(settings.config_dir / "orange_taxonomy.json", default={})
 
 
+def _normalize_cloud_config_storage(settings: Any, storage: Any | None) -> Any | None:
+    """Treat LocalStorageBackend (`backend_name == 'local'`) as None so local mode always uses `settings.config_dir`."""
+    if storage is not None:
+        if getattr(storage, "backend_name", None) == "local":
+            return None
+        return storage
+    return _get_cloud_config_storage(settings)
+
+
 def _load_cloud_list_config(
     settings: Any,
     *,
@@ -265,7 +274,7 @@ def _load_cloud_list_config(
     storage: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Load a list config from cloud storage without ever swallowing StorageReadError to overwrite remote data."""
-    store = storage if storage is not None else _get_cloud_config_storage(settings)
+    store = _normalize_cloud_config_storage(settings, storage)
     if store is None:
         val = read_json(settings.config_dir / local_filename, default=[])
         return val if isinstance(val, list) else []
@@ -301,7 +310,7 @@ def _save_cloud_list_config(
     local_filename: str,
     storage: Any | None = None,
 ) -> None:
-    store = storage if storage is not None else _get_cloud_config_storage(settings)
+    store = _normalize_cloud_config_storage(settings, storage)
     if store is not None:
         with store.write_lock(
             owner=f"config.save:{local_filename}",
@@ -355,7 +364,7 @@ def save_watchlist(settings: Any, watchlist: list[dict[str, Any]], *, storage: A
 
 def sync_configs_to_cloud(settings: Any, *, force_overwrite: bool = False, storage: Any | None = None) -> dict[str, Any]:
     """Ensure dynamic configs (watchlist.json, dimensions.json, and budget_policy.json if present) exist on Google Drive."""
-    store = storage if storage is not None else _get_cloud_config_storage(settings)
+    store = _normalize_cloud_config_storage(settings, storage)
     if store is None:
         return {"synced": False, "reason": "STORAGE_BACKEND is not gdrive"}
 
