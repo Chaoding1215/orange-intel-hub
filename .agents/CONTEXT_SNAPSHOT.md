@@ -1,16 +1,16 @@
 # Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)
 
-> **Last Overwritten**: `2026-12-31 09:29 UTC` | **Remote Sync**: `local-only` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
+> **Last Overwritten**: `2026-12-31 10:14 UTC` | **Remote Sync**: `local-only` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
 
 ## 1. 当前焦点与待办 (Active Focus)
-- **当前阶段**: v2 架构收敛重构 Phase 1–4 及后续高杠杆收敛 Top 3 已在 dev 分支全量完工（11be4df + e90d5b0）：(1) 彻底清零 Pyright 警告并将 reportOptionalSubscript / reportOptionalMemberAccess 升格为 error（0 errors / 0 warnings）；(2) 清除全部 4 处路由 FastAPI BackgroundTasks 请求后写锁并由 test_arch_guardrails.py 永久封禁；(3) 拆解最后 4 个历史巨型后端模块（archive_engine/budget_manager/llm_search_client/config_utils）为 <=550L 模块化子包与薄 Facade 并删除 LEGACY_LINE_CEILINGS 豁免，全库前后端 100% 源码文件均 <= 549L；ruff / pyright / node --check / 104 项 pytest 全绿
-- **下一步**: 等待用户审阅 Top 3 收敛提交（11be4df + e90d5b0）并确认推送 dev / 发起 dev -> staging PR 进行 Staging Cloud Run 与 Staging Drive 预发联调
-- **下一步**: Staging 预发验收通过并获用户明确确认后，再推进 staging -> main 生产发布
+- **当前阶段**: v2 架构收敛重构 Phase 1–4 及后续高杠杆收敛 Top 3（11be4df + e90d5b0）已在 dev 分支全量完工，正推送 dev 并通过 PR 合入 staging 触发 Cloud Build 全量门禁与 Staging Cloud Run 预发部署（前后端 100% 源码文件 <= 549L，零 LEGACY_LINE_CEILINGS 豁免，Pyright 0 errors/0 warnings，路由零 BackgroundTasks 写锁，104 项 pytest 全绿）
+- **下一步**: 确认 Staging Cloud Build（ruff / pyright / node --check / pytest / 镜像构建与部署）全绿并通过 Staging Cloud Run + Staging Drive 预发联调
+- **下一步**: Staging 预发验收通过并获用户明确确认后，再发起 staging -> main 生产发布 PR
 
 ## 2. 分支与发布拓扑 (Live Git & Runtime State)
 - **本地当前分支**: `dev`（工作区: `1 uncommitted file(s)`）
-- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）；`dev` 领先 `origin/staging` 16 个提交
-- **`dev`**: `e90d5b0 refactor(convergence): split legacy backend monoliths into <=550L modules and remove guardrail exemptions`
+- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）；`dev` 领先 `origin/staging` 17 个提交
+- **`dev`**: `b93f09a docs(handoff): refresh context snapshot after top3 arch convergence [skip ci]`
 - **`origin/staging`**: `dd769e0 Merge pull request from Chaoding1215/dev [skip ci]`
 - **`origin/main`**: `3393ecb Merge pull request from Chaoding1215/staging`
 - **代码模块拓扑**: backend `98` `.py` | frontend `6` `.html` + `6` `.css` + `25` `.js` | tests `7` `test_*.py`
@@ -20,6 +20,7 @@
 - **Production Drive Health**: 66 active cards (36 active_14d + 30 cooling_30d), 268 sources, 0 errors, remediated 2026-12-24 dates/merges/historical archives (analysis_bundle_30d ready=59/66)
 
 ### `dev` 领先 `origin/staging` 的提交
+- `b93f09a docs(handoff): refresh context snapshot after top3 arch convergence [skip ci]`
 - `e90d5b0 refactor(convergence): split legacy backend monoliths into <=550L modules and remove guardrail exemptions`
 - `11be4df fix(hardening): eliminate pyright warnings and remove post-response BackgroundTasks write locks`
 - `dd4bc61 chore(context): refresh context snapshot after phase 4 [skip ci]`
@@ -27,7 +28,6 @@
 - `24eed8d refactor(phase4): modularize frontend with semantic design tokens, cross-page job dock and full ci gates`
 - `1814b16 chore(context): refresh context snapshot after phase 3 [skip ci]`
 - `cbada95 docs(handoff): record phase3 lessons and refresh context snapshot [skip ci]`
-- `e246760 feat(phase3): add zero-refetch dimension backfilling, incremental smooth re-clustering and split test suites`
 
 ## 3. 最近 PR 记录 (Recent PRs)
 - #46 [`MERGED` → `main`] release: 定时任务时效硬拦截与 Gemini Grounding 可配置开关（PR #45）

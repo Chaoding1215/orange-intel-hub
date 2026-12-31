@@ -1,9 +1,12 @@
 {
-  "active_milestone": "v2 架构收敛重构 Phase 1–4 及后续高杠杆收敛 Top 3 已在 dev 分支全量完工（11be4df + e90d5b0）：(1) 彻底清零 Pyright 警告并将 reportOptionalSubscript / reportOptionalMemberAccess 升格为 error（0 errors / 0 warnings）；(2) 清除全部 4 处路由 FastAPI BackgroundTasks 请求后写锁并由 test_arch_guardrails.py 永久封禁；(3) 拆解最后 4 个历史巨型后端模块（archive_engine/budget_manager/llm_search_client/config_utils）为 <=550L 模块化子包与薄 Facade 并删除 LEGACY_LINE_CEILINGS 豁免，全库前后端 100% 源码文件均 <= 549L；ruff / pyright / node --check / 104 项 pytest 全绿",
-  "staging_ahead_of_main_summary": [],
+  "active_milestone": "v2 架构收敛重构 Phase 1–4 及后续高杠杆收敛 Top 3（11be4df + e90d5b0）已在 dev 分支全量完工，正推送 dev 并通过 PR 合入 staging 触发 Cloud Build 全量门禁与 Staging Cloud Run 预发部署（前后端 100% 源码文件 <= 549L，零 LEGACY_LINE_CEILINGS 豁免，Pyright 0 errors/0 warnings，路由零 BackgroundTasks 写锁，104 项 pytest 全绿）",
+  "staging_ahead_of_main_summary": [
+    "Phase 1–4 v2 架构收敛（分段写锁/批量写入、三轴分类 SSOT、存量维度无损回填与平滑重聚类、零构建 ES Modules + Design Tokens + 跨页 GlobalJobDock）",
+    "Top 3 高杠杆收敛（Pyright 严格 0 警告门禁、清除 4 处路由 BackgroundTasks 请求后写锁、拆解 4 个历史后端巨石并移除全部行数豁免）"
+  ],
   "pending_next_steps": [
-    "等待用户审阅 Top 3 收敛提交（11be4df + e90d5b0）并确认推送 dev / 发起 dev -> staging PR 进行 Staging Cloud Run 与 Staging Drive 预发联调",
-    "Staging 预发验收通过并获用户明确确认后，再推进 staging -> main 生产发布"
+    "确认 Staging Cloud Build（ruff / pyright / node --check / pytest / 镜像构建与部署）全绿并通过 Staging Cloud Run + Staging Drive 预发联调",
+    "Staging 预发验收通过并获用户明确确认后，再发起 staging -> main 生产发布 PR"
   ],
   "production_state": {
     "cloud_run_revision": "PR #46 merged to main (3393ecb, 2026-12-24; daily freshness hard gates, metadata date extraction & configurable Gemini Grounding policy on top of PR #44)",
