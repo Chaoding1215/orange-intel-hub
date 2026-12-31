@@ -63,14 +63,16 @@ steps:
       - GDRIVE_ROOT_FOLDER_ID=
       - GDRIVE_TRANSPORT=auto
       - HOME=/tmp
+      - XDG_CACHE_HOME=/tmp/.cache
+      - RUFF_CACHE_DIR=/tmp/ruff_cache
       - PYTHONDONTWRITEBYTECODE=1
     args:
       - -c
       - |
         set -euo pipefail
-        python -m pip install --quiet --no-cache-dir --target /tmp/ci-tools "ruff>=0.8.0" "pyright>=1.1.390"
-        PYTHONPATH="/tmp/ci-tools:$${PYTHONPATH}" python -m ruff check backend tests scripts
-        PYTHONPATH="/tmp/ci-tools:$${PYTHONPATH}" python -m pyright --pythonpath "$$(which python)"
+        python -m pip install --quiet --no-cache-dir --target /tmp/ci-tools "ruff>=0.8.0" "pyright[nodejs]>=1.1.390"
+        PATH="/tmp/ci-tools/bin:$${PATH}" PYTHONPATH="/tmp/ci-tools:$${PYTHONPATH}" python -m ruff check --no-cache backend tests scripts
+        PATH="/tmp/ci-tools/bin:$${PATH}" PYTHONPATH="/tmp/ci-tools:$${PYTHONPATH}" python -m pyright --pythonpath "$$(which python)"
         python -m pytest -q --tb=short -o cache_dir=/tmp/pytest_cache tests/
 
   # 3. Push verified image tag(s) to Artifact Registry
