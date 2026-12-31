@@ -89,7 +89,12 @@ def run_job_task(
             "dimensions_count": len(dims),
         }
     elif task == "sync-config":
-        with archive.storage.write_lock(owner="cloud_job.sync_config", ttl_seconds=180, wait_timeout_seconds=60.0):
+        with archive.storage.write_lock(
+            owner="cloud_job.sync_config",
+            domain="config",
+            ttl_seconds=180,
+            wait_timeout_seconds=60.0,
+        ):
             res = sync_configs_to_cloud(cfg, force_overwrite=force_sync_config, storage=archive.storage)
         result = {"status": "ok", "task": "sync-config", "storage": storage_desc, **res}
     elif task == "auto-archive":
@@ -106,7 +111,12 @@ def run_job_task(
     elif task == "monthly-cluster":
         from backend.budget_manager import BudgetManager
 
-        with archive.storage.write_lock(owner="cloud_job.monthly_cluster", ttl_seconds=1200, wait_timeout_seconds=90.0):
+        with archive.storage.write_lock(
+            owner="cloud_job.monthly_cluster",
+            domain="analytics_budget",
+            ttl_seconds=1200,
+            wait_timeout_seconds=90.0,
+        ):
             llm = llm_client or LLMSearchClient(cfg)
             bm = BudgetManager(cfg, storage=archive.storage, archive=archive, llm_client=llm)
             eval_res = bm.evaluate_scheduled_batch("cluster", {"months": max(1, int(months)), "use_llm_insights": True})

@@ -106,7 +106,7 @@ gcloud run deploy "${SERVICE_NAME}" \
   --cpu=1 \
   --timeout=300 \
   --min-instances=0 \
-  --max-instances=2 \
+  --max-instances=1 \
   --concurrency=20 \
   --set-env-vars="${SERVICE_ENV_VARS}" \
   --set-secrets="${SERVICE_SECRETS}"

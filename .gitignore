@@ -1,13 +1,31 @@
-# Python & virtual environment
+# Secrets & Environment Isolation (NEVER commit API keys or credentials to GitHub)
+.env
+.env.*
+!.env.example
+*service-account*.json
+*credentials*.json
+token.json
+*.pem
+*.key
+
+# Python, Typecheck & Lint Caches (Prevent Agent Scan Bloat)
 .venv/
+venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
+.pyright/
+.mypy_cache/
 *.tmp
 *.tmp.npy
 
-# Secrets (NEVER commit API keys to GitHub)
-.env
+# Frontend / Smoke Test Artifacts
+node_modules/
+playwright-report/
+test-results/
+coverage/
+*.log
 
 # OS artifacts
 .DS_Store

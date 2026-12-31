@@ -201,11 +201,19 @@
       "degrouptest.com",
       "01net.com",
       "clubic.com"
+    ],
+    "skip_local_fetch_domains": [
+      "linkedin.com",
+      "news.google.com",
+      "x.com",
+      "twitter.com",
+      "ft.com"
     ]
   },
   "business_units": {
     "GROUP": {
       "label": "集团整体",
+      "badge_token": "bu-group",
       "executives": [
         "Christel Heydemann",
         "Frédéric Sanchez",
@@ -388,6 +396,7 @@
     },
     "FRANCE": {
       "label": "法国",
+      "badge_token": "bu-france",
       "executives": [
         "Jérôme Hénique"
       ],
@@ -527,6 +536,7 @@
     },
     "EUROPE": {
       "label": "欧洲",
+      "badge_token": "bu-europe",
       "executives": [
         "Mari-Noëlle Jégo-Laveissière",
         "Meinrad Spenger",
@@ -757,6 +767,7 @@
     },
     "OMEA": {
       "label": "中东与非洲 (OMEA)",
+      "badge_token": "bu-omea",
       "executives": [
         "Yasser Shaker"
       ],
@@ -1261,6 +1272,7 @@
     },
     "OB": {
       "label": "企业业务 (OB)",
+      "badge_token": "bu-ob",
       "executives": [
         "Aliette Mousnier-Lompré"
       ],
@@ -1462,23 +1474,153 @@
   "source_channels": {
     "OFFICIAL": {
       "label": "官方发布",
-      "tier": 1
-    },
-    "PARTNER": {
-      "label": "合作伙伴",
-      "tier": 1.5
+      "tier": 1,
+      "match_priority": 10,
+      "match_domains": [
+        "orange.com",
+        "newsroom.orange.com",
+        "techinsights.orange.com",
+        "orange-business.com",
+        "orangecyberdefense.com",
+        "totem-towers.com",
+        "sonatel.sn",
+        "orange.fr",
+        "orange.es",
+        "orange.pl",
+        "biuroprasowe.orange.pl",
+        "orange.be",
+        "orange.ro",
+        "orange.sk",
+        "orange.lu",
+        "orange.md",
+        "orange.ma",
+        "orange.eg",
+        "orange.ci",
+        "orange.jo",
+        "orange.cm",
+        "orange.tn",
+        "orange.bf",
+        "orange.ml",
+        "orange.mg",
+        "telecom.mu",
+        "masorange.es",
+        "saladecomunicacion.masorange.es"
+      ],
+      "url_patterns": [],
+      "match_name_keywords": [],
+      "match_name_all_of": [
+        [
+          "orange",
+          "newsroom"
+        ],
+        [
+          "orange",
+          "official"
+        ],
+        [
+          "orange",
+          "press"
+        ],
+        [
+          "orange",
+          "business"
+        ]
+      ],
+      "allow_high_dup_merge": true,
+      "bypass_source_cap": true,
+      "is_private": false,
+      "is_default": false,
+      "badge_token": "channel-official"
     },
     "VENDOR": {
       "label": "供应商通稿",
-      "tier": 1.5
+      "tier": 1.5,
+      "match_priority": 20,
+      "match_domains": [
+        "ericsson.com",
+        "nokia.com",
+        "huawei.com",
+        "cisco.com",
+        "aws.amazon.com",
+        "aboutamazon.com",
+        "news.microsoft.com",
+        "cloud.google.com",
+        "mistral.ai",
+        "telesat.com",
+        "eutelsat.com",
+        "capgemini.com",
+        "bleucloud.fr",
+        "ekinops.com",
+        "nvidia.com",
+        "qualcomm.com",
+        "fortinet.com",
+        "paloaltonetworks.com"
+      ],
+      "url_patterns": [],
+      "match_name_keywords": [],
+      "match_name_all_of": [],
+      "allow_high_dup_merge": false,
+      "bypass_source_cap": false,
+      "is_private": false,
+      "is_default": false,
+      "badge_token": "channel-vendor"
+    },
+    "PARTNER": {
+      "label": "合作伙伴",
+      "tier": 1.5,
+      "match_priority": 30,
+      "match_domains": [
+        "arcep.fr",
+        "anfr.fr",
+        "cnmc.es",
+        "uke.gov.pl",
+        "bipt.be",
+        "anrt.ma",
+        "ec.europa.eu",
+        "berec.europa.eu",
+        "amf-france.org"
+      ],
+      "url_patterns": [],
+      "match_name_keywords": [
+        "arcep",
+        "anfr",
+        "cnmc",
+        "uke"
+      ],
+      "match_name_all_of": [],
+      "allow_high_dup_merge": false,
+      "bypass_source_cap": false,
+      "is_private": false,
+      "is_default": false,
+      "badge_token": "channel-partner"
     },
     "MAINSTREAM_MEDIA": {
       "label": "主流媒体",
-      "tier": 2
+      "tier": 2,
+      "match_priority": 100,
+      "match_domains": [],
+      "url_patterns": [],
+      "match_name_keywords": [],
+      "match_name_all_of": [],
+      "allow_high_dup_merge": false,
+      "bypass_source_cap": false,
+      "is_private": false,
+      "is_default": true,
+      "badge_token": "channel-media"
     },
     "PRIVATE_LOCAL": {
       "label": "本地私有信源",
-      "tier": 0
+      "tier": 0,
+      "match_priority": 0,
+      "match_domains": [],
+      "url_patterns": [],
+      "match_name_keywords": [],
+      "match_name_all_of": [],
+      "allow_high_dup_merge": true,
+      "bypass_source_cap": true,
+      "is_private": true,
+      "is_default": false,
+      "badge_token": "channel-private"
     }
   }
 }
