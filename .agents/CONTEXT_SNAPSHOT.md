@@ -1,6 +1,6 @@
 # Orange Intel Hub — 覆写式上下文快照 (Context Snapshot)
 
-> **Last Overwritten**: `2026-12-30 20:01 UTC` | **Remote Sync**: `local-only` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
+> **Last Overwritten**: `2026-12-31 07:12 UTC` | **Remote Sync**: `fetched` | **Mode**: 覆写式单文件（严禁追加历史日志，新对话 Turn 1 直读本文件即可零噪音接续）
 
 ## 1. 当前焦点与待办 (Active Focus)
 - **当前阶段**: v2 架构收敛重构 Phase 1–4 已在 dev 分支全量收官（Phase 4 提交 24eed8d）：完成 /assets/css/tokens.css 语义 Design Token（light/dark 双主题 + .viz-canvas-scope，业务视图零裸 Hex）、6 个页面零构建原生 ES Modules 拆解（frontend/ 下全部 37 个 .html/.css/.js 文件均 <= 549L）、/assets/js/core/ 横切底座（api.js CSRF+409、taxonomy-store.js 零硬编码三轴分类、GlobalJobDock 跨页任务托盘移除 drilldown 重复轮询器、workbench-shell.js 契约 5）、Phase 3 存量维度回填与维度透镜平滑重聚类 UI 接线、/assets/{asset_path:path} 防穿越静态路由与 /favicon.ico、全栈 test_arch_guardrails.py 与 Cloud Build 前后端静态门禁；ruff/pyright/node --check/103 项 pytest 全绿且通过本地 6 页面 + 深色主题 + 三档响应式浏览器冒烟
@@ -8,9 +8,9 @@
 - **下一步**: Staging 预发验收通过并获用户明确确认后，再推进 staging -> main 生产发布
 
 ## 2. 分支与发布拓扑 (Live Git & Runtime State)
-- **本地当前分支**: `dev`（工作区: `3 uncommitted file(s)`）
-- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）；`dev` 领先 `origin/staging` 12 个提交
-- **`dev`**: `24eed8d refactor(phase4): modularize frontend with semantic design tokens, cross-page job dock and full ci gates`
+- **本地当前分支**: `dev`（工作区: `clean`）
+- **发布同步状态**: `origin/staging` 已全部合入 `origin/main`（0 个未发布提交）；`dev` 领先 `origin/staging` 13 个提交
+- **`dev`**: `39461ae docs(handoff): record phase4 ci lessons and refresh context snapshot [skip ci]`
 - **`origin/staging`**: `dd769e0 Merge pull request from Chaoding1215/dev [skip ci]`
 - **`origin/main`**: `3393ecb Merge pull request from Chaoding1215/staging`
 - **代码模块拓扑**: backend `78` `.py` | frontend `6` `.html` + `6` `.css` + `25` `.js` | tests `7` `test_*.py`
@@ -20,6 +20,7 @@
 - **Production Drive Health**: 66 active cards (36 active_14d + 30 cooling_30d), 268 sources, 0 errors, remediated 2026-12-24 dates/merges/historical archives (analysis_bundle_30d ready=59/66)
 
 ### `dev` 领先 `origin/staging` 的提交
+- `39461ae docs(handoff): record phase4 ci lessons and refresh context snapshot [skip ci]`
 - `24eed8d refactor(phase4): modularize frontend with semantic design tokens, cross-page job dock and full ci gates`
 - `1814b16 chore(context): refresh context snapshot after phase 3 [skip ci]`
 - `cbada95 docs(handoff): record phase3 lessons and refresh context snapshot [skip ci]`
@@ -27,7 +28,6 @@
 - `9d406e4 chore(context): refresh context snapshot after phase 2 [skip ci]`
 - `4e5263d docs(handoff): record phase2 lessons and refresh context snapshot [skip ci]`
 - `70ef427 refactor(phase2): extract cross-cutting backend kernels, 3-axis taxonomy ssot and modular routers`
-- `c17c99e chore(context): refresh context snapshot after phase 1 [skip ci]`
 
 ## 3. 最近 PR 记录 (Recent PRs)
 - #46 [`MERGED` → `main`] release: 定时任务时效硬拦截与 Gemini Grounding 可配置开关（PR #45）
